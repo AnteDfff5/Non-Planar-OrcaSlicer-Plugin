@@ -2,18 +2,13 @@
 
 Non-planar printing for **stock OrcaSlicer 2.5+**, as a slicing-pipeline plugin: no forked slicer.
 
-- **Curved tops**: the top shells follow sloped and curved tops instead of a staircase.
-- **Tilted layers**: overhangs and leaning parts print in tilted layers. Place cut planes in 3D with the
-  *Cut planes* tool, or tilt the whole part.
-- **Conical**, **spherical** and **conformal** layers, **waves**, **curved bottoms** (with a **curved support
-  interface**) and **catenary bridges**.
-- **Helical** (a mode): walls that rise continuously, with no seam step. *Single wall* (on by default) prints
-  what Orca's Spiral vase prints, with Orca's settings left as they are, and can make the wall wider (*Single
-  wall: width*). Off, **woven walls**: every wall spirals and the nozzle steps through them, in on one layer and
-  back out on the next, so the outer wall never stops.
-- **Overhangs** (a mode): wide overhangs printed with no support as **arcs** or **waves**, line after line, each
-  hanging on the one before, or, for shallow undersides, in **curved layers** bent to follow them.
-- **Z contouring** of the plugin's own layers, and Orca's own Z contouring kept right in them.
+- **Curved tops**: top shells follow slopes and domes instead of a staircase.
+- **Tilted layers**: overhangs and leaning parts print in tilted layers; place cut planes with the *Cut planes* tool.
+- **Conical**, **spherical** and **conformal** layers for mushrooms, bells, domes and wavy tops.
+- **Helical**: seamless spiral walls, a single wall (as Orca's Spiral vase) or **woven walls** (every wall spirals).
+- **Overhangs**: wide overhangs without support, as **arcs**, **waves** or **curved layers**.
+- **Flat + extras**: waves, **curved bottoms** (with a curved support interface), **catenary bridges**.
+- **Z contouring** of the plugin's layers; Orca's own Z contouring works in them.
 - Every mode is checked against **your print head's measured clearance**.
 
 **Get it on OrcaSlicer's plugin hub: [Non-planar](https://cloud.orcaslicer.com/app/plugins/plugin-hub/303b49b9-6419-4c2e-87d3-ff3f7a895732)**, or install the file from this repository (below).
@@ -67,25 +62,23 @@ go on at step 4. **Or by hand:**
 2. Pick a mode on the *Layers* tab. The default is **Off** (the plugin changes nothing, and says so once when
    you slice); a mode's settings show once you pick it.
 
-| Mode | For | Notes |
+| Mode | Use it for | What it does · settings to know |
 |---|---|---|
-| **Off** (default) | nothing | |
-| **Curved tops** | gently sloped or domed tops, as steep as your head clears (Bambu A1: 5.5–9° stock, 31–44° with the part fan removed) | Orca's flat top layers are cut back under the curved shells, and the shells take the place of the top of Orca's top skin there (top shell layers less the shells stay solid, at least one; sparse infill below). On slopes the shells are a full layer apart across the surface |
-| **Tilted layers** | overhangs, arms, leaning branches; **just cut planes**; needs a head that clears the tilt (A1: part fan removed) | with cut planes from the *Cut planes* tool or `np:cut` modifiers; without, the whole part tilts (or, with *Find leaning branches* ticked, leaning branches get automatic cuts) |
-| **Conical** | mushrooms, flared rims (outward), domes over a cavity (inward) | the layers ramp in from *Layers start at*; when they reach their angle only above an overhang the plugin says so, and how to get there sooner |
-| **Spherical** (new) | bells, lamp shades, domed tops (Dome); domes closing over a cavity (Bowl) | dome- or bowl-shaped layers, with no point in the middle as cones have; *Sphere radius* 0 fits the part, beyond *Steepest layer slope* (by default what your head clears) they carry on as a cone |
-| **Conformal** | wavy or domed tops on a taller part | layers morph into the top: each top (walls and drops part them) on its own level, flat tops exactly flat; steeper than *Steepest layer slope* it ends in steps, and the plugin says so. *Finish with curved top shells* (e.g. 3) makes the top layers curved shells over the real top instead, so it is one continuous surface. The layers under them still end in steps (a top steeper than the layers can't be reached otherwise), but inside the part, under the shells, as infill |
-| **Helical** (new) | vases, cups, round parts where the seam line shows | flat bottom and top, walls that rise one layer per loop: no seam step. *Single wall (as Orca's Spiral vase)* (standard): Orca's Spiral vase done by the plugin (one wall, no retraction or lift between layers) without switching Orca's setting. Off: *woven walls*, every wall a spiral, the nozzle weaving in and back out through them beside the seam (*Woven walls: lane change*); infill prints flat after the innermost wall. The object must print alone in its layers (or By object); beside other objects the outer wall spirals (seam Aligned) |
-| **Overhangs** (new; arcs hold with *Flow* Round) | shelves, flanges, caps and ledges over air, with no support | flat layers; where a layer reaches out over air further than a line width, the plugin prints that overhang itself in the same layer, slowly (2 mm/s): *Waves* follow the supported edge, *Arcs* grow as circles from start points on it, as many as the overhang's shape needs (one for a round or squarish shelf, several along a long or bent one, so no arc has to reach far); where the big arcs leave a pocket (a cusp, a corner, a spike) a small new arc starts of its own (*Arcs: size*, *small arcs (%)*, *start inside the edge* and *Line spacing* are the settings to test with; *Waves: denser lines at sharp corners* is the wave one; *Flow of hanging lines* is Round, a bead 1.1 × the nozzle across, wider than the spacing, so each line holds on to the one before); an edge loop finishes the free edge, lying on the lines' ends, and Orca bridges the next layer over them, and the 2 layers over them print slower (60 %, own fan if set). *Curved* instead bends the layers under a shallow underside (a flared cap, a shelf at 20 deg) down to its free edge by up to 40 deg, so each line rests on about half of the one before it; the lines that hang print at 10 mm/s, the rest three times as fast. Steep or bridged undersides are left to Orca. Turn **Support off**; with no supported edge to start from, an overhang is left to Orca. Best with the part fan at full; with none, print slower |
-| **Flat + extras** | waves, curved bottoms, catenary bridges on a flat print | **curved bottoms need supports** (Orca's *Enable support*): they print on the support under a curved underside, as one curved piece where the nozzle reaches all of it under the heater block (else as few pieces as the head needs; the part's layers over and beside a piece wait and print flat and solid right after it), on one curved layer of support interface printed with the piece (*Curved support interface*; new); waves need none, catenary bridges are for bridges over air. *Helical walls* (new): *Outer wall*, or *All walls* for hollow parts (0 % infill), with Orca's *Seam position* Aligned. The extras also work with *Curved tops* |
+| **Off** (default) | — | Changes nothing. |
+| **Curved tops** | sloped or domed tops (A1: up to 5.5–9° stock, 31–44° without the part fan) | The top shells follow the surface instead of stepping. *Curved top shells* sets how many; the rest of Orca's top skin stays solid under them. |
+| **Tilted layers** | overhangs, arms, leaning branches (needs a head that clears the tilt) | Layers above each cut plane tilt with it. Place planes with the *Cut planes* tool; with none, the whole part tilts by *Layer slope without planes*. |
+| **Conical** | mushrooms, flared rims (*Outward*), domes over a cavity (inward) | Cone-shaped layers. *Layer slope* 0 = what your head clears; they ramp in from *Layers start at*. |
+| **Spherical** | bells, lamp shades, domed tops (*Outward*); domes over a cavity (inward) | Dome- or bowl-shaped layers, no point in the middle. *Sphere radius* 0 fits the part; past *Steepest layer slope* they continue as a cone. |
+| **Conformal** | wavy or domed tops on a tall part | Layers morph into the top, flat tops stay flat. *Finish with curved top shells* gives one continuous top surface. |
+| **Helical** | vases, cups, round parts | No seam step. *Single wall* (default): Orca's Spiral vase, done by the plugin. Off: **woven walls**, every wall a spiral, the nozzle weaving in and out (*lane change*, *scarf seam*). Print the object alone (or By object). |
+| **Overhangs** | shelves, flanges, caps over air, **no support** | *Arcs* grow from start points on the supported edge; *Waves* follow the edge; *Curved* bends the layers under a shallow underside. Lines print at 2 mm/s, Round flow; the layers above print slower and 20 °C cooler. Turn Support off. |
+| **Flat + extras** | flat prints with extras | *Waves* (top or infill), *Curved bottoms* (need support; one curved piece on a curved interface layer), *Catenary bridges*, *Helical walls*. Also work with Curved tops. |
 
 3. **Slice plate**. Warnings show in Orca's notification area: read them, they say what to change.
 
-**Z contouring** (new): with tilted, conical, spherical or conformal layers the *Layers* tab shows a
-*Z contouring* box. *Contour these layers* moves top-surface points up or down within their layer to the real top
-(as Orca's own Z contouring does on flat layers); the *Nozzle tip check* keeps the nozzle's flat tip out of the line
-printed beside it (set your tip's diameter, about 1 mm on Bambu nozzles). Orca's own Z contouring (Quality) works
-with every mode.
+**Z contouring** (tilted, conical, spherical, conformal): *Contour these layers* moves top points to the real top
+within their layer; *Nozzle tip check* keeps the flat tip out of the line beside it (set *Nozzle tip diameter*,
+about 1 mm on Bambu nozzles). Orca's own Z contouring works in every mode.
 
 ## Measuring your print head
 
@@ -115,36 +108,20 @@ The head is a four-sided pyramid from the tip, clipped at the envelope radius. I
 
 ## Cut planes tool
 
-Open the **Cut planes** tab of *Non-planar settings*, or press **Space** and run **Cut planes** for a panel of
-its own beside the 3D view. Both are the same tool, with the same Save.
+Open the **Cut planes** tab of *Non-planar settings*, or press **Space** and run **Cut planes** (same tool, same Save).
 
-- **Add plane** where a part starts to lean or overhang, or **Select face** and click the face to cut along.
-  *Find leaning branches* places planes for you.
-- Place a plane with five sliders: **Move X**, **Move Y**, **Move Z**, **φ (phi)**: tilt left / right (around Y;
-  + its face turns right) and **θ (theta)**: tilt towards / away from you (around X; + its face turns towards
-  you). The two tilts are independent: changing one never changes the other. Or in the panel's 3D view: the
-  blue arrows raise it, the green ring changes φ, the red ring θ, the grey ball slides it.
-- With the mode **Off**, saving planes switches it to **Tilted layers** (the mode that uses them).
-- Or double-click a face of the part (an overhang's underside, say): the selected plane lies on it (**Select face**
-  does the same with one click).
-- Everything above a plane prints in its own tilted layers, after the part below, up to the top until another
-  plane changes it. Where two planes meet, both stop at their line; past it they are gone and stop no other
-  plane. Under a plane's **More**: its shape (Standard reaches across the whole object, other branches too; a
-  rectangle or a circle cuts only inside it, but a branch it cuts right through keeps its tilt to the tip; a
-  plane's shape never limits the planes above it) and **Intersectable** (goes through the others).
-- Each separate piece above
-  a plane is a part with its own build direction: the plane's, its own lean, or custom. Untick a part's box to
-  keep it flat (two branches, one tilted): it prints in flat layers, and they wait for the plane's cut parts
-  (never higher than the tilted layer printed with them) so the head doesn't hit a taller neighbour.
-- With two filaments or more, each part has a **Filament** list: pick one and the part prints in it (the part
-  below, or a part left *as in Orca*, keeps Orca's filaments). Orca prints a filament only where the object has
-  a region of it, so add a modifier in that filament (right-click the object, *Add modifier*, any shape, best
-  inside that part; the part also takes that modifier's other settings). Without one the plugin warns and prints
-  the part as Orca has it. Each layer the parts share is a filament change (time, prime tower, purge); a plane
-  through the whole object makes the fewest.
-- **Save** stores the planes in the process preset (and so in the project), by object name. Orca then slices
-  again. Planes turn with the object about Z; a resized, tipped or mirrored object prints without them, with
-  a warning.
+- **Place a plane**: *Add plane*, then move it with **X / Y / Z** and tilt it with **φ** (left/right) and **θ**
+  (towards/away); or drag the arrows and rings in the 3D view; or double-click a face (*Select face*) to lay it there.
+- **What it does**: everything above the plane prints in tilted layers, after the part below, up to the top or the
+  next plane. Planes stop where they meet (*Intersectable* lets one pass through).
+- **Shape** (under *More*): Standard cuts the whole object; a rectangle or circle cuts only inside it.
+- **Parts above a plane**: each has its own build direction (the plane's, its own lean, or custom). Untick it to keep
+  it flat; it then waits so the head never hits a taller neighbour.
+- **Filament per part** (2+ filaments): pick one in the part's list and add a modifier in that filament inside the
+  part (Orca prints a filament only where the object has a region of it). Fewest changes: one plane through
+  the whole object.
+- **Save** stores the planes in the process preset and project, by object name; with the mode Off it switches to
+  Tilted layers. Planes follow a turn about Z; a resized, tipped or mirrored object prints without them (warned).
 
 ## Per-object settings
 
@@ -238,13 +215,10 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
   Interlocking beams are not rebuilt.
 - Time estimates are those of the flat plan.
 - No part fan? Thick tilted layers sag on overhangs: print them slower.
-- Strength: curved layers buy surface and support-free tops, not strength. One 2025 study (read as a summary only)
-  found planar-layer domes stiffer than curved-layer ones (16 % at 4 mm walls, 24 % at 2 mm) and calls its
-  non-planar result unvalidated.
-- Nozzle tip: the flat tip around the hole limits how steep a layer can be. A 2024 Cambridge study of 3-axis
-  non-planar printing found a sharper tip (30° secondary angle, a 0.6 mm flat instead of 1 mm) cut surface defects
-  more than any other change. If you can, use such a nozzle, and set *Nozzle tip diameter* (Contouring) to the
-  one you measure.
+- Strength: curved layers improve the surface and save support, not strength (a 2025 study found planar domes
+  16–24 % stiffer).
+- Nozzle tip: a sharper tip (0.6 mm flat instead of 1 mm) cut surface defects most in a 2024 Cambridge study; set
+  *Nozzle tip diameter* to yours.
 
 ## Source
 
