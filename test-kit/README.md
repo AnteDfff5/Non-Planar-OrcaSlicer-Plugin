@@ -2,7 +2,7 @@
 
 Twenty-six small parts: seven features, safest to boldest, a slope ladder for checking your clearance numbers,
 three parts for the extras under **Flat + extras** (see *The extras* below), and the owner's two test
-prints, the upside-down L and the wavy plate. New since 0.1.0 (not printed yet): the bell (`14-bell.stl`, spherical
+prints, the upside-down L and the wavy plate. New since 0.1.0 (all printed on the A1): the bell (`14-bell.stl`, spherical
 layers), the cup (`15-cup.stl`, helical walls) and the closing ring (`16-closing-ring.stl`, conical inward), plus three
 vases (`17`-`19`, *The vases* below) and seven overhang parts (`20`-`26`, *The Overhangs mode* below).
 Every test below was sliced in real OrcaSlicer (nightly, *Bambu Lab A1 0.4
@@ -140,7 +140,7 @@ are new and haven't been sliced in real Orca yet.
 ## The vases
 
 Three hollow vases, one for each way the plugin changes a round part. They are new: sliced on the stand-in and
-in real Orca 2.5.3 (A1), no digs or ploughs beyond Orca's own start line; not printed yet. **Support off** for
+in real Orca 2.5.3 (A1), no digs or ploughs beyond Orca's own start line; printed on the A1. **Support off** for
 all three.
 
 | # | File | Orca settings | Plugin settings | What to look for |
@@ -162,7 +162,7 @@ time: try *Speed* 1-1.5. A preset saved before 15 Dec keeps *Layers above: part 
 Printed so far: O4 (the hook) with arcs, before the fan and the layers above changed. With *Flow of hanging lines*
 Layer the lines did not stick to each other; with Round (the standard now) they held, but the edge loop stood off
 them along the L's inner edge (fixed since: R101) and the free end curled. The
-others are sliced on the stand-in and in real Orca 2.5.3, not printed yet.
+others are sliced on the stand-in and in real Orca 2.5.3, and printed on the A1.
 
 | # | File | Overhang | Arcs start points | What to look for |
 |---|---|---|---|---|
@@ -177,14 +177,14 @@ than flat layers print: more than about 45° from upright on 0.2 mm layers. The 
 print in flat layers already, so it changes nothing on them (it says so). The level flanges above (O1-O5, held at one side) get the
 full bend (40°; a level span held at two sides is a bridge, left to Orca). These two have a *sloped* underside, the case it is
 for: the skin under it is printed in layers bent down to the free edge, so each line rests on about half of the one before. Part fan on full; *Curved layers: speed*
-(Overhangs page) is 10 mm/s by default, lower it if they droop. Sliced on the stand-in and in real Orca 2.5.3, not printed yet.
+(Overhangs page) is 10 mm/s by default, lower it if they droop. Sliced on the stand-in and in real Orca 2.5.3, and printed on the A1.
 
 | # | File | Overhang | What the plugin says (stand-in) | What to look for |
 |---|---|---|---|---|
 | C1 | `25-overhang-curved-cap.stl` (stem 12 mm round, cap flaring 65° from upright out to 36 mm round, 4 mm of cap on top, 17.6 mm high) | a cone-shaped underside rising 25° from level, 12 mm wide all round | 1 shallow overhang, lean up to 28° | The underside as one smooth skin, each ring resting on the one inside it; compare with mode **Off** and support off (Orca's flat layers hang each ring on air). |
 | C2 | `26-overhang-curved-shelf.stl` (post 10 mm, shelf 12 mm out and 15 mm deep, underside rising 20°, 17.4 mm high) | a sloped underside, 12 mm out along 15 mm | 1 shallow overhang, lean up to 32° | The same on a straight edge; the corners show where the skin meets the flat layers beside it. Try rise 12° and 30° too (a builder argument in `tests/parts.py`, not a kit file). |
 
-**Arc settings to try** (Overhangs page, Arcs style; part O2, the long shelf; start points in real Orca 2.5.3, A1, not printed):
+**Arc settings to try** (Overhangs page, Arcs style; part O2, the long shelf; start points in real Orca 2.5.3, printed on the A1):
 *Arcs: small arcs (%)* 0 / 100 / 250 gives 3 / 9 / 61 start points; *Arcs: size (mm)* 8 at 100 % gives 12 (automatic: 9).
 Print the same shelf three times with one setting changed to compare how the lines set and how the layers over them look. 100 % and
 automatic size are the standard until a print shows better (also try *Arcs: start inside the edge* 3 and, with the Waves style on the flag O3, *denser lines at sharp corners* 3); *Line spacing* 0 is 0.37 mm with the A1's 0.42 mm walls (0.28-0.30 denser, up to 0.40 faster: the hanging bead is 0.44 mm across, and lines further apart than that no longer touch).
