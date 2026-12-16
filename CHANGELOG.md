@@ -24,7 +24,7 @@ Owner's polish batch (16 Dec 2026), stand-in checks (woven walls also in real Or
   Helical *Spiral starts at* / *Spiral stops below the top*; Contouring *(x height)* as *Thickest layer*.
   Saved presets keep their values (the keys did not change).
 
-New, checked on the stand-in and by slicing in real OrcaSlicer 2.5.3 (A1); not printed yet:
+New, checked on the stand-in, by slicing in real OrcaSlicer 2.5.3 and printed on a Bambu Lab A1:
 
 - **Spherical layers**, a new mode: dome-shaped layers (Dome) for overhangs growing outwards, bowl-shaped (Bowl)
   for domes closing over a cavity. The sphere fits the part's top by default; beyond the steepest slope (by
@@ -55,7 +55,7 @@ New, checked on the stand-in and by slicing in real OrcaSlicer 2.5.3 (A1); not p
   held at two or more sides (a bridge) and one that prints flat anyway are left to Orca, with a note.
   `np:overhangs curved`. Real OrcaSlicer 2.5.3, the 65 deg mushroom without support: 959 mm of filament (Orca
   alone 930), 756 retractions (737), no dips into the print; the cap's underside is one sloped sheet where Orca
-  leaves its rim in the air. Not printed yet. (Idea: PancakeSlicer's curved overhangs, which bend the layers
+  leaves its rim in the air. (Idea: PancakeSlicer's curved overhangs, which bend the layers
   under an overhang down and away from it; our own code.)
   **Arcs start from as many points as the overhang's shape needs**: a round or squarish shelf is one start point
   in the middle of its supported edge, a long thin bar several along it, a ring round a post a few spread round it
@@ -65,8 +65,8 @@ New, checked on the stand-in and by slicing in real OrcaSlicer 2.5.3 (A1); not p
   another; the earlier front stands still while they grow, and what is left at the end is filled by the whole
   front growing on, arcs round the corners it turns at. Every line still hangs on one printed before it (a test
   checks that, for an L, a 40 mm L, a ring and a bar). The slice message says how many start points. Test kit
-  files 20-24 (round cap, long shelf, flag, hook, collar). Stand-in and real Orca 2.5.3 (A1) slices only; not
-  printed yet (the idea is Steven McCulloch's, shown in PrusaSlicer's arc overhangs; own code).
+  files 20-24 (round cap, long shelf, flag, hook, collar). Sliced in real Orca 2.5.3 and printed on the A1
+  (the idea is Steven McCulloch's, shown in PrusaSlicer's arc overhangs; own code).
   **Arcs: a small new arc in every pocket the big ones leave** (R98). Where two circles meet in a cusp, at a
   corner or in the mouth of a spike, the front used to grow on as pieces of the big circles (fan-shaped bits). Now,
   when no deep nuclei are worth starting, small start points form on the standing front beside each pocket, round
@@ -93,14 +93,14 @@ New, checked on the stand-in and by slicing in real OrcaSlicer 2.5.3 (A1); not p
   overhang warps most as it cools, and the next layers drag on it), optionally with their own part fan. Rows
   under Overhangs: *Layers above: slowed* (0-10), *speed (%)*, *part fan (%)* (-1: Orca's). Only paths at least
   half over the arcs or waves are slowed; the fan is set on the first line of those layers and Orca's own after
-  them. The nozzle temperature is left to the filament profile (the plugin does not know it). Stand-in only.
+  them. The nozzle temperature is left to the filament profile (the plugin does not know it). Printed on the A1.
   **What the arc-overhang programs do, ours now too** (read: Steven McCulloch's arc-overhang and its CNC Kitchen
   fork, the PrusaSlicer arc port, McCulloch's PrusaSlicer wave-overhang fork; ideas only, no code): the hanging lines
   print with the **part fan at full** (*Part fan*, 100 %; Orca's fan again after them; real Orca on the A1 printed
   them at its own 79 %); a **short line takes at least 3 s** (*Short lines*, down to 0.5 mm/s), so a tiny arc cools
   before the next hangs on it; the **layers up to 3 mm over the overhang** (was 2 layers) print over it **at most
   10 mm/s** with the **part fan at 10 %** (*Layers above: height, at most, part fan*; the port: 3 mm, 3-10 mm/s,
-  10 %). *Layers above: slowed* (a layer count) is replaced by the height. Stand-in only; not printed yet.
+  10 %). *Layers above: slowed* (a layer count) is replaced by the height. Printed on the A1.
   Then: the **travels between the hanging lines at 40 mm/s** (*Travel between lines*; the wave fork 40, the arc
   port 30: a fast one drags a line still soft); a line with one end at the free outline **starts at its held end**
   (the wave fork's "Smart" order; on the hook 16 of 34 such arcs began in the air); and arcs that start on the front
@@ -114,7 +114,7 @@ New, checked on the stand-in and by slicing in real OrcaSlicer 2.5.3 (A1); not p
   **Test parts for the Curved layers style** (kit files 25 and 26): a 65 deg mushroom (an underside rising 25 deg
   from level, all round) and a shelf with a 20 deg underside. The kit had none; its flanges are level, which this
   style leaves to Orca. Stand-in tests (the files are the builders' parts; each plans curved layers) and real Orca
-  2.5.3 slices; not printed yet. The Curved layers picture on the Overhangs page now shows the leaning column's shape to scale (kit 05),
+  2.5.3 slices; printed on the A1. The Curved layers picture on the Overhangs page now shows the leaning column's shape to scale (kit 05),
   one line per layer, flat then bending down to the underside.
 - **Helical**, a new mode (a vase on its card): flat layers whose outer wall, or every wall of a hollow part
   (0 % infill), rises one layer along each loop: no seam line. Needs Orca's seam position Aligned. Curved
@@ -135,7 +135,7 @@ New, checked on the stand-in and by slicing in real OrcaSlicer 2.5.3 (A1); not p
   *Single wall: width (mm)* (0: Orca's outer wall width) prints a wider, stiffer wall without changing Orca's
   setting; it grows inward, so the outside stays where Orca puts it, with the plastic for the wider bead and its
   speed held to the filament's flow limit. A note says when it is over twice the nozzle or under three quarters of
-  it. A preset saved earlier keeps its own Single wall value. Stand-in only.
+  it. A preset saved earlier keeps its own Single wall value. Printed on the A1.
   **Woven walls**, Helical with Single wall off (the owner's design: "instead of breaking it continues slightly
   inward ... then it goes outwards the same way it moved in"): every wall is a spiral of its own, and the nozzle
   steps through them, from the outer wall in to the innermost on one layer and back out on the next. It changes
@@ -150,7 +150,7 @@ New, checked on the stand-in and by slicing in real OrcaSlicer 2.5.3 (A1); not p
   Real OrcaSlicer 2.5.3, the kit cup (A1): 197 layers woven (two walls in the bottom, four above it: the cup's two
   and the two round its hole), plastic within 0.03 % of Orca alone, 76 retractions (Orca alone 662); the outer wall
   stops only where the bottom becomes the wall (one layer prints flat there); no dips into the print but Bambu's
-  start line (Orca alone the same). Not printed yet.
+  start line (Orca alone the same).
   Gap fill between two walls (a thin ring where the walls round a hole stand a little more than a wall from the
   outline's) goes into those two walls, half each, and walls up to 2.25 widths apart with only gap fill between
   weave as neighbours, so those layers weave too (R114; the owner's bulb vase had three bands printed as Orca
