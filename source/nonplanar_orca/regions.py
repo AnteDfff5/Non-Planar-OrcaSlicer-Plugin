@@ -108,3 +108,91 @@ def split_by_regions(geom, phi: float, fld, snap: list, tops, nreg: int, res: fl
     out[big] = rest if not rest.is_empty else None
     # snapped to 0.1 micron: pieces that touch stay valid once Orca rounds them to its scaled integers
     return [None if g is None or g.is_empty else as_multipolygon(shapely.set_precision(g, 1e-4)) for g in out]
+
+
+# ------------------------------------------------------------ a filament per cut part
+#: a region's filament as Orca 2.5.3 names it on the region (strings: '2'); older names after it
+_FILAMENT_KEYS = ("outer_wall_filament_id", "wall_filament", "extruder")
+
+
+def _as_filament(v) -> int:
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else None
+    try:
+        f = int(str(v).strip().strip("'\""))
+    except (TypeError, ValueError):
+        return 0
+    return f if f >= 1 else 0
+
+
+def region_filament(region) -> int:
+    """The filament (1-based) a layer region prints in, 0 when it can't be read."""
+    getters = []
+    try:
+        pr = region.region()
+        getters.append(pr.config_value)
+    except Exception:
+        pass
+    getters.append(getattr(region, "config_value", None))
+    for get in getters:
+        if get is None:
+            continue
+        for key in _FILAMENT_KEYS:
+            try:
+                f = _as_filament(get(key))
+            except Exception:
+                f = 0
+            if f:
+                return f
+    return 0
+
+
+def filament_regions(layer) -> dict[int, int]:
+    """filament -> the first of the layer's regions printing in it (Orca keeps every region on every layer)."""
+    out: dict[int, int] = {}
+    for k, r in enumerate(layer.regions()):
+        f = region_filament(r)
+        if f and f not in out:
+            out[f] = k
+    return out
+
+
+def segment_filaments(fld) -> dict[int, int]:
+    """Cut parts with a filament set: segment -> filament, a part without one taking its nearest ancestor's."""
+    segs = getattr(fld, "segments", None) or []
+    out = {}
+    for k in range(len(segs)):
+        for j in fld._chain(k):
+            f = int(getattr(segs[j], "filament", 0) or 0)
+            if f:
+                out[k] = f
+                break
+    return out
+
+
+def assign_filaments(parts: list, owned: list, fil_of: dict, region_of: dict, nreg: int, geom, missing: dict,
+                     names: dict) -> list:
+    """Move each cut part's outline (``owned``: (segment, geometry) of the layer) into the region of its filament.
+    A filament no region prints in is noted in ``missing`` (filament -> part names); that part stays as Orca has
+    it."""
+    out = list(parts[:nreg]) + [None] * max(0, nreg - len(parts))
+    for owner, g in owned:
+        f = fil_of.get(owner, 0)
+        if not f or g is None or g.is_empty:
+            continue
+        k = region_of.get(f)
+        if k is None or k >= nreg:
+            missing.setdefault(f, set()).add(names.get(owner, ""))
+            continue
+        g = g.intersection(geom)  # holes cut by negative volumes stay holes
+        if g.is_empty:
+            continue
+        cut = g.buffer(1e-3, join_style="mitre")
+        for r in range(nreg):
+            if r == k or out[r] is None:
+                continue
+            rest = out[r].difference(cut)
+            rest = [p for p in as_multipolygon(rest).geoms if p.area > 1e-3]
+            out[r] = as_multipolygon(shapely.union_all(rest)) if rest else None
+        out[k] = as_multipolygon(g if out[k] is None else shapely.union_all([out[k], g]))
+    return [None if g is None or g.is_empty else as_multipolygon(shapely.set_precision(g, 1e-4)) for g in out]

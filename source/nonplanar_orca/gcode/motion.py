@@ -8,11 +8,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .scan import NUM, fmt, parse_words
+from .scan import NUM, fmt, parse_words, per_point
 
 #: the cell and its 8 neighbours (row 4 is the cell itself)
 NB_X = np.array([-1, -1, -1, 0, 0, 0, 1, 1, 1])
 NB_Y = np.array([-1, 0, 1, -1, 0, 1, -1, 0, 1])
+#: paths sampled at up to this many points are looked up in plain Python
+_SHORT = 48
 
 
 class RaisedMap:
@@ -29,14 +31,16 @@ class RaisedMap:
         self.h = None
         self._lazy: list = []
         self._lazy_n = 0
+        self.also: list = []  # finer maps fed with the same (the nozzle-tip check, the floor of first layers)
 
     def add(self, x, y, z) -> None:
         """A printed polyline (G-code XY; ``z`` one height or one per point)."""
         x = np.asarray(x, dtype=float).ravel()
         if not len(x):
             return
-        z = np.asarray(z, dtype=float)
-        self._lazy.append((x, np.asarray(y, dtype=float).ravel(), z if z.shape == x.shape else np.broadcast_to(z, x.shape)))
+        for m in self.also:
+            m.add(x, y, z)
+        self._lazy.append((x, np.asarray(y, dtype=float).ravel(), per_point(z, x.shape)))
         self._lazy_n += len(x)
         if self._lazy_n > 200000:
             self._flush()
@@ -78,6 +82,8 @@ class RaisedMap:
         if self.h is None:
             return None, None
         n = max(2, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / (0.5 * self.res))) + 1)
+        if n <= _SHORT:
+            return self._max_along_short(x0, y0, x1, y1, n)
         t = np.linspace(0.0, 1.0, n)
         ix = np.floor((x0 + (x1 - x0) * t - self.lo) / self.res).astype(np.int64)
         iy = np.floor((y0 + (y1 - y0) * t - self.lo) / self.res).astype(np.int64)
@@ -89,8 +95,49 @@ class RaisedMap:
         wide, centre = float(v.max()), float(v[4].max())
         return (wide if np.isfinite(wide) else None), (centre if np.isfinite(centre) else None)
 
+    def _max_along_short(self, x0: float, y0: float, x1: float, y1: float, n: int):
+        """:meth:`max_along_both` for a short path, in plain Python (the same samples and cells, without numpy's
+        cost per call: most travels are a few millimetres)."""
+        lo, res, N, h = self.lo, self.res, self.n, self.h
+        dx, dy, step = x1 - x0, y1 - y0, 1.0 / (n - 1)  # np.linspace(0, 1, n): i * step, the last exactly 1
+        cells = {}
+        for i in range(n):
+            t = 1.0 if i == n - 1 else i * step
+            cells[(math.floor((x0 + dx * t - lo) / res), math.floor((y0 + dy * t - lo) / res))] = None
+        ixs = [c[0] for c in cells]
+        iys = [c[1] for c in cells]
+        if max(ixs) + 2 <= 0 or max(iys) + 2 <= 0 or min(ixs) - 1 >= N or min(iys) - 1 >= N:
+            return None, None
+        item, wide, centre, seen = h.item, -math.inf, -math.inf, set()
+        for ix, iy in cells:
+            if 0 <= ix < N and 0 <= iy < N:
+                v = item(ix, iy)
+                if v > centre:
+                    centre = v
+            for jx in (ix - 1, ix, ix + 1):
+                if not 0 <= jx < N:
+                    continue
+                for jy in (iy - 1, iy, iy + 1):
+                    if 0 <= jy < N and (jx, jy) not in seen:
+                        seen.add((jx, jy))
+                        v = item(jx, jy)
+                        if v > wide:
+                            wide = v
+        return (wide if math.isfinite(wide) else None), (centre if math.isfinite(centre) else None)
+
     def max_along(self, x0: float, y0: float, x1: float, y1: float) -> float | None:
         return self.max_along_both(x0, y0, x1, y1)[0]
+
+    def max_near(self, x, y) -> np.ndarray:
+        """The highest material within a cell of each point, as :meth:`max_along` (-inf: none)."""
+        self._flush()
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        if self.h is None:
+            return np.full(x.shape, -np.inf)
+        jx = np.floor((x - self.lo) / self.res).astype(np.int64)[:, None] + NB_X[None, :]
+        jy = np.floor((y - self.lo) / self.res).astype(np.int64)[:, None] + NB_Y[None, :]
+        ok = (jx >= 0) & (jx < self.n) & (jy >= 0) & (jy < self.n)
+        return np.where(ok, self.h[np.clip(jx, 0, self.n - 1), np.clip(jy, 0, self.n - 1)], -np.inf).max(axis=1)
 
 
 @dataclass
@@ -125,8 +172,13 @@ class State:
                 self.cmd_z, self.real_z = w["Z"], None
 
     def moved(self, end, w: dict | None = None) -> None:
-        """Orca's move to ``end`` is done (its own E, when ``w`` is given)."""
-        self.x, self.y, self.cmd_z = float(end[0]), float(end[1]), float(end[2])
+        """Orca's move to ``end`` is done (its own E, when ``w`` is given). With ``w`` only the axes the line
+        names move: after a printer block Orca's idea of X, Y (the park spot) is not where the nozzle is (R73)."""
+        if w is None or "X" in w:
+            self.x = float(end[0])
+        if w is None or "Y" in w:
+            self.y = float(end[1])
+        self.cmd_z = float(end[2])
         if w is not None and "E" in w:
             self.e = self.e + w["E"] if self.relative_e else w["E"]
 
@@ -162,6 +214,8 @@ def simplify(P: np.ndarray, fl: np.ndarray, tol: float = 0.02, ftol: float = 0.0
     n = len(P)
     if n <= 2:
         return list(range(n))
+    if n <= _SIMPLIFY_PY:
+        return _simplify_py(P, fl, tol, ftol)
     keep = np.zeros(n, dtype=bool)
     keep[0] = keep[-1] = True
     fl = np.asarray(fl, dtype=float).tolist()  # plain floats: the same numbers, far quicker one by one
@@ -190,6 +244,57 @@ def simplify(P: np.ndarray, fl: np.ndarray, tol: float = 0.02, ftol: float = 0.0
             keep[a + 1 + k] = True
             stack += [(a, a + 1 + k), (a + 1 + k, b)]
     return np.nonzero(keep)[0].tolist()
+
+
+#: paths up to this many points are simplified in plain Python: the same arithmetic, the same points kept, without
+#: numpy's cost per call (most paths are short; checked against the numpy version on every path of a real print)
+_SIMPLIFY_PY = 200
+
+
+def _simplify_py(P, fl, tol: float, ftol: float) -> list[int]:
+    n = len(P)
+    pts = P.tolist() if isinstance(P, np.ndarray) else [list(p) for p in P]
+    keep = [False] * n
+    keep[0] = keep[-1] = True
+    fl = np.asarray(fl, dtype=float).tolist()
+    if len(fl) >= n - 1:
+        ref = fl[0]
+        for k in range(1, n - 1):
+            if abs(fl[k] - ref) > ftol * max(abs(ref), 1e-9):
+                keep[k], ref = True, fl[k]
+    marks = [i for i in range(n) if keep[i]]
+    stack = list(zip(marks[:-1], marks[1:]))
+    sqrt = math.sqrt
+    while stack:
+        a, b = stack.pop()
+        if b - a < 2:
+            continue
+        ax, ay, az = pts[a]
+        dx, dy, dz = pts[b][0] - ax, pts[b][1] - ay, pts[b][2] - az
+        L = sqrt(dx * dx + dy * dy + dz * dz)
+        best, bk = -1.0, a + 1
+        if L < 1e-12:
+            for i in range(a + 1, b):
+                p = pts[i]
+                qx, qy, qz = p[0] - ax, p[1] - ay, p[2] - az
+                d = sqrt(qx * qx + qy * qy + qz * qz)
+                if d > best:
+                    best, bk = d, i
+        else:
+            ux, uy, uz = dx / L, dy / L, dz / L
+            for i in range(a + 1, b):
+                p = pts[i]
+                qx, qy, qz = p[0] - ax, p[1] - ay, p[2] - az
+                t = qx * ux + qy * uy + qz * uz
+                t = 0.0 if t < 0.0 else (L if t > L else t)  # np.clip(t, 0, L)
+                rx, ry, rz = qx - t * ux, qy - t * uy, qz - t * uz
+                d = sqrt(rx * rx + ry * ry + rz * rz)
+                if d > best:  # the first of equal distances, as np.argmax
+                    best, bk = d, i
+        if best > tol:
+            keep[bk] = True
+            stack += [(a, bk), (bk, b)]
+    return [i for i in range(n) if keep[i]]
 
 
 _BEAD_K = 1.0 - math.pi / 4.0  # Orca's bead: a rectangle with rounded sides, width - height * K across

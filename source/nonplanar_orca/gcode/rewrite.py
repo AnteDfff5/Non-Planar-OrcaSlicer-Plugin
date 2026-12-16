@@ -26,11 +26,11 @@ import shapely
 import shapely.affinity
 
 from ..notify import trace
-from . import extras, guard, supports
+from . import above, extras, floor, guard, orca_zaa, supports, tip
 from .match import first_layer_boxes, match_labels, place
 from .motion import RaisedMap, State, bead_ratio, drop_idle_primes, hold, simplify
-from .scan import (Ann, NUM, annotate, cumlen, fmt, is_stop, move_points, moves_points, parse_words, rebuild,
-                   scan_moves, strip_z)
+from .scan import (Ann, NUM, annotate, cumlen, fmt, is_stop, move_points, moves_points, parse_words, per_point,
+                   rebuild, scan_moves, strip_z)
 from .settings import MachineSettings, ObjectTransform
 
 #: the first line of every file we wrote (Orca can post-process a Bambu file twice)
@@ -54,13 +54,14 @@ class Mapped:
     """A field move mapped to real space: points (G-code XY), real Z per point,
     plastic factor per segment, Orca's layer value at its start."""
 
-    __slots__ = ("pts", "z", "fl", "phi0", "ins", "idle", "bad", "zc", "seg")
+    __slots__ = ("pts", "z", "fl", "phi0", "ins", "idle", "bad", "zc", "seg", "first")
 
     def __init__(self, pts, z, fl, phi0, seg=None):
         self.pts, self.z, self.fl, self.phi0 = pts, z, fl, phi0
         self.seg = seg  # XY length of each segment
         self.ins = self.idle = self.bad = None  # support moves: inside the part, holding nothing up, in a gap
         self.zc = None  # support moves: the heights Orca planned them at
+        self.first = None  # points in a first layer over a cut plane: tan of the cut's tilt, NaN elsewhere (R77)
 
 
 class GcodeRewriter:
@@ -76,9 +77,13 @@ class GcodeRewriter:
         self.label_tf: dict[tuple[str, int], ObjectTransform] = {}
         self.warnings: list[str] = []
         self.stats: dict[str, float] = {"moves_remapped": 0, "shells_inserted": 0, "travels_lifted": 0}
+        self.zaa_flow: dict[int, float] = {}  # Orca's contoured moves put back on the layer: their plastic factor
         self.max_z_written = -math.inf
         self.min_z_written = math.inf
         self.worst_dip = 0.0
+        self.fan_over: dict[float, int] = {}  # layer z -> part fan %, over printed arcs or waves
+        self.temp_over: dict[float, float] = {}  # layer z -> degrees cooler, over printed arcs or waves
+        self._nozzle_temp = 0.0  # Orca's last nozzle temperature (M104/M109 S), deg C
 
     def bump(self, key: str, n: float = 1) -> None:
         self.stats[key] = self.stats.get(key, 0) + n
@@ -100,12 +105,20 @@ class GcodeRewriter:
     def rewrite(self, text: str) -> str:
         self.calibrate(text.splitlines())
         mv = self.mv
+        self.zaa_flow = orca_zaa.level(self)  # Orca's Z contouring: back on the layer where the plugin bends it
+        n_slow = above.slow(self)  # the paths over printed arcs or waves: slower (R98)
+        if n_slow:
+            self.bump("paths_slowed_over_overhangs", n_slow)
+        self.fan_over = above.fan_layers(self)
+        self.temp_over = above.temp_layers(self)  # layer z -> degrees cooler (the overhang's layers and those above)
         self._snap_insertions()
         self.extrusions = np.nonzero((mv.de > 0) & (np.abs(mv.end[:, :2] - mv.start[:, :2]).max(axis=1) > 1e-9))[0]
         self._tools_of_lines()
         self._collect_changes()
         self._fan = None
+        self._fan_now = None  # the part fan line in force in the output (Orca's or the plugin's; None: none yet)
         self.tower_top = -math.inf  # the prime tower's top, as printed so far
+        self.floor = self._floor_map()
         self.pre = self._map_moves()
         has_support = any(a.support for a in self.ann)
         self.sup_idle: set[int] = supports.idle_structures(self) if has_support else set()
@@ -465,7 +478,8 @@ class GcodeRewriter:
         """A travel the plugin lifts or makes on its own (after support it left out): retracted as Orca
         does for one that long, when the filament isn't already pulled back (it strings otherwise)."""
         s = self.s
-        if self.st.retracted or run <= s.retract_min_travel or not (s.retract_length > 0 or s.firmware_retract):
+        if self.st.retracted or self.held_prime > 0 or run <= s.retract_min_travel \
+                or not (s.retract_length > 0 or s.firmware_retract):  # (held: Orca's retraction is still on)
             return moves
         self.bump("travels_retracted")
         return [self._retract()] + moves + [self._unretract()]
@@ -537,10 +551,19 @@ class GcodeRewriter:
             OFF, HALF, SUP, FLAT = ([it[j] for it in items] for j in (1, 2, 3, 4))
             OFF = np.repeat(np.asarray(OFF, dtype=float), n, axis=0)
             XO, YO = P[:, 0] - OFF[:, 0], P[:, 1] - OFF[:, 1]
+            BEAD = np.repeat(np.asarray(HALF, dtype=float), n)  # half of each move's own thickness
+            HALF = BEAD  # how far under the move its outline was sliced
+            if o.layer_h_at is not None:  # a bridge as thick as the nozzle was sliced at its layer's middle (R80)
+                HALF = np.minimum(BEAD, 0.5 * np.asarray(o.layer_h_at(PHI), dtype=float))
             if o.z_of_owned is not None:
-                Z = np.asarray(o.z_of_owned(XO, YO, PHI, PHI - np.repeat(HALF, n)), dtype=float)
+                Z = np.asarray(o.z_of_owned(XO, YO, PHI, PHI - HALF), dtype=float)
             else:
                 Z = np.asarray(o.z_of(XO, YO, PHI), dtype=float)
+            FIRST = None
+            if o.first_over is not None and self.floor is not None:
+                FIRST = np.asarray(o.first_over(XO, YO, PHI, PHI - HALF), dtype=float)
+                if not np.isfinite(FIRST).any():
+                    FIRST = None
             flat = np.repeat(np.asarray(FLAT, dtype=bool), n)
             ZC = Z  # the heights the support checks use
             if flat.any() and o.support_z_of is not None:  # flat supports: the flat base layers
@@ -570,7 +593,7 @@ class GcodeRewriter:
                     # has its top on the part's underside and is not in the part
                     # (only where Orca planned it on the real part, at its own heights: elsewhere the heights are
                     # mapped and the nozzle's own height is the one that must stay out)
-                    zmid = zo - np.repeat(np.asarray(HALF, dtype=float), n)[idx] if o.support_reslice else zo
+                    zmid = zo - BEAD[idx] if o.support_reslice else zo
                     ins[idx] = np.asarray(o.inside(XO[idx], YO[idx], zmid), dtype=bool)
                 if o.support_needed is not None:
                     idle[idx] = ~np.asarray(o.support_needed(XO[idx], YO[idx], zo), dtype=bool)
@@ -585,6 +608,8 @@ class GcodeRewriter:
                 m = Mapped(P[s0:e0], Z[s0:e0], FL[seg_off:seg_off + (e0 - s0 - 1)], float(PHI[s0]),
                            SEG[seg_off:seg_off + (e0 - s0 - 1)])
                 seg_off += e0 - s0 - 1
+                if FIRST is not None and not s_ and np.isfinite(FIRST[s0:e0]).any():
+                    m.first = FIRST[s0:e0]
                 if s_:
                     m.ins, m.idle, m.bad = ins[s0:e0], idle[s0:e0], bad[s0:e0]
                     m.zc = ZC[s0:e0]  # Orca's planned height (re-sliced trees: the real height it planned for)
@@ -618,13 +643,21 @@ class GcodeRewriter:
         self.st = st = State(relative_e=self.s.relative_e)
         self.obstacles: list = []
         self.raised = RaisedMap()
+        self.tip = self._tip_map()
+        self.raised.also = [m for m in (self.tip, self.floor) if m is not None]
+        floor_layer = None
         self.printed: list | None = [] if any(a.support for a in ann) else None
+        self._steps: dict = {}  # per Orca layer: [step, height] of the flat support pieces printed in it so far
         self.want_f = self.out_f = None
         self.skip_from: tuple | None = None  # where the nozzle really is while Orca's left-out support is skipped
+        self.clip_wait: tuple | None = None  # skip_from, when it is the clip's (moves left out where the part waits)
+        self.held_prime = 0.0  # Orca's push-back after a retraction, held while the nozzle waits there
         self.started = False  # past the printer's start G-code (the first object label)
         self.z_unknown = False  # the printer moved the nozzle itself (G39...): the next Z line runs as written
         self.z_floor = None  # ... but not below this
         self.cond_depth, self.cond_from = 0, None  # inside a block the printer runs only if a flag is set
+        temp_layer, temp_drop = None, 0.0  # the layer whose nozzle temperature was last set; how much cooler
+        fan_layer, fan_on = None, False  # the layer (z) whose fan was last set; the fan is set over an overhang's layers
         # flat material matters only to travels planned over it
         need_raised = any(o.z_of is not None or o.shells_after_z or o.wave is not None or o.obstacles_after_z
                           for o in self.transforms)
@@ -636,10 +669,42 @@ class GcodeRewriter:
                 trace(f"G-code rewrite {100.0 * li / len(lines):.0f} % ({li} of {len(lines)} lines, "
                       f"{time.monotonic() - t0:.0f} s)")
             self.li, a = li, ann[li]
+            if self.floor is not None and a.layer != floor_layer:  # what the last layer printed is floor now
+                self.floor.commit()
+                floor_layer = a.layer
             if not self.started and raw.startswith("; printing object"):
                 self.started = True
+            if self.fan_over and self.started and round(a.layer_z, 3) != fan_layer:  # (at the layer's Z tag)
+                fan_layer = round(a.layer_z, 3)
+                pct = self.fan_over.get(fan_layer)
+                if pct is not None:  # the layers over an overhang printed as arcs or waves: the fan as set for them
+                    out.append(f"M106 S{int(round(pct * 2.55))} ; non-planar: part fan over the overhang's arcs or waves"
+                               if pct else "M107 ; non-planar: no part fan over the overhang's arcs or waves")
+                    self._fan_now = out[-1].split(";", 1)[0].strip()
+                    fan_on = True
+                elif fan_on:
+                    out.append(self._fan or "M107")  # Orca's fan again
+                    self._fan_now = self._fan or "M107"
+                    fan_on = False
+            if self.temp_over and self.started and round(a.layer_z, 3) != temp_layer:
+                temp_layer = round(a.layer_z, 3)
+                d = self.temp_over.get(temp_layer, 0.0) if self._nozzle_temp > 0 else 0.0
+                if d != temp_drop:  # the overhang's layers and those over it: a cooler nozzle (R115)
+                    out.append(f"M104 S{self._nozzle_temp - d:.0f} ; non-planar: "
+                               + (f"nozzle {d:g} C cooler over the overhang's arcs or waves" if d else
+                                  "Orca's nozzle temperature again"))
+                    temp_drop = d
             k = self.k_of_line.get(li)
             if k is None:
+                if temp_drop or self.temp_over:
+                    tc = raw.split(";", 1)[0].strip()
+                    tm = re.match(r"M10[49]\b(?!.*\bT[1-9])(.*?)\bS\s*(\d+\.?\d*)", tc, re.I) if tc[:3].upper() == "M10" else None
+                    if tm is not None and float(tm.group(2)) > 0:
+                        self._nozzle_temp = float(tm.group(2))
+                        if temp_drop:  # Orca sets its temperature in a cooled layer: keep it that much cooler
+                            out.append(f"{tc[:tm.start(2)]}{self._nozzle_temp - temp_drop:.0f}{tc[tm.end(2):]}"
+                                       " ; non-planar: cooler over the overhang")
+                            continue
                 if li in all_stops:  # a section of an object ends: what goes in it (its filament), or all that's left
                     self._insert_after(out, a, last=li in last_stop, tool=self._tool_line[li])
                     out.append(raw)
@@ -650,6 +715,10 @@ class GcodeRewriter:
                     if head == "M107" or head == "M106" and not re.search(r"\bP[1-9]", code, re.I):
                         if self.cond_depth == 0:
                             self._fan = code  # the part fan: set back after a filament change the plugin adds
+                            if fan_on:
+                                out.append("; " + raw.lstrip("; ") + " ; non-planar: Orca's fan, held over the overhang")
+                                continue
+                            self._fan_now = code
                     if head == "M622" and re.match(r"M622\s+J", code, re.I):
                         if self.cond_depth == 0:  # the printer may skip what follows (timelapse off...)
                             self.cond_from = (st.x, st.y, st.cmd_z, st.real_z)
@@ -715,11 +784,35 @@ class GcodeRewriter:
                 self.tower_top = max(self.tower_top, float(mv.end[k][2]))
             if need_raised and not field and de > 0:
                 self._record_planar(k, a)
+            if (de < 0 and not field and self.held_prime > 0 and self.clip_wait is not None
+                    and self.clip_wait == self.skip_from and not self._moves_xy(k) and "Z" not in w):
+                # Orca retracts again, still where moves are left out: the push-back held for it was never given
+                rest = self._cancel_retraction(de)
+                if rest < -1e-9:
+                    self._emit(out, [rebuild("G1", e_word=st.emit_e(rest, de), feed=self.s.retract_speed * 60.0)])
+                else:
+                    st.emit_e(0.0, de)
+                continue
+            if (de > 0 and not field and self.clip_wait is not None and self.clip_wait == self.skip_from
+                    and not self._moves_xy(k) and "Z" not in w):
+                # Orca pushes the filament back after its travel, but the nozzle still waits where moves were left
+                # out: held until the one travel from there is done (one retraction for the stretch, not two)
+                st.emit_e(0.0, de)
+                self.held_prime += de
+                st.retracted = True
+                continue
             if self.skip_from is not None and not field and self._moves_xy(k):
                 if de < 0:  # the wipe after the left-out support: its retraction only
                     self._emit(out, self._skip(k, de))
                     continue
-                self._emit(out, self._resume())
+                left = extras.clip_state(self, k, o, a) if o is not None and o.clip_by_z else None
+                if left == "whole" or (de == 0 and self.clip_wait is not None and self.clip_wait == self.skip_from):
+                    # still left out, or Orca's travel on from there: the nozzle waits; one travel later
+                    self._emit(out, self._skip(k, de, "moves_clipped"))
+                    self.clip_wait = self.skip_from
+                    continue
+                if left != "part" or o.helical is not None:  # (a part left out: the clip travels from the wait)
+                    self._emit(out, self._resume())
             if o is not None and not field:
                 handled = extras.planar_move(self, k, o, a, raw)
                 if handled is not None:
@@ -862,12 +955,18 @@ class GcodeRewriter:
         if self.printed is not None:
             self.record(a.layer, ap[:, 0], ap[:, 1], e[2], False)
 
-    def record(self, layer: int, x, y, z, support: bool) -> None:
-        """What was printed, per layer (for support printed in the air)."""
+    def record(self, layer: int, x, y, z, support: bool, flat: bool = False) -> None:
+        """What was printed, per layer (for support printed in the air). ``flat``: a piece of support the plugin
+        prints flat itself; several go into one Orca layer one above the other (above a cut, before the tilted
+        layers reach them), so each new height is a step of its own in that layer: a piece stands on the ones
+        printed before it (R78). Whatever the layer prints after it belongs to that step too."""
         if self.printed is not None:
             x = np.asarray(x, dtype=float).ravel()
-            self.printed.append((layer, x, np.asarray(y, dtype=float).ravel(),
-                                 np.broadcast_to(np.asarray(z, dtype=float), x.shape), support))
+            z = per_point(z, x.shape)
+            step = self._steps.setdefault(layer, [0, None])
+            if flat and len(z) and (step[1] is None or abs(float(z[0]) - step[1]) > 0.05):
+                step[0], step[1] = min(step[0] + 1, 9999), float(z[0])
+            self.printed.append((layer + 1e-4 * step[0], x, np.asarray(y, dtype=float).ravel(), z, support))
 
     def _emit(self, out: list[str], lines: list[str], fix: bool = True, track: bool = True,
               original: str | None = None) -> None:
@@ -961,6 +1060,10 @@ class GcodeRewriter:
         # only a line that names X or Y moves sideways (after a block the printer may have skipped,
         # Orca's idea of where the nozzle is and ours differ: a Z-only line is still Z only)
         has_xy = ("X" in w or "Y" in w) and (abs(tgt[0] - st.x) > 1e-9 or abs(tgt[1] - st.y) > 1e-9)
+        if mv.arc[k] and not has_xy and de <= 0 and "Z" in w and tgt[2] > st.z + 1e-6:
+            straight = self._spiral_lift(k, tgt, w)
+            if straight is not None:
+                return straight
         if st.real_z is None:
             lifted = self._over_obstacles(tgt, w, line, has_xy, de) or self._over_raised(tgt, w, line, has_xy, de)
             if lifted is not None:
@@ -1024,6 +1127,27 @@ class GcodeRewriter:
             if ztop + lift > z_now + 1e-6 and foot.intersects(seg):
                 need = ztop + lift if need is None else max(need, ztop + lift)
         return need
+
+    def _spiral_lift(self, k: int, tgt, w: dict) -> list[str] | None:
+        """Bambu's spiral lift (Orca's z_hop_types Spiral Lift: a turn of about 1.2 mm round the nozzle while it
+        rises): straight up instead where the turn would pass through material printed higher than it (curved
+        bottoms, raised neighbours; R68)."""
+        st, mv = self.st, self.mv
+        ij = mv.ij[k]
+        if self.raised.h is None and not self.raised._lazy or not (math.isfinite(ij[0]) or math.isfinite(ij[1])):
+            return None
+        p = move_points(int(mv.arc[k]), ij, (st.x, st.y), (st.x, st.y), 0.25)
+        along = cumlen(p)
+        if along[-1] <= 1e-9:
+            return None
+        z = st.z + (float(tgt[2]) - st.z) * along / along[-1]
+        if not np.any(self.raised.max_near(p[:, 0], p[:, 1]) > z + 0.05):
+            return None
+        st.moved(tgt, w)
+        st.real_z = None  # up to Orca's height, over where the nozzle was
+        self.bump("spiral_lifts_straight")
+        return [self._zmove(float(tgt[2]), "straight up: the printer's spiral lift would pass through material "
+                                           "printed higher")]
 
     def _over_raised(self, tgt, w, line, has_xy, de) -> list[str] | None:
         """A planar travel or wipe crossing material printed higher: over it."""
@@ -1126,30 +1250,54 @@ class GcodeRewriter:
         if de > 0:
             st.emit_e(0.0, de)  # Orca's E moves on, ours doesn't
             self.bump(key)
-        elif de < 0:  # a wipe: keep the retraction it does
-            out.append(rebuild("G1", e_word=st.emit_e(de, de), feed=1800.0))
+        elif de < 0:  # a wipe: keep the retraction it does (less a push-back held for it)
+            rest = self._cancel_retraction(de)
+            if rest < -1e-9:
+                out.append(rebuild("G1", e_word=st.emit_e(rest, de), feed=1800.0))
+            else:
+                st.emit_e(0.0, de)
         if self.skip_from is None:
             self.skip_from = (st.x, st.y)
         st.moved(self.mv.end[k])
         return out
 
-    def _resume(self) -> list[str]:
-        """After skipped support: one straight travel, over everything printed,
-        to where Orca's next move starts (not along the support's lines)."""
+    def _resume(self, to: tuple | None = None) -> list[str]:
+        """After skipped support (or moves left out where the part waits): one straight travel, over everything
+        printed, to where Orca's next move starts (not along the support's lines), or to ``to``."""
         sk, self.skip_from = self.skip_from, None
         st, s = self.st, self.s
-        if sk is None or math.hypot(st.x - sk[0], st.y - sk[1]) < 1e-6:
-            return []
+        tx, ty = to if to is not None else (st.x, st.y)
+        if sk is None or math.hypot(tx - sk[0], ty - sk[1]) < 1e-6:
+            return self._release_prime()
         cur = st.real_z if st.real_z is not None else st.cmd_z
         safe = cur
-        need = self.raised.max_along(sk[0], sk[1], st.x, st.y)
+        need = self.raised.max_along(sk[0], sk[1], tx, ty)
         if need is not None:
             safe = max(safe, need + s.travel_lift)
         out = [self._zmove(safe)] if safe > cur + 1e-6 else []
         st.real_z = safe if st.real_z is not None or safe > st.cmd_z + 1e-6 else None
-        out.append(rebuild("G1", st.x, st.y, feed=s.travel_speed * 60.0))
+        out.append(rebuild("G1", tx, ty, feed=s.travel_speed * 60.0))
         self.bump("support_travels_skipped")
-        return self._retracted_travel(out, math.hypot(st.x - sk[0], st.y - sk[1]))
+        return self._retracted_travel(out, math.hypot(tx - sk[0], ty - sk[1])) + self._release_prime()
+
+    def _cancel_retraction(self, de: float) -> float:
+        """Orca's retraction ``de`` while a push-back is held (see ``held_prime``): the two cancel, as the
+        filament was never pushed back. What is left of the retraction to write (0 or less)."""
+        take = min(self.held_prime, -de)
+        self.held_prime -= take
+        if self.held_prime < 1e-9:
+            self.held_prime = 0.0
+        self.st.retracted = True
+        return de + take
+
+    def _release_prime(self) -> list[str]:
+        """Orca's push-back held while the nozzle waited (see ``held_prime``), now it is where Orca prints."""
+        if self.held_prime <= 0:
+            return []
+        q, self.held_prime = self.held_prime, 0.0
+        self.st.retracted = False
+        return [f"G1 {self.st.emit_e(q, 0.0)} F{fmt(self.s.deretract_speed * 60, 0)} ; non-planar: push-back held "
+                "while the nozzle waited"]
 
     def _field(self, k: int, o: ObjectTransform, off, line: str, a: Ann) -> list[str]:
         st, mv = self.st, self.mv
@@ -1164,6 +1312,8 @@ class GcodeRewriter:
         if m is not None and self.skip_from is not None:
             if de == 0:  # a travel: straight from where the nozzle really is
                 start, self.skip_from = self.skip_from, None
+                if self.held_prime > 0:
+                    return self._field_travel(k, o, off, m, a, start=start) + self._release_prime()
                 return self._field_travel(k, o, off, m, a, start=start)
             return self._resume() + self._field(k, o, off, line, a)
         if m is None:  # no XY change
@@ -1180,8 +1330,12 @@ class GcodeRewriter:
                         out.append(self._zmove(z0))
                         st.real_z = z0
                 e_word = st.emit_e(de, de)
-                st.moved(tgt)
+                st.moved(tgt, {a: v for a, v in w.items() if a != "E"})  # E counted above
                 return out + [rebuild("G1", e_word=e_word, feed=w.get("F"))]
+            if de <= 0 and ("X" in w or "Y" in w):
+                # a move sideways Orca thinks goes nowhere (it ends where Orca's printer block parked the
+                # nozzle, which went back): a plain travel from where the nozzle is, over the print (R73)
+                return self._plain(k, line)
             st.moved(tgt, w)
             return [line]
         if de > 0:
@@ -1189,6 +1343,82 @@ class GcodeRewriter:
         if de < 0:
             return self._field_wipe(k, o, m)
         return self._field_travel(k, o, off, m, a)
+
+    def _floor_map(self) -> floor.FloorMap | None:
+        """A fine map of what earlier layers printed around the parts with cut planes, between the lowest and
+        highest cut: the floor of each first layer over a cut (R77)."""
+        boxes, zs = [], []
+        for o in self.transforms:
+            if o.first_over is None or o.floor_box is None or o.floor_z is None:
+                continue
+            x0, y0, x1, y1 = o.floor_box
+            for off in (o.offsets or {0: (0.0, 0.0)}).values():
+                boxes.append((x0 + off[0], y0 + off[1], x1 + off[0], y1 + off[1]))
+            zs.append(o.floor_z)
+        if not boxes:
+            return None
+        b, z = np.asarray(boxes), np.asarray(zs)
+        pad = 2.0
+        return floor.FloorMap(b[:, 0].min() - pad, b[:, 1].min() - pad, b[:, 2].max() + pad, b[:, 3].max() + pad,
+                              float(z[:, 0].min()), float(z[:, 1].max()))
+
+    def _tip_map(self) -> tip.TipMap | None:
+        """A fine map of what is printed around the parts whose contouring checks the nozzle's tip."""
+        boxes, r = [], 0.0
+        for o in self.transforms:
+            ct = o.contour
+            if ct is None or len(ct) < 6 or ct[4] == "off":
+                continue
+            grid = ct[0]
+            r = max(r, 0.5 * ct[5])
+            for off in (o.offsets or {0: (0.0, 0.0)}).values():
+                boxes.append((grid.x0 + off[0], grid.y0 + off[1], grid.x0 + grid.nx * grid.res + off[0],
+                              grid.y0 + grid.ny * grid.res + off[1]))
+        if not boxes:
+            return None
+        b = np.asarray(boxes)
+        pad = r + 1.0
+        return tip.TipMap(b[:, 0].min() - pad, b[:, 1].min() - pad, b[:, 2].max() + pad, b[:, 3].max() + pad,
+                          trail=r + 0.2)
+
+    def _contour_top(self, o, off, pts, z, fl, a: Ann, walls: bool = False):
+        """A top-surface path of a field layer moved towards the part's real top (Z anti-aliasing for the
+        plugin's own layers): each point by at most a share of its real layer thickness, never leaving a
+        layer thinner than the set share; the plastic follows the new thickness. Walls only go down."""
+        from ..geometry.raster import sample
+
+        grid, H, share, thinnest = o.contour[:4]
+        top = np.asarray(sample(H, grid, pts[:, 0] - off[0], pts[:, 1] - off[1]), dtype=float) + o.z_shift
+        fl = np.asarray(fl, dtype=float)
+        h = max(a.height, 1e-3)
+        tp = h * np.concatenate([fl[:1], 0.5 * (fl[1:] + fl[:-1]), fl[-1:]])  # real thickness per point
+        lim = share * tp
+        dz = np.where(np.isfinite(top), np.clip(top - z, -lim, lim), 0.0)
+        dz = np.maximum(dz, -(1.0 - thinnest) * tp)
+        if walls:  # as Orca's walls: on a slope steeper than the setting the outer edge of the bead follows the
+            # real top too (half a line width x sin(slope) lower); then down to it only, never up (an edge would show)
+            if o.contour[6] > 0 and a.width > 0:
+                slope = np.asarray(sample(o.contour[7], grid, pts[:, 0] - off[0], pts[:, 1] - off[1]), dtype=float)
+                steep = np.isfinite(slope) & (slope > o.contour[6]) & np.isfinite(top)
+                low = np.maximum(-lim, -(1.0 - thinnest) * tp)
+                edge = dz - 0.5 * a.width * np.sin(np.radians(np.where(steep, slope, 0.0)))
+                dz = np.where(steep & (dz > low), np.maximum(edge, low), dz)
+            dz = np.minimum(dz, 0.0)
+        mode = o.contour[4] if len(o.contour) > 4 else "off"
+        if mode != "off" and self.tip is not None:  # the flat tip: no further into the beads beside than without
+            kept, over = tip.limit(z, dz, tip.floors(self.tip, pts, z, 0.5 * o.contour[5]), lim)
+            n = int(np.count_nonzero(over > 1e-3))
+            if n:
+                self.bump("tip_points_raised" if mode == "fix" else "tip_points_pressing", n)
+                if mode == "fix":
+                    dz = kept
+            self.tip.next_z0 = None if len(z) != len(pts) else np.asarray(z, dtype=float).copy()
+        if not np.any(np.abs(dz) > 1e-4):
+            return z, fl
+        dm = 0.5 * (dz[1:] + dz[:-1])
+        tm = h * fl
+        self.bump("walls_lowered" if walls else "contoured_moves")
+        return z + dz, fl * np.maximum(tm + dm, 1e-6) / np.maximum(tm, 1e-6)
 
     def _field_extrusion(self, k, o, off, m: Mapped, a: Ann) -> list[str]:
         st, s, mv = self.st, self.s, self.mv
@@ -1203,6 +1433,19 @@ class GcodeRewriter:
                 key = "support_moves_resliced"  # above a cut plane: printed again in the tilted layers
             if drop is not None and drop.all():  # left out whole: the nozzle doesn't go along it
                 return self._skip(k, de, key)
+        feat = a.feature.lower()
+        walls = feat in ("outer wall", "inner wall") and o.contour is not None and len(o.contour) > 7
+        if o.contour is not None and m.ins is None and (feat == "top surface" or walls) and len(z) > 1:
+            z, fl_c = self._contour_top(o, off, pts, z, m.fl, a, walls)
+            m = Mapped(pts, z, fl_c, m.phi0, m.seg)
+        if m.first is not None and m.ins is None and self.floor is not None and a.height > 0 and len(z) > 1:
+            # the first layer over a cut plane rests on the flat base's steps: plastic for the gap under it (R77)
+            first = m.first if len(m.first) == len(z) else np.full(len(z), np.nanmax(m.first))
+            pts, z, fl_f, up = floor.follow(self.floor, pts, z, m.fl, first, a.height, a.width if a.width > 0 else 0.45)
+            m = Mapped(pts, z, fl_f, m.phi0)
+            self.bump("first_layer_moves_on_steps")
+            if up:
+                self.bump("first_layer_points_lifted", up)
         out: list[str] = []
         if drop is not None:
             z_safe = float(np.max(below_top(z, o))) + s.travel_lift
@@ -1228,7 +1471,7 @@ class GcodeRewriter:
             fl = bead_ratio(fl, a.height, a.width)  # a thicker bead holds less than pro rata
         # volume per XY area is what a layer-space bead stands for: E follows the XY length
         share = seg_xy / max(seg_xy.sum(), 1e-12)
-        des, orca_des = de * share * fl, de * share
+        des, orca_des = de * self.zaa_flow.get(k, 1.0) * share * fl, de * share
         keep = [0, 1] if len(z) == 2 else simplify(np.column_stack([pts[:, 0], pts[:, 1], z]), fl, tol=s.z_tolerance)
         if drop is not None:  # split where the line enters or leaves a left-out stretch
             edges = np.nonzero(drop[1:] != drop[:-1])[0]
@@ -1302,13 +1545,18 @@ class GcodeRewriter:
         the layer surface in one move."""
         st, s, mv = self.st, self.s, self.mv
         w = mv.words[k] if w is None else w
+        if start is None and math.hypot(st.x - mv.start[k][0], st.y - mv.start[k][1]) > 1e-3:
+            # the nozzle is not where Orca thinks: back from a printer block (Bambu's timelapse parks it at X0
+            # Y128 and Orca goes on from there): the way to check is the one the nozzle takes (R67)
+            start = (st.x, st.y)
         skipped = start is not None  # from where the nozzle really is (support left out before it): no skimming
         start, tgt = (mv.start[k] if start is None else (float(start[0]), float(start[1]))), mv.end[k]
         feed = w.get("F")
         zc = below_top(m.z, o)
         safe = float(np.max(zc)) + s.travel_lift
         need, under = self.raised.max_along_both(start[0], start[1], tgt[0], tgt[1])
-        cur = st.real_z if st.real_z is not None else float(start[2])
+        # from where the nozzle really is (an X, Y pair) at Orca's height, the height last written (R70)
+        cur = st.real_z if st.real_z is not None else float(start[2]) if len(start) > 2 else st.cmd_z
         # the map is read 3 x 3 cells around the path: on a tilted layer that takes in lines of this
         # layer printed uphill, higher by up to that much x the slope but not in the nozzle's way
         tol = s.skim_tol + min(1.25 * o.layer_slope, 1.0)
@@ -1384,6 +1632,7 @@ class GcodeRewriter:
         if self.skip_from is not None:  # Orca's support was skipped: the nozzle is still where it was
             st.x, st.y = self.skip_from
             self.skip_from = None
+            out.extend(self._release_prime())
         runs: list = []
         for sh in shells:
             t = sh.tool if sh.tool is not None and tool is not None and sh.tool != tool else None
@@ -1423,6 +1672,7 @@ class GcodeRewriter:
                 self.bump("filament_purged_mm", round(self._purge_of(t, tool) + self._purge_of(tool, t)))
             if self._fan is not None:
                 out.append(self._fan + " ; non-planar: the fan as before the change")
+                self._fan_now = self._fan
         if pulled > 0 or runs and runs[-1][0] is not None and self._change(runs[-1][0], tool) is not None:
             # after a change: over everything to where Orca's next move starts, the filament as Orca left it
             ex, ey = expected
@@ -1466,14 +1716,26 @@ class GcodeRewriter:
         (a filament change's own retraction), pushed back at the first path."""
         st, s = self.st, self.s
         sup_only = all(sh.is_support for sh in shells)
+        oh_only = all(sh.is_overhang for sh in shells)
+        curved = all(sh.is_curved_overhang for sh in shells)
         out = ["; non-planar: support the plugin prints itself (re-sliced trees or a column)" if sup_only else
+               "; non-planar: the skin under curved overhangs, the lines in this layer's band" if curved else
+               f"; non-planar: {len(shells)} overhang(s) printed as arcs or waves" if oh_only else
                f"; non-planar: {sum(1 for sh in shells if not sh.is_support)} curved top shell(s)"]
         x0, y0 = st.x, st.y
         cur_z = st.z
         txy = f"F{fmt(s.travel_speed * 60, 0)}"
         can_retract = s.retract_length > 0 or s.firmware_retract
+        fan = max((sh.fan for sh in shells), default=-1) if oh_only else -1
+        slow = min((sh.travel_speed for sh in shells if sh.travel_speed > 0), default=0.0) if oh_only else 0.0
+        if 0 < slow < s.travel_speed:  # beside lines still soft: a fast travel drags them (arc and wave forks: 30-40)
+            txy = f"F{fmt(slow * 60, 0)}"
+        if fan >= 0:  # the hanging lines with the part fan asked for (arc-overhang: at full); Orca's after them
+            out.append(f"M106 S{int(round(fan * 2.55))} ; non-planar: part fan for the hanging lines"
+                       if fan else "M107 ; non-planar: no part fan for the hanging lines")
         for shell in shells:
-            if not shell.is_support and shell.index != 0 and any(len(p.points) > 1 for p in shell.paths):
+            if not shell.is_support and not shell.is_overhang and shell.index != 0 \
+                    and any(len(p.points) > 1 for p in shell.paths):
                 # its own layer in Orca's preview: Orca starts a layer only at its layer-change tag, so
                 # stacked shells filed under one layer vanished together on one slider step (ironing
                 # stays with its top shell; a tag is never left without moves after it)
@@ -1499,12 +1761,23 @@ class GcodeRewriter:
                 d = math.hypot(p[0, 0] - st.x, p[0, 1] - st.y)
                 moved = d > 0.05 or abs(cur_z - p[0, 2]) > 0.05
                 direct = False
-                if shell.is_support and not first_path and 0.05 < d <= 3.0 and abs(cur_z - p[0, 2]) <= 0.05:
-                    # line to line inside a support column: straight across, as Orca does in its supports
+                step = 2.0 * shell.thickness if shell.is_curved_overhang else 0.05
+                if (shell.is_support or shell.inside or shell.is_overhang) and not first_path and 0.05 < d <= 3.0 \
+                        and abs(cur_z - p[0, 2]) <= step:
+                    # line to line inside a support column, inside the part, or from one overhang line to the
+                    # next in its layer (or a curved overhang's band): straight across, as Orca does
                     need = self.raised.max_along(st.x, st.y, float(p[0, 0]), float(p[0, 1]))
-                    direct = need is None or need <= cur_z + 0.05
+                    direct = need is None or need <= max(cur_z, float(p[0, 2])) + 0.05
                 first_path = False
-                if direct:
+                if direct and abs(cur_z - p[0, 2]) > 1e-4:  # across at the higher end: up first, or down after
+                    up = float(p[0, 2]) > cur_z
+                    if up:
+                        out.append(self._zmove(float(p[0, 2])))
+                    out.append(f"G1 X{fmt(p[0, 0])} Y{fmt(p[0, 1])} {txy}")
+                    if not up:
+                        out.append(self._zmove(float(p[0, 2])))
+                    cur_z = float(p[0, 2])
+                elif direct:
                     out.append(f"G1 X{fmt(p[0, 0])} Y{fmt(p[0, 1])} {txy}")
                 elif moved:  # over what is between here and the path's start, not the whole shell's top
                     safe = self._safe_to(float(p[0, 0]), float(p[0, 1]), max(cur_z, float(p[0, 2])) + s.travel_lift)
@@ -1518,19 +1791,26 @@ class GcodeRewriter:
                     out.append(f"G1 {st.emit_e(pulled, 0.0)} F{fmt(s.deretract_speed * 60, 0)}")
                     pulled = 0.0
                 # shells are vertical offsets of a surface: volume per XY area, E follows the XY length
-                seg = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 1]))
+                d = p[1:, :2] - p[:-1, :2]  # np.diff's numbers
+                seg = np.hypot(d[:, 0], d[:, 1])
                 des = shell.mm3_per_mm * seg * path.flow * s.flow_ratio / s.filament_area
                 keep = simplify(p, np.asarray(path.flow, dtype=float), tol=s.z_tolerance)
                 zw = cur_z if direct or not moved else float(p[0, 2])
+                pspeed = min(speed, path.speed * 60.0) if path.speed else speed  # (a short hanging line: slower)
                 for a_i, b_i in zip(keep[:-1], keep[1:]):
                     zw = hold(zw, float(p[b_i, 2]), s.z_hold)
                     out.append(rebuild("G1", p[b_i, 0], p[b_i, 1], zw, st.emit_e(float(des[a_i:b_i].sum()), 0.0),
-                                       speed if a_i == 0 else None))
+                                       pspeed if a_i == 0 else None))
                 self.raised.add(p[:, 0], p[:, 1], p[:, 2])
-                self.record(layer, p[:, 0], p[:, 1], p[:, 2], shell.is_support)
+                self.record(layer, p[:, 0], p[:, 1], p[:, 2], shell.is_support,
+                            flat=shell.is_support and float(p[:, 2].max() - p[:, 2].min()) < 1e-6)
                 st.x, st.y = float(p[-1, 0]), float(p[-1, 1])
                 cur_z = zw
-            if not shell.is_support:
+            if shell.is_curved_overhang:
+                self.bump("overhang_lines_curved", len(shell.paths))
+            elif shell.is_overhang:
+                self.bump("overhangs_printed")
+            elif not shell.is_support:
                 self.bump("shells_inserted")
         if pulled > 0:  # nothing printed: the filament as it was
             out.append(f"G1 {st.emit_e(pulled, 0.0)} F{fmt(s.deretract_speed * 60, 0)}")
@@ -1540,6 +1820,8 @@ class GcodeRewriter:
             safe = max(cur_z, layer_z, st.cmd_z) + s.travel_lift
             out.append(self._zmove(safe))
             st.real_z = safe
+            if fan >= 0:
+                out.append((self._fan_now or "M107") + " ; non-planar: the part fan as before the hanging lines")
             out.append("; non-planar: end of support")
             return out
         # back above the starting point; the next travel restores Orca's height
@@ -1550,7 +1832,10 @@ class GcodeRewriter:
         if can_retract:
             out.append(self._unretract())
         st.x, st.y, st.real_z = x0, y0, safe
-        out.append("; non-planar: end of support" if sup_only else "; non-planar: end of curved top shells")
+        if fan >= 0:
+            out.append((self._fan_now or "M107") + " ; non-planar: the part fan as before the hanging lines")
+        out.append("; non-planar: end of support" if sup_only else "; non-planar: end of overhangs" if oh_only else
+                   "; non-planar: end of curved top shells")
         return out
 
     # ================================================================ guards
@@ -1579,7 +1864,8 @@ class GcodeRewriter:
                 self.stats["support_in_air_mm"] = mm
                 self.warnings.append(f"about {mm:.0f} mm of support prints with nothing under it (the lowest at Z "
                                      f"{z_air:.1f} mm): look at the supports in the preview")
-        if self.stats.get("support_moves_dropped") or self.stats.get("support_moves_unneeded"):
+        if (self.stats.get("support_moves_dropped") or self.stats.get("support_moves_unneeded")
+                or self.stats.get("moves_clipped")):
             out, n = drop_idle_primes(out, self.s.relative_e)
             if n:
                 self.stats["idle_primes_removed"] = n

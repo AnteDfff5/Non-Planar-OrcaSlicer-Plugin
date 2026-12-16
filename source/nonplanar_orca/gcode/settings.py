@@ -50,6 +50,9 @@ class MachineSettings:
     #: pushes more plastic per mm at the same speed
     max_volumetric: float = 0.0
     support_columns: bool = True  # print columns under support that would start in the air
+    #: Orca's support and support interface filaments (1 on; 0: Default, the one loaded; None: not known)
+    support_filament: int | None = None
+    support_interface_filament: int | None = None
     #: per-filament values from Orca's lists (index = tool); ``use_tool`` copies them in
     per_tool: dict = field(default_factory=dict)
 
@@ -80,10 +83,20 @@ class ObjectTransform:
     z_of: Callable | None = None
     #: (x, y, phi, phi_own) -> real z: who owns a point is decided at the height its outline was sliced
     z_of_owned: Callable | None = None
+    #: G-code z (a layer's top) -> that layer's thickness: a move thicker than its layer (Orca's bridges, as thick as
+    #: the nozzle) was still sliced at the layer's middle (R80)
+    layer_h_at: Callable | None = None
     #: (x, y, real z) -> phi: where a cut plane leaves a gap in layer space the round trip fails
     phi_of: Callable | None = None
     #: (x, y, real z) -> plastic multiplier (1 / dphi/dz)
     flow_of: Callable | None = None
+    #: (x, y, phi, phi_own) -> where the point is in the first layer of a part above a cut plane, resting on
+    #: another part's layers (the flat base's steps), the tan of the cut's tilt (NaN elsewhere): its plastic
+    #: follows the gap to them (R77)
+    first_over: Callable | None = None
+    #: where that floor can be: (x0, y0, x1, y1) slicing frame and (z low, z high) G-code Z
+    floor_box: tuple[float, float, float, float] | None = None
+    floor_z: tuple[float, float] | None = None
     #: tan of the steepest layer tilt
     layer_slope: float = 0.0
     #: the part's top in G-code Z: travels never climb a layer surface above it
@@ -96,6 +109,14 @@ class ObjectTransform:
     seq: int = 0  # the newer slice wins a tie
     #: filled by calibration: copy -> G-code XY of the slicing frame's origin
     offsets: dict[int, tuple[float, float]] = field(default_factory=dict)
+    #: curved support interface: (grid, S, layers that bend) with S the height the support's top follows
+    #: under a curved underside (object frame, nan elsewhere)
+    curved_interface: object | None = None
+    #: helical (seamless) walls: (z_start, z_stop, transition layers, largest seam jump mm, outer / all, tip radius mm), G-code Z
+    helical: object | None = None
+    #: Z contouring of field layers: (grid, H real top object frame, max shift share, thinnest share,
+    #: tip check fix / report / off, tip diameter mm, wall edges lowered on slopes over (deg, 0: off), slope raster)
+    contour: object | None = None
     #: layer z (rounded, object labels' Z) -> toolpaths printed after the object's last block in that layer
     shells_after_z: dict[float, list] = field(default_factory=dict)
     # ---- supports (field modes)
@@ -113,6 +134,14 @@ class ObjectTransform:
     # ---- extras (planar objects)
     clip_by_z: dict[float, object] = field(default_factory=dict)  # curved bottoms: area whose planar moves go
     obstacles_after_z: dict[float, list] = field(default_factory=dict)  # curved bottoms: (footprint, z top)
+    #: the layers over arcs or waves the plugin printed (R98): layer z -> where they lie over them (object frame);
+    #: paths there print at ``cool_speed`` of Orca's speed, and the part fan is ``cool_fan`` % (-1: as Orca's)
+    cool_by_z: dict[float, object] = field(default_factory=dict)
+    cool_speed: float = 1.0
+    cool_fan: int = -1
+    cool_max: float = 0.0  # mm/s: and no faster than this (0: no cap)
+    cool_temp: float = 0.0  # deg C cooler in ``temp_z``: the layers of the arcs or waves and those over them (R115)
+    temp_z: set = field(default_factory=set)
     wave_mode: str = "off"  # "top" | "infill"
     wave: object | None = None
     bridge_air: dict[float, object] = field(default_factory=dict)
@@ -121,7 +150,7 @@ class ObjectTransform:
     @property
     def has_work(self) -> bool:
         return bool(self.z_of is not None or self.shells_after_z or self.obstacles_after_z or self.wave is not None
-                    or self.clip_by_z or self.bridge_params is not None)
+                    or self.clip_by_z or self.bridge_params is not None or self.cool_by_z)
 
 
 def settings_from_config(get: Callable[[str], str | None]) -> MachineSettings:
@@ -166,6 +195,10 @@ def settings_from_config(get: Callable[[str], str | None]) -> MachineSettings:
     s.printable_height = num("printable_height", 0.0)
     s.firmware_retract = bool(flag("use_firmware_retraction"))
     s.max_volumetric = num("filament_max_volumetric_speed", 0.0)
+    for key in ("support_filament", "support_interface_filament"):
+        v = values(key)
+        if v:
+            setattr(s, key, int(v[0]))
     flow = values("filament_flow_ratio") or values("extrusion_multiplier")
     deret = [d or r for d, r in zip(values("deretraction_speed"), values("retraction_speed"))]
     for key, vals in (("filament_diameter", values("filament_diameter")), ("flow_ratio", flow),

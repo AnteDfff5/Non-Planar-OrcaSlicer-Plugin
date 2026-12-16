@@ -155,10 +155,13 @@ def head_from_clearance(clearance: dict | None) -> HeadEnvelope | None:
     g = float(c.get("gantry_height") or 0.0)
     if g > 0:
         boxes.append(HeadBox("gantry", (-1.0, -15.0, g), (1.0, 15.0, g + 50.0), infinite_x=True))
-    name = f"Measured clearance (radius {R:g} mm, sides " + "/".join(f"{float(c[f'angle_{s}']):g}" for s in _SIDES) + " deg"
-    if nh > 0:
-        name += f", nozzle {nh:g} mm"
-    name += f", gantry {g:g} mm)" if g > 0 else ")"
+    if all(abs(float(c.get(k, v)) - float(v)) < 1e-6 for k, v in CLEARANCE_DEFAULTS.items()):
+        name = "stock A1 head with its part fan, not measured: enter yours on the Print head tab"  # (R75)
+    else:
+        name = f"Measured clearance (radius {R:g} mm, sides " + "/".join(f"{float(c[f'angle_{s}']):g}" for s in _SIDES) + " deg"
+        if nh > 0:
+            name += f", nozzle {nh:g} mm"
+        name += f", gantry {g:g} mm)" if g > 0 else ")"
     # the tip allowance of the calibrated PancakeSlicer heads (the nozzle rides
     # on the bead it lays); no other margins: the safety is in the angle
     return HeadEnvelope("custom", name, boxes, tip_flat_radius=0.5, allowance_radius=3.0, allowance_height=1.0,

@@ -47,7 +47,7 @@ Licensed under the GNU Affero General Public License v3.0 or later.
 __version__ = "0.1.0"
 __author__ = "AnteDfff5 (co-author: Claude)"
 #: which build this is (the single-file build stamps a short hash of its sources; "dev" when run from the repo)
-BUILD = "5aedf4d"
+BUILD = "62b4f15"
 #: the installed file's name without .py (set by the single-file build): Orca's key for the plugin
 PLUGIN_KEY = ""
 '''[1:]
@@ -83,6 +83,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -97,13 +98,13 @@ from . import config as cfgmod
 from . import cutplanes, notes
 from .collision import check_field_layers
 from .curved_tops import CurvedTopsParams, CurvedTopsPlan, count_collisions, plan_curved_tops
-from .fields import ConformalField, ConicalField, Field, SlantField, WaveField
+from .fields import ConformalField, ConicalField, Field, SlantField, SphericalField, WaveField
 from .gcode import PROCESSED_MARKER, GcodeRewriter, ObjectTransform, settings_from_config
 from .geometry.mesh import Mesh, as_multipolygon
 from .head import HeadEnvelope, head_from_clearance
 from .notify import no_bytecode, notify, short, trace
 from .planes import Segment, SegmentField, build_segment_field
-from .regions import split_by_regions
+from .regions import assign_filaments, filament_regions, segment_filaments, split_by_regions
 
 Step = orca.slicing.Step
 
@@ -113,6 +114,32 @@ SEQ = [0]  # slices counted: of two states that fit an object label equally well
 #: what the last slices did, for the settings window: object name -> planned (posSlice); the last G-code step
 SEEN: dict[str, dict] = {}
 LAST_GCODE: list = [None]
+#: True once a G-code export has finished: the next posSlice starts a new "last slice" (SEEN and LAST_GCODE start over)
+FRESH = [False]
+_SEEN_LOCK = threading.Lock()
+
+
+def _note_seen(ctx, name: str, planes: int) -> None:
+    """Put this object on the list of the slice being made (the settings window's "Last slice"): the objects of
+    the print Orca is slicing (it hands the plugin their names), so an object that is no longer on the plate drops
+    off, while one Orca didn't need to slice again stays. Without the print, a slice that begins after a finished
+    export starts the list afresh."""
+    try:
+        names = {o.model_object().name for o in ctx.print.objects()}
+    except Exception:
+        names = None
+    with _SEEN_LOCK:
+        if names is None:
+            if FRESH[0]:
+                SEEN.clear()
+                LAST_GCODE[0] = None
+        else:
+            for gone in [n for n in SEEN if n not in names]:
+                del SEEN[gone]
+            if LAST_GCODE[0] is not None and not set(LAST_GCODE[0].get("objects", ())) <= names:
+                LAST_GCODE[0] = None
+        FRESH[0] = False
+        SEEN[name] = {"planes": planes, "time": time.strftime("%H:%M")}
 
 
 def slice_status() -> dict:
@@ -152,12 +179,20 @@ class Refused(ValueError):
 class ObjectState:
     key: str
     name: str
-    mode: str  # off | planar | curved_tops | tilted | conformal | conical | waves (what it prints as)
+    mode: str  # off | planar | curved_tops | tilted | conformal | conical | spherical | waves | helical | overhangs
+    curved_interface: object | None = None  # (grid, S, layers that bend): see _interface_surface
+    helical: object | None = None  # (z_start, z_stop, transition layers, seam jump), object frame
+    vase: float | None = None  # single wall, as Orca's Spiral vase: the first spiral layer's top, object frame
+    vase_width: float = 0.0  # its wall's width (0: Orca's outer wall width)
+    weave: tuple | None = None  # woven walls (Helical, Single wall off): (lowest, highest layer top, lane change mm)
+    contouring: object | None = None  # (grid, H, max shift, thinnest): Z contouring of the plugin's layers
     raft: float = 0.0  # print_z - object-frame z
     layer_print_z: list[float] = field(default_factory=list)
+    layer_heights: list[float] = field(default_factory=list)  # each layer's thickness, as Orca made it
     layer_field: Field | None = None
     plan: CurvedTopsPlan | None = None
     bottom_plan: object | None = None
+    overhang_plan: object | None = None  # overhangs.OverhangPlan: arcs or waves the plugin prints itself
     first_layer_bbox: tuple | None = None
     first_layer_z: float | None = None
     warnings: list[str] = field(default_factory=list)
@@ -251,7 +286,7 @@ def object_mesh(print_object) -> tuple[Mesh, list, np.ndarray]:
     parts, named = [], []
     for vol in mo.volumes():
         tm = vol.mesh()
-        m = Mesh(np.asarray(tm.vertices(), dtype=np.float64), np.asarray(tm.triangles(), dtype=np.int64))
+        m = Mesh(np.asarray(tm.vertices(), dtype=np.float64), np.asarray(tm.triangles(), dtype=np.int64)).welded()
         m = m.transformed(trafo @ np.asarray(vol.matrix(), dtype=np.float64))
         if vol.is_model_part():
             parts.append(m)
@@ -408,7 +443,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         eff = cfgmod.object_settings(cfg, directives, mo.name)
         eff["_planes"], notes_ = _planes_in_use(cfg, mo.name, eff, directives)
         n_planes = len([p for p in ((eff["_planes"] or {}).get("planes") or []) if isinstance(p, dict) and p.get("enabled", True) is not False])
-        SEEN[mo.name] = {"planes": n_planes, "time": time.strftime("%H:%M")}
+        _note_seen(ctx, mo.name, n_planes)
         REGISTRY.pop(key, None)
         plate = _plate_models(ctx)
         _forget_earlier(mo, key, plate)
@@ -425,7 +460,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         l0 = layers[0]
         SEQ[0] += 1
         st = ObjectState(key=key, name=mo.name, mode=eff["mode"], raft=float(l0.print_z - l0.slice_z - 0.5 * l0.height),
-                         layer_print_z=[float(L.print_z) for L in layers], model_id=_model_id(mo), seq=SEQ[0],
+                         layer_print_z=[float(L.print_z) for L in layers], layer_heights=[float(L.height) for L in layers],
+                         model_id=_model_id(mo), seq=SEQ[0],
                          plate_models=plate[0] if plate else None, warnings=notes_,
                          top=float(mesh.bounds[1][2]) if len(mesh.vertices) else 0.0, first_layer_z=float(l0.print_z))
         try:
@@ -441,7 +477,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         try:
             self._plan_object(obj, layers, mesh, named, eff, st, get)
         except Refused as exc:  # nothing was changed yet: print this object flat and say so
-            st.mode, st.layer_field, st.plan, st.bottom_plan = "off", None, None, None
+            st.mode, st.layer_field, st.plan, st.bottom_plan, st.overhang_plan = "off", None, None, None, None
             st.warnings.append(f"{exc}; {mo.name!r} prints with flat layers")
         REGISTRY[key] = st
         msg = "; ".join(st.warnings) if st.warnings else "ok"
@@ -449,6 +485,11 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
 
     def _plan_object(self, obj, layers, mesh, named, eff, st, get):
         mode = eff["mode"]
+        if _on(get, "spiral_mode"):  # (R110) Orca's own vase mode: it spirals the wall itself, nothing to add
+            st.warnings.append("Orca's Spiral vase is on: Orca spirals the wall itself, with no lift or retraction "
+                               "at the layer changes, so the plugin leaves this object as Orca slices it")
+            st.mode = "off"
+            return
         w = eff.get("waves") or {}
         st.wave_mode = str(w.get("mode", "off")).lower()
         if st.wave_mode != "off":
@@ -468,24 +509,245 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 st.wave_mode = "off"
         if mode == "curved_tops":
             self._curved_tops(layers, mesh, named, eff, st, get)
-        elif mode != "planar":
+        elif mode == "overhangs":
+            self._overhangs(layers, mesh, eff, st, get)
+        elif mode not in ("planar", "helical"):
             self._field_slice(layers, mesh, named, eff, st, get)
         nb = int((eff.get("curved_bottoms") or {}).get("shells", 0) or 0)
-        if nb and st.layer_field is None and st.mode in ("planar", "curved_tops"):
+        # the extras (set under Flat + extras) also work with Curved tops and Helical: their layers are flat
+        if nb and st.layer_field is None and st.mode in ("planar", "curved_tops", "helical"):
             self._curved_bottoms(layers, mesh, named, eff, st, get, nb)
         if st.layer_field is not None and st.wave_mode in ("top", "infill"):
             st.warnings.append(f"{st.wave_mode} waves are not applied to {st.mode} layers")
             st.wave_mode = "off"
+        hl = eff.get("helical") or {}
+        which = str(hl.get("walls", "outer")).lower()
+        which = which if which in ("outer", "all") else "outer"  # Helical is the switch: an older "off" is outer
+        if st.mode == "helical" and st.layer_field is None:
+            lh = _num(get, "layer_height", 0.2)
+            z_lo = float(layers[0].print_z) - st.raft
+            top = st.top if st.top > 0 else float(layers[-1].print_z) - st.raft
+            start = float(hl.get("start_height", -1.0))
+            if start < 0:  # above the bottom shells
+                start = z_lo + _num(get, "bottom_shell_layers", 3) * lh
+            stop = float(hl.get("stop_below_top", -1.0))
+            stop = top - (_num(get, "top_shell_layers", 4) * lh if stop < 0 else stop)
+            if hl.get("vase"):
+                st.vase = self._vase_start(layers, st, get)
+                if st.vase is None:
+                    st.warnings.append("single wall (as Orca's Spiral vase): the part is no taller than its bottom "
+                                       "shells; printed as Orca slices it")
+                st.vase_width = max(0.0, float(hl.get("vase_width", 0.0) or 0.0))
+                nz = _num(get, "nozzle_diameter", 0.4)
+                if st.vase is not None and st.vase_width > 2.0 * nz + 1e-9:
+                    st.warnings.append(f"single wall: width {st.vase_width:.2f} mm is more than twice the nozzle "
+                                       f"({nz:.2f} mm); a bead that wide may come out uneven")
+                elif st.vase is not None and 0 < st.vase_width < 0.75 * nz - 1e-9:
+                    st.warnings.append(f"single wall: width {st.vase_width:.2f} mm is under three quarters of the "
+                                       f"nozzle ({nz:.2f} mm); a bead that thin may not hold on to the one under it")
+            if st.vase is None and not hl.get("vase") and hl.get("woven", True) and len(layers) > 2:
+                w_from = float(hl.get("start_height", -1.0))
+                w_from = start if w_from < 0 else w_from  # (owner) right above the bottom shells: the flat part
+                w_stop = float(hl.get("stop_below_top", -1.0))
+                w_to = top if w_stop < 0 else top - w_stop
+                if w_to - w_from > lh:
+                    st.weave = (w_from, w_to, max(0.5, float(hl.get("change_length", 6.0) or 6.0)),
+                                bool(hl.get("scarf", True)))
+                    st.warnings.append(f"helical walls, woven, from {w_from:.1f} to {w_to:.1f} mm: every wall spirals, "
+                                       "and the nozzle steps through them, inward on one layer and back out on the "
+                                       "next, so the outer wall never stops; infill and holes print as Orca sliced "
+                                       "them, right after the innermost wall")
+            if stop - start > 2 * lh:
+                ctc = eff.get("contouring") or {}
+                tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * _num(get, "nozzle_diameter", 0.4)
+                st.helical = (start, stop, max(1, int(hl.get("transition_layers", 2) or 1)),
+                              float(hl.get("max_seam_jump", 2.0)), which, 0.5 * min(max(tip_d, 0.2), 5.0))
+                what = "helical outer wall" if which == "outer" else "helical walls (all)"
+                if st.vase is None and st.weave is None:
+                    st.warnings.append(f"{what} from {start:.1f} to {stop:.1f} mm (it needs Orca's seam "
+                                       "position Aligned: Quality > Seam)")
+                if st.vase is None and st.weave is None and which == "all" and _num(get, "sparse_infill_density", 0.0) > 0:
+                    st.warnings.append("helical walls (all): the infill stays flat, up to half a layer off the "
+                                       "inner walls beside it; meant for hollow parts with 0 % infill")
+            elif st.vase is None and st.weave is None:
+                st.warnings.append("helical walls: the part is too short between its bottom and top shells")
+            if st.vase is not None:
+                st.warnings.append(f"single wall (as Orca's Spiral vase) from {st.vase:.1f} mm: above the bottom shells "
+                                   "only the outline's outer wall, one loop rising one layer, with no retraction or "
+                                   "lift between layers; inner walls, infill and the top are left out")
         b = eff.get("bridges") or {}
-        if b.get("enabled") and st.layer_field is None:
+        if b.get("enabled") and st.layer_field is None and st.mode == "overhangs":
+            st.warnings.append("catenary bridges are off in the Overhangs mode: the layer over an overhang bridges "
+                               "flat over its arcs or waves")
+        elif b.get("enabled") and st.layer_field is None:
             from .bridges import BridgeParams
 
             st.bridge_params = BridgeParams(sag_ratio=float(b.get("sag_ratio", 1 / 80)), min_span=float(b.get("min_span", 4.0)),
                                             max_sag_layers=float(b.get("max_sag_layers", 0.8)),
                                             max_segment=min(float(eff.get("max_segment", 0.5)), 0.5))
-        if st.mode == "planar" and st.wave_mode == "off" and not nb and st.bridge_params is None:
+        if st.mode == "planar" and st.wave_mode == "off" and not nb and st.bridge_params is None and st.helical is None:
             st.warnings.append("Flat + extras with no extra turned on: this prints exactly like Off. Turn on curved "
-                               "bottoms, waves or catenary bridges in the settings (Layers tab, Extras)")
+                               "bottoms, waves or catenary bridges in the settings (Layers tab, Extras), or pick Helical "
+                               "for walls with no seam line")
+
+    # ----------------------------------------------------------- overhangs
+    @staticmethod
+    def _vase_start(layers, st, get) -> float | None:
+        """Where Orca's Spiral vase would start spiralling (object frame, a layer's top): the first layer that is past
+        both the bottom shell layers and the bottom shell thickness (GCode.cpp, LayerRegion.cpp); None: no such layer."""
+        n_bottom = int(_num(get, "bottom_shell_layers", 3))
+        thick = _num(get, "bottom_shell_thickness", 0.0)
+        tops = [float(L.print_z) - st.raft for L in layers]
+        i = next((i for i, z in enumerate(tops) if i >= n_bottom and z >= thick - 1e-6), None)
+        return None if i is None or i >= len(tops) - 1 else tops[i]
+
+    def _overhangs(self, layers, mesh, eff, st, get):
+        """Overhangs too wide for flat layers: taken out of Orca's layers here, printed by the plugin as arcs or
+        waves right after the object's own paths in their layer (see overhangs.py); or, style curved, the skin
+        under shallow ones in bent layers (curved_overhangs.py)."""
+        from .overhangs import STYLES, OverhangParams, hanging_bead, plan_overhangs
+
+        oc = eff.get("overhangs") or {}
+        style = str(oc.get("style", "wave")).lower()
+        style = style if style in STYLES else "wave"
+        name = {"wave": "waves", "arc": "arcs", "curved": "curved layers"}[style]
+        if _on(get, "enable_support"):
+            st.warnings.append(f"Overhangs: Support is on, so Orca's support holds the overhangs and none are printed "
+                               f"as {name}. Turn Support off (Support tab) to print them as {name}")
+            return
+        nozzle = _num(get, "nozzle_diameter", 0.4)
+        w = float(oc.get("line_width", 0.0) or 0.0) or _num(get, "outer_wall_line_width", 0.0, nozzle) \
+            or _num(get, "line_width", 0.0, nozzle) or nozzle
+        params = OverhangParams(style=style, line_width=w, thickness=_num(get, "layer_height", 0.2),
+                                spacing=float(oc.get("spacing", 0.0) or 0.0),
+                                min_width=float(oc.get("min_width", 0.0) or 0.0),
+                                min_area=float(oc.get("min_area", 2.0) or 0.0),
+                                perimeters=max(int(oc.get("perimeters", 1) or 0), 0),
+                                arc_radius=max(float(oc.get("arc_radius", 0.0) or 0.0), 0.0),
+                                arc_density=min(max(float(100.0 if oc.get("arc_density") is None else oc["arc_density"]), 0.0), 400.0) / 100.0,
+                                arc_offset=min(max(float(oc.get("arc_offset", 0.0) or 0.0), 0.0), 20.0),
+                                arc_back=min(max(float(0.0 if oc.get("arc_back") is None else oc["arc_back"]), 0.0), 20.0),
+                                taper=min(max(float(oc.get("taper", 0.0) or 0.0), 0.0), 20.0), nozzle=nozzle,
+                                flow="layer" if str(oc.get("flow", "round")) == "layer" else "round",
+                                above_height=min(max(float(oc.get("above_height", 3.0) or 0.0), 0.0), 50.0),
+                                min_time=min(max(float(oc.get("min_time", 3.0) or 0.0), 0.0), 60.0),
+                                min_speed=min(max(float(oc.get("min_speed", 0.5) or 0.0), 0.1), 30.0),
+                                speed=float(oc.get("speed", 2.0) or 0.0) or 2.0)
+        if style == "curved":
+            self._curved_overhangs(layers, mesh, oc, st, get, w)
+            return
+        outlines = [_layer_geometry(L) for L in layers]
+        tops = np.array([L.print_z for L in layers]) - st.raft
+        plan = plan_overhangs(outlines, tops, np.array([L.height for L in layers]), params)
+        st.warnings.extend(plan.warnings)
+        if plan.floating:
+            st.warnings.append(f"Overhangs: {plan.floating} overhang(s) have no supported edge to start from (they float "
+                               "over air): left to Orca, they need support")
+        if plan.empty:
+            st.warnings.append(f"Overhangs: no overhang reaches more than {params.reach:.2f} mm past the layer under it "
+                               f"(and at least {params.min_area:g} mm2): this prints like Off")
+            return
+        st.overhang_plan = plan
+        fan_now = _set_fan(plan, oc)
+        _apply_cuts(layers, plan.cuts)
+        plan.above_speed = min(max(float(oc.get("above_speed", 60.0) or 100.0), 5.0), 100.0) / 100.0
+        fan = oc.get("above_fan", -1)
+        plan.above_fan = min(int(fan), 100) if fan is not None and float(fan) >= 0 else -1
+        plan.above_max = max(float(oc.get("above_max_speed", 10.0) or 0.0), 0.0)
+        try:
+            plan.nozzle_drop = min(max(float(oc.get("nozzle_drop", 20.0) or 0.0), 0.0), 60.0)
+        except (TypeError, ValueError):
+            plan.nozzle_drop = 20.0
+        if plan.above and plan.above_speed >= 0.999 and plan.above_fan < 0 and plan.above_max <= 0:
+            plan.above = {}  # nothing to change over them
+        slow = ""
+        if plan.above:
+            how = ([f"at {plan.above_speed * 100:.0f} % speed"] if plan.above_speed < 0.999 else []) \
+                + ([f"at most {plan.above_max:g} mm/s"] if plan.above_max > 0 else [])
+            slow = (f"; the layers up to {params.above_height:g} mm over them print" + (" " + ", ".join(how) if how else "")
+                    + (f" with the part fan at {plan.above_fan} %" if plan.above_fan >= 0 else "")
+                    + " (they warp most as the overhang cools)")
+        if plan.nozzle_drop > 0:
+            slow += (f"; the nozzle prints {plan.nozzle_drop:g} C cooler in those layers"
+                     + (" and over them" if plan.above else "") + ", so the lines set before they curl")
+        st.warnings.append(f"Overhangs: {plan.areas} overhang(s) in {plan.layers} layer(s) printed as {name} "
+                           f"({plan.fronts} lines" + (f" from {plan.nuclei} start point(s)" if plan.nuclei else "")
+                           + f", {params.pitch:.2f} mm apart, at {params.speed:g} mm/s); they cool in "
+                           f"the air {_fan_words(fan_now)}" + slow)
+        mm3, across = hanging_bead(params)
+        if across < 1.1 * params.pitch:  # (R102)
+            st.warnings.append(f"Overhangs: the hanging lines are about {across:.2f} mm across ({mm3:.3f} mm3/mm), not "
+                               f"much wider than their {params.pitch:.2f} mm spacing: neighbouring lines may not touch and "
+                               "the overhang can come apart. "
+                               + ("Set Flow of hanging lines to Round (Overhangs tab)" if params.flow != "round" else
+                                  f"Set a Line spacing of at most {across / 1.15:.2f} mm (Flow of hanging lines: Round)"))
+        if plan.unreached >= max(params.min_area, 1.0):
+            st.warnings.append(f"Overhangs: {plan.unreached:.0f} mm2 of overhang no {name[:-1]} reaches (behind a "
+                               "neck narrower than a line): left empty, the layer above bridges it")
+
+    def _curved_overhangs(self, layers, mesh, oc, st, get, w):
+        from .curved_overhangs import CurvedParams, plan_curved_overhangs
+
+        lh = _num(get, "layer_height", 0.2)
+        skin = float(oc.get("skin", 0.0) or 0.0)
+        if skin <= 0:  # Orca's bottom shells, at least two layers
+            skin = max(2 * lh, _num(get, "bottom_shell_layers", 3) * lh, _num(get, "bottom_shell_thickness", 0.0))
+        speed = float(oc.get("curved_speed", 10.0) or 0.0) or 10.0
+        params = CurvedParams(line_width=w, thickness=lh, skin=skin, max_bend=float(oc.get("bend", 40.0) or 0.0) or 40.0,
+                              min_area=float(oc.get("min_area", 2.0) or 0.0), speed=speed,
+                              fill_speed=min(3.0 * speed, _num(get, "outer_wall_speed", 0.0) or 3.0 * speed))
+        tops = np.array([L.print_z for L in layers]) - st.raft
+        plan = plan_curved_overhangs(mesh, tops, np.array([L.height for L in layers]), params)
+        st.warnings.extend(plan.warnings)
+        bend = params.max_bend
+        if plan.floating:  # the reasons an overhang is left to Orca, each with its numbers and what to change
+            st.warnings.append(f"Overhangs: {plan.floating} overhang(s) have nothing under any of their edges to start "
+                               "the curved layers from (they float over air): left to Orca, they need support "
+                               "(Support tab)")
+        if plan.unfit >= 1.0:
+            need = math.ceil(plan.need_bend)
+            how = (f"falls away by about {plan.fall_deg:.0f} deg from the edge it hangs from"
+                   if plan.fall >= 0.5 * plan.unfit else f"is too level for layers leaning {bend:g} deg")
+            fix = (f"To curve it instead, set Curved layers: lean up to {need:.0f} deg, if your print head clears that "
+                   "(Print head tab)" if need <= 60 else "That is more than curved layers may lean (60 deg); turning "
+                   "the part so the underside rises from its edge helps")
+            st.warnings.append(f"Overhangs: {plan.unfit:.0f} mm2 of underside {how}: to rest each line on a third "
+                               f"of the one before, its layers would have to lean about {need:.0f} deg. Left to Orca, "
+                               f"it needs support (Support tab). {fix}")
+        if plan.bridged:
+            st.warnings.append(f"Overhangs: {plan.bridged} level underside(s) held at two or more sides: curved layers "
+                               "start from one edge, so they are left to Orca, which bridges them")
+        if plan.thin >= 1.0:
+            st.warnings.append(f"Overhangs: {plan.thin:.0f} mm2 of overhang is thinner than {plan.thin_mm:.1f} mm (a "
+                               "curved skin of two layers with two flat layers over it): left to Orca. For thin "
+                               "flanges and shelves use the style Arcs or Waves, or make them thicker")
+        if plan.small:
+            st.warnings.append(f"Overhangs: {plan.small} overhang(s) smaller than Smallest area "
+                               f"({params.min_area:g} mm2): left to Orca; lower it to curve them")
+        if plan.empty:
+            if plan.unfit >= 1.0 or plan.bridged or plan.floating or plan.thin >= 1.0 or plan.small:
+                st.warnings.append("Overhangs: no overhang was printed in curved layers, for the reasons above: this "
+                                   "prints like Off")
+            elif not math.isfinite(plan.steepest):
+                st.warnings.append("Overhangs: this part has nothing hanging over air above its first layer: this "
+                                   "prints like Off")
+            elif plan.steepest <= plan.limit:
+                st.warnings.append(f"Overhangs: nothing to curve: the part's steepest overhang is {plan.steepest:.0f} "
+                                   f"deg from upright, and flat {lh:g} mm layers print overhangs up to about "
+                                   f"{plan.limit:.0f} deg, each line resting on half the one below or more. Curved "
+                                   "layers are for flatter undersides, past that (try the test parts 25 and 26): this "
+                                   "prints like Off")
+            else:
+                st.warnings.append(f"Overhangs: the overhangs past {plan.limit:.0f} deg from upright (flatter than "
+                                   "flat layers print) are only a few stray cells: this prints like Off")
+            return
+        st.overhang_plan = plan
+        fan_now = _set_fan(plan, oc)
+        st.warnings.append(f"Overhangs: {plan.areas} shallow overhang(s) printed in curved layers: their bottom "
+                           f"{params.skin_mm:.2f} mm leans down towards the free edge (up to {plan.bend:.0f} deg), so "
+                           f"each line rests on about {100 * plan.contact:.0f} % of the one before; printed by "
+                           f"height, before each of {plan.layers} layer(s), the hanging lines at {speed:g} mm/s. "
+                           f"They cool in the air {_fan_words(fan_now)}")
 
     # -------------------------------------------------------- curved tops
     def _curved_tops_params(self, c, eff, st, get, collision_check=None) -> CurvedTopsParams:
@@ -602,38 +864,51 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
 
         bcfg = eff.get("curved_bottoms") or {}
         supports = _on(get, "enable_support")
-        if nb < 0:  # automatic: only over supports, on gentle undersides
+        max_angle = float(bcfg.get("max_angle", 10.0))  # the page's steepest underside, Automatic too (R72)
+        if nb < 0:  # automatic: only over supports, 2 shells
             if not supports:
                 st.warnings.append("curved bottoms (Automatic) work over supports, and Support is off: none planned. "
                                    "Turn Support on, or pick a number of shells")
                 return
-            nb, max_angle = 2, 10.0
+            nb = 2
         else:
-            max_angle = float(bcfg.get("max_angle", 10.0))
             if not supports:
                 st.warnings.append("curved bottoms without supports: the shells hang in the air under overhangs")
         nozzle = _num(get, "nozzle_diameter", 0.4)
         lw = _num(get, "bottom_surface_line_width", 0.0, nozzle) or _num(get, "top_surface_line_width", 0.0, nozzle) or nozzle * 1.05
-        params = BottomParams(shells=nb, thickness=_num(get, "layer_height", 0.2), max_angle=max_angle,
+        lh = _num(get, "layer_height", 0.2)
+        interface = supports and str(bcfg.get("curved_interface", "auto")).lower() != "off"
+        iw = _num(get, "support_line_width", 0.0, nozzle) or nozzle * 1.05
+        ifil = int(_num(get, "support_interface_filament", 0))
+        params = BottomParams(shells=nb, thickness=lh, max_angle=max_angle,
                               min_area=float(bcfg.get("min_area", 10.0)), line_width=lw,
-                              collision_check=eff["head_check"] == "avoid")
+                              collision_check=eff["head_check"] == "avoid",
+                              whole_pieces=str(bcfg.get("pieces", "whole")).lower() != "bands",
+                              interface=interface, gap=_interface_gap(bcfg, get), interface_thickness=lh,
+                              interface_pitch=iw + max(_num(get, "support_interface_spacing", 0.5), 0.0),
+                              interface_width=iw, interface_tool=ifil - 1 if ifil > 0 else None,
+                              interface_speed=_num(get, "support_interface_speed", 0.0) or None,
+                              fill_speed=_num(get, "internal_solid_infill_speed", 0.0) or None,
+                              wall_speed=_num(get, "outer_wall_speed", 0.0) or None)
         tops = np.array([L.print_z for L in layers]) - st.raft
         plan = plan_curved_bottoms(mesh, tops, np.array([L.height for L in layers]), params,
-                                   head=head_for(eff) if params.collision_check else None,
+                                   head=head_for(eff) if eff["head_check"] != "off" else None,
                                    block=_union_shadows(named, lambda n, v: _is_negative(v)))
         st.warnings.extend(plan.warnings)
         if not plan.empty:
             st.bottom_plan = plan
+            st.warnings.append(_pieces_note(plan, params.whole_pieces))
+            st.curved_interface = _interface_surface(plan, bcfg, get, supports)
+            if st.curved_interface is not None:
+                st.warnings.append(f"curved support interface: one curved layer under each piece, "
+                                   f"{_interface_gap(bcfg, get):g} mm below the part; Orca's top support layer there is "
+                                   f"left out and the {st.curved_interface[2]} under it bend up to it")
         elif not plan.warnings:
             st.warnings.append(f"curved bottoms: no curved underside found (gentler than {max_angle:g} deg, "
                                f"away from the bed, at least {params.min_area:g} mm2)")
 
     # ------------------------------------------------------ field layers
     def _field_slice(self, layers, mesh, named, eff, st, get):
-        if _on(get, "spiral_mode"):
-            st.warnings.append("spiral vase mode is not compatible with non-planar layers: printing planar")
-            st.mode = "off"
-            return
         try:
             fld = self._build_field(eff, mesh, named, layers, st, get)
         except Refused:
@@ -644,6 +919,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return
         st.warnings.extend(notes.max_tilt_warnings(eff, st.mode, fld))
         st.warnings.extend(notes.tip_rub_warnings(eff, st.mode, fld, _num(get, "nozzle_diameter", 0.4)))
+        late = notes.ramp_note(eff, st.mode, fld, mesh)
+        if late:
+            st.warnings.append(late)
         notes.check_thickest_layer(fld, mesh, [float(L.height) for L in layers], _num(get, "nozzle_diameter", 0.4), st)
         if eff["head_check"] != "off":
             try:
@@ -651,11 +929,17 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 if head is not None:
                     hits = check_field_layers(mesh, fld, [float(L.print_z) - st.raft for L in layers], head, res=0.5,
                                               active_from=notes.field_active_from(fld, mesh))
-                    if hits:
+                    lean = self._worst_lean(head, get, fld)
+                    if hits and lean:  # leaning past what the head clears: it hits, say how far (R75)
+                        st.warnings.append(f"the print head hits the print from {min(h[0] for h in hits):.1f} mm up: "
+                                           f"layers lean {lean[0]:.0f} deg, the head clears about {lean[1]:.0f} deg that "
+                                           f"way ({head.name}); tilt less, or check the preview")
+                    elif hits:
                         st.warnings.append(f"the print head may touch the print from {min(h[0] for h in hits):.1f} mm "
                                            f"up ({head.name}); check the preview, or tilt less")
-                    else:
-                        self._check_tilt(head, get, fld, st)
+                    elif lean and getattr(fld, "head_eased", None) is None:  # (kept under the head: nothing to say)
+                        st.warnings.append(f"layers lean {lean[0]:.0f} deg; the head ({head.name}) clears about "
+                                           f"{lean[1]:.0f} deg that way")
             except Exception as exc:  # the scan is advisory
                 st.warnings.append(f"collision scan skipped: {exc}")
         # every new outline first, then write them: a failure can't leave half an object in layer space
@@ -666,6 +950,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         neg_slicer = fld.slicer(Mesh.concat(negatives), max_edge=1.0) if negatives else None
         start = notes.field_active_from(fld, mesh)
         new, empty_bottom, first_found = [], 0, None
+        fil_of = segment_filaments(fld)  # cut parts set to a filament in the Cut planes tool
+        region_of = filament_regions(layers[0]) if fil_of and layers else {}
+        missing: dict = {}
+        mixed_layers = 0
         for layer in layers:
             phi = float(layer.slice_z)
             if phi < start:
@@ -682,12 +970,28 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 except Exception as exc:  # geometry trouble in one layer: all to the first region there
                     if not any(w.startswith("regions: one layer") for w in st.warnings):
                         st.warnings.append(f"regions: one layer or more printed with one region's settings ({exc})")
+            if fil_of and not geom.is_empty:
+                parts = assign_filaments(parts, list(getattr(slicer, "last_parts", None) or []), fil_of, region_of,
+                                         len(layer.regions()), geom, missing,
+                                         {k: s.name for k, s in enumerate(fld.segments)})
+                used = {f for f, k in region_of.items() if k < len(parts) and parts[k] is not None}
+                mixed_layers += len(used) > 1
             new.append((layer, [shapely_to_expolygons(g) if g is not None else [] for g in parts]))
             if not first_found:
                 if geom.is_empty:
                     empty_bottom += 1
                 else:
                     first_found = (phi, geom)
+        for f, names in sorted(missing.items()):
+            who = ", ".join(sorted(n for n in names if n)) or "a cut part"
+            st.warnings.append(f"{who}: set to filament {f}, but nothing in this object prints in filament {f}. To "
+                               f"print it in filament {f}, add a modifier in filament {f} (right-click the object, "
+                               "Add modifier, any shape, best inside that part) and slice again; for now it prints as "
+                               "Orca has it")
+        if fil_of and mixed_layers:
+            st.warnings.append(f"cut parts in their own filaments: {mixed_layers} layer(s) print in two filaments or "
+                               "more, each with a filament change (time and purged filament); fewer when the parts "
+                               "share fewer layers, e.g. a plane through the whole object")
         if empty_bottom and new and new[0][0] is layers[0]:
             w = notes.empty_bottom_warning(fld, mesh, empty_bottom, first_found)
             if w:
@@ -701,6 +1005,26 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 else:
                     r.slices.clear()
             layer.make_slices()
+        ctc = eff.get("contouring") or {}
+        if ctc.get("plugin_layers"):
+            from .geometry.raster import Grid, rasterize
+
+            lo, hi = mesh.bounds
+            grid = Grid.around(lo[0], lo[1], hi[0], hi[1], 0.25, pad=0.5)
+            H, nz = rasterize(mesh, grid, "top")
+            slope = np.where(np.isfinite(H), np.degrees(np.arccos(np.clip(nz, 0.0, 1.0))), np.nan)
+            tip_mode = str(ctc.get("tip_check", "fix")).lower()
+            tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * _num(get, "nozzle_diameter", 0.4)
+            st.contouring = (grid, H, min(max(float(ctc.get("max_shift", 0.5)), 0.0), 0.5),
+                             min(max(float(ctc.get("min_layer", 0.5)), 0.1), 1.0),
+                             tip_mode if tip_mode in ("fix", "report", "off") else "fix", min(max(tip_d, 0.2), 5.0),
+                             min(max(float(ctc.get("wall_slope", 35.0) or 0.0), 0.0), 90.0), slope)
+            st.warnings.append("Z contouring of the plugin's layers: top surfaces move up to "
+                               f"{st.contouring[2]:g} of a layer towards the part's real top")
+        elif _on(get, "zaa_enabled"):  # R63: Orca measures its shifts from flat layers
+            st.warnings.append(f"Orca's Z contouring is on: it smooths flat layers only, so in the {st.mode} layers "
+                               "the plugin prints its moves at their layer; for smooth tops there, turn on the "
+                               "plugin's own Z contouring (Layers tab)")
         if st.mode == "conformal" and int((eff.get("conformal") or {}).get("top_shells", 0) or 0) > 0 \
                 and getattr(slicer, "mesh_phi", None) is not None:
             self._conformal_top_shells(layers, slicer.mesh_phi, fld, named, eff, st, get, mesh)
@@ -717,6 +1041,21 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         _support_checks(st, get)
         st.support_view_pending = True
 
+    @staticmethod
+    def _head_slope(eff, st, what: str, setting: str) -> float:
+        """(Spherical's steepest slope, Conical's layer slope at 0) what the head clears on its worst side, over the
+        whole head (R60), a degree under it; 30 deg when the head can't tell."""
+        try:
+            head = head_for(eff)
+            clears = head.min_max_slope_deg(gap=0.2, samples=36) if head is not None else None
+        except Exception:
+            clears = None
+        if clears is not None and clears < 16.0:
+            st.warnings.append(f"{what}: the print head clears only about {clears:.0f}\u00b0 on its worst side, so the "
+                               f"layers lean at most that much; enter your head's measured angles on the Print head tab "
+                               f"(or set the {setting}) for more")
+        return clears - 1.0 if clears is not None else 30.0
+
     def _build_field(self, eff, mesh, named, layers, st, get) -> Field | None:
         mode = st.mode
         top = float(layers[-1].print_z) - st.raft
@@ -725,15 +1064,44 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             if fld is not None or st.mode == "off":
                 return fld
             p = eff["slant"]  # no cut: the whole part tilts
+            ang = float(p["angle"])
+            if eff["segments"].get("auto", False):
+                how = (f"found no branch leaning over {float(eff['segments'].get('min_lean', 10.0)):g}\u00b0, so the "
+                       f"whole part tilts by {ang:g}\u00b0 (Layer slope without planes)")
+            else:
+                how = (f"the whole part tilts by {ang:g}\u00b0 (Layer slope without planes); for planes on the leaning "
+                       "branches tick Find leaning branches (Tilted, More), or place them on the Cut planes tab")
+            st.warnings.append(f"tilted layers without cut planes: {how}" if ang > 0 else
+                               "tilted layers without cut planes and Layer slope without planes at 0\u00b0: prints like Off")
             return SlantField(start=float(p["start_height"]), angle=float(p["angle"]),
                               direction=float(p["direction"])).fit(mesh, float(p.get("max_thickness_ratio", 1.6)))
         if mode == "conical":
             p = eff["conical"]
             lo, hi = mesh.bounds
             center = p.get("center") or (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
-            return ConicalField(start=float(p["start_height"]), angle=float(p["angle"]),
+            angle = float(p.get("angle") or 0.0)
+            if angle <= 0:  # (owner) as Spherical: what the head clears on its worst side
+                angle = self._head_slope(eff, st, "conical layers", "layer slope")
+            angle = min(max(angle, 1.0), 60.0)
+            return ConicalField(start=float(p["start_height"]), angle=angle,
                                 center=(float(center[0]), float(center[1])),
                                 outward=bool(p.get("outward", True))).fit(mesh, float(p.get("max_thickness_ratio", 1.6)))
+        if mode == "spherical":
+            p = eff["spherical"]
+            lo, hi = mesh.bounds
+            center = p.get("center") or (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
+            slope = float(p.get("max_slope") or 0.0)
+            if slope <= 0:  # what the head clears on its worst side, over the whole head (R60)
+                slope = self._head_slope(eff, st, "spherical layers", "steepest layer slope")
+            slope = min(max(slope, 3.0), 60.0)
+            fld = SphericalField(start=float(p["start_height"]), max_slope=slope,
+                                 center=(float(center[0]), float(center[1])), outward=bool(p.get("outward", True))
+                                 ).fit(mesh, float(p.get("max_thickness_ratio", 1.6)), radius=float(p.get("radius") or 0.0))
+            st.warnings.append(f"spherical layers ({'dome' if fld.outward else 'bowl'}): sphere radius {fld.radius:.0f} mm, "
+                               f"level in the middle, {fld.tilt_deg():.0f}\u00b0 at the edge"
+                               + (f" (a {slope:.0f}\u00b0 cone beyond {fld.r_tangent:.0f} mm from the centre)"
+                                  if fld.r_tangent < fld.r_max else ""))
+            return fld
         if mode == "waves":
             w = eff.get("waves") or {}
             return WaveField(start=float(w.get("start_height", 1.0)), wave=st.wave).fit(
@@ -745,6 +1113,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                          max_thickness_ratio=float(p.get("max_thickness_ratio", 1.6)),
                          min_thickness_ratio=float(p.get("min_thickness_ratio", 0.5)), top=top)
             fld = ConformalField.build(mesh, **build)
+            if eff["head_check"] == "avoid":  # the layers keep under what the head clears where it would hit
+                hd = head_for(eff)
+                if hd is not None:
+                    fld = self._conformal_clear_of_head(mesh, fld, build, hd, [float(L.print_z) - st.raft for L in layers])
             try:  # the hint helps with the head check off too
                 head = head_for(eff)
                 head_slope = head.min_max_slope_deg(samples=36) if head is not None else None
@@ -785,7 +1157,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 if found:
                     n = len([p for p in plans if p.segments])
                     st.warnings.append(f"{n} cut plane{'s' if n > 1 else ''} from the Cut planes tool")
-        if not cuts and not refused and eff["segments"].get("auto", True):
+        if not cuts and not refused and eff["segments"].get("auto", False):
             from .skeleton import auto_cuts
 
             cuts = auto_cuts(mesh, max_tilt=notes.tilt_cap(eff), min_lean=float(eff["segments"].get("min_lean", 10.0)))
@@ -797,14 +1169,33 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return None
         want = float(eff["segments"].get("max_thickness_ratio", 1.6))
         fld = build_segment_field(cuts, mesh, top=top, max_thickness_ratio=notes.HARD_THICKNESS_RATIO, prefer_ratio=want)
-        if fld.c < 1.0 / want - 1e-6:
+        if fld.c < 1.0 / notes.THICK_NOTE_RATIO:  # said only past max_thickness_ratio before (R74)
             lh = _num(get, "layer_height", 0.2)
-            st.warnings.append(f"tilted layers are {1 / fld.c:.1f}x your layer height ({lh / fld.c:.2f} mm) to fit "
-                               f"Orca's layer count; for {lh:g} mm tilted layers set the layer height to {lh * fld.c:.2f} mm")
+            past = f", past your limit of {want:g}x" if fld.c < 1.0 / want - 1e-6 else ""
+            st.warnings.append(f"tilted layers are {1 / fld.c:.1f}x your layer height ({lh / fld.c:.2f} mm, from "
+                               f"{max(fld.z0, 0.0):.1f} mm up{past}) to fit Orca's layer count: more plastic per layer to "
+                               f"cool, so softer; for {lh:g} mm layers set the layer height to {lh * fld.c:.2f} mm")
         return fld
 
-    def _check_tilt(self, head, get, fld, st):
-        """A quick warning when layers lean further than the head clears the way they lean."""
+    @staticmethod
+    def _conformal_clear_of_head(mesh, fld, build, head, phis, passes: int = 4):
+        """Head check set to avoid, conformal layers: check the layers as planned; where the head would hit the
+        print, keep them under what the head clears around those nozzle positions and plan again (the hits
+        found so far stay held). ``build`` gets the head and the points, for the notes' own builds."""
+        found = np.zeros((0, 2))
+        for _ in range(passes):
+            where: list = []
+            hits = check_field_layers(mesh, fld, phis, head, res=0.5, max_checks=48,
+                                      active_from=notes.field_active_from(fld, mesh), where=where)
+            if not hits:
+                break
+            found = np.vstack([found] + [w[:, :2] for w in where])
+            build.update(head=head, head_at=found)
+            fld = ConformalField.build(mesh, **build)
+        return fld
+
+    def _worst_lean(self, head, get, fld):
+        """(lean, what the head clears that way) of the layer leaning furthest past what the head clears, or None."""
         lh = _num(get, "layer_height", 0.2)
         if isinstance(fld, SegmentField):
             # a layer leaning towards (nx, ny) rises the other way: the head meets it on that side
@@ -814,11 +1205,12 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             leans = [(float(fld.angle), float(fld.direction) + 180.0)]
         else:
             leans = [(fld.tilt_deg(), None)]
+        worst = None
         for tilt, az in leans:
             allowed = head.max_slope_deg(az, gap=lh) if az is not None else head.min_max_slope_deg(gap=lh)
-            if tilt > allowed + 0.5:
-                st.warnings.append(f"layers lean {tilt:.0f} deg; the head ({head.name}) clears about {allowed:.0f} deg that way")
-                return
+            if tilt > allowed + 0.5 and (worst is None or tilt - allowed > worst[0] - worst[1]):
+                worst = (tilt, allowed)
+        return worst
 
     # ------------------------------------------------------------ supports
     def _on_supports(self, ctx):
@@ -1052,8 +1444,27 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         sp = float(cfg["curved_tops"].get("speed") or 0)
         if sp > 0:
             settings.top_speed = sp
-        rw = GcodeRewriter(settings, [object_transform(s, settings.z_offset) for s in states])
+        transforms = [object_transform(s, settings.z_offset) for s in states]
+        vases = _vase_params(states, transforms, text, get, settings)
+        weaves = _weave_params(states, transforms, text, settings)
+        rw = GcodeRewriter(settings, transforms)
         out = rw.rewrite(text)
+        if vases:  # single wall, as Orca's Spiral vase: on the finished G-code, as Orca does it on its own
+            from .gcode import vase
+
+            lines, vstats, vnotes = vase.apply(out.splitlines(), vases, settings.relative_e)
+            out = "\n".join(lines) + "\n"
+            for k, v in vstats.items():
+                rw.stats[k] = rw.stats.get(k, 0) + v
+            rw.warnings += vnotes
+        if weaves:  # woven walls: on the finished G-code too
+            from .gcode import weave
+
+            lines, wstats, wnotes = weave.apply(out.splitlines(), weaves, settings.relative_e)
+            out = "\n".join(lines) + "\n"
+            for k, v in wstats.items():
+                rw.stats[k] = max(rw.stats.get(k, 0), v) if k == "woven_walls" else rw.stats.get(k, 0) + v
+            rw.warnings += wnotes
         if (rw.stats.get("support_in_air_mm") and "tree" in str(get("support_type") or "").lower()
                 and any(isinstance(s.layer_field, SegmentField) and not s.support_reslice for s in states)):
             rw.warnings.append("tree supports with cut planes, planned on the tilted layers: branches that move in the "
@@ -1071,19 +1482,123 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         warnings = list(dict.fromkeys(rw.warnings))
         summary = _summary(rw.stats)
         LAST_GCODE[0] = {"time": time.strftime("%H:%M"), "summary": summary, "objects": [s.name for s in states]}
+        FRESH[0] = True  # the slice is done: the next one lists its own objects
         _status_to_windows()
         notify("Non-planar: " + summary + ("\n" + short(warnings) if warnings else ""), warning=bool(warnings))
         msgs = list(dict.fromkeys(warnings + [w for s in states for w in s.warnings]))
         return orca.ExecutionResult.success("non-planar: " + summary + ("; " + "; ".join(msgs) if msgs else ""))
 
 
-_SUMMARY = (("bridges_curved", "{} bridge lines curved"), ("moves_clipped", "{} planar moves trimmed for curved bottoms"),
+def _vase_params(states, transforms, text, get, settings) -> list:
+    """Single wall, as Orca's Spiral vase, for the objects that print alone in their spiral layers (as Orca's own
+    needs); the others print with Helical, and the note says why. Orca's numbers for the pass (gcode/vase.py)."""
+    from .gcode import vase
+
+    out = []
+    want = [(s, t) for s, t in zip(states, transforms) if s.vase is not None]
+    if not want:
+        return out
+
+    def values(key, default):
+        v = get(key)
+        vals = []
+        for part in re.split(r"[,;]", str(v)) if v is not None else []:
+            part = part.strip().rstrip("%")
+            try:
+                vals.append(float(part))
+            except ValueError:
+                pass
+        return vals or [default]
+
+    per = {k: values(k, d) for k, d in (
+        ("fan_min_speed", 60.0), ("fan_max_speed", 100.0), ("slow_down_layer_time", 6.0),
+        ("fan_cooling_layer_time", 60.0), ("close_fan_the_first_x_layers", 1), ("full_fan_speed_layer", 0),
+        ("reduce_fan_stop_start_freq", 0), ("slow_down_min_speed", 20.0), ("slow_down_for_layer_cooling", 1),
+        ("dont_slow_down_outer_wall", 0), ("filament_max_volumetric_speed", 0.0))}
+    nozzle = _num(get, "nozzle_diameter", 0.4)
+    for s, t in want:
+        z_first = s.vase + t.z_shift
+        why = vase.blocked(text, s.name, z_first, settings.relative_e)
+        if why:
+            s.warnings.append(f"single wall (as Orca's Spiral vase) needs the object to print alone in its layers, as "
+                              f"Orca's own does (one object on the plate, or Print sequence: By object); {why}, so "
+                              "it prints with Helical instead")
+            continue
+        t.helical = None
+        out.append(vase.VaseParams(
+            name=s.name, z_first=z_first,
+            start_flow=_num(get, "spiral_starting_flow_ratio", 0.0),
+            finish_flow=_num(get, "spiral_finishing_flow_ratio", 0.0),
+            smooth=_on(get, "spiral_mode_smooth"),
+            smooth_reach=_num(get, "spiral_mode_max_xy_smoothing", 2.0 * nozzle, nozzle),
+            min_segment=max(1e-6, 2.0 * _num(get, "resolution", 0.012)),
+            clockwise=str(get("wall_direction") or "ccw").strip().lower() in ("cw", "clockwise"),
+            outer_speed=_num(get, "outer_wall_speed", 200.0) or 200.0,
+            filament_area=settings.filament_area, travel_feed=settings.travel_speed * 60.0,
+            z_feed=settings.travel_speed_z * 60.0, retract=settings.retract_length,
+            retract_feed=settings.retract_speed * 60.0, deretract_feed=settings.deretract_speed * 60.0,
+            max_segment=settings.max_segment, fan_min_pwm=int(_num(get, "part_cooling_fan_min_pwm", 0)),
+            width=s.vase_width, per=per))
+    return out
+
+
+def _weave_params(states, transforms, text, settings) -> list:
+    """Woven walls for the objects that print alone in their layers; the others keep Helical's older spiralling outer
+    wall, and the note says why (gcode/weave.py)."""
+    from .gcode import weave
+
+    out = []
+    for s, t in zip(states, transforms):
+        if s.weave is None:
+            continue
+        z_from, z_to = s.weave[0] + t.z_shift, s.weave[1] + t.z_shift
+        why = weave.blocked(text, s.name, z_from, z_to, settings.relative_e)
+        if why:
+            s.warnings.append(f"woven walls need the object to print alone in its layers (one object on the plate, or "
+                              f"Print sequence: By object); {why}, so its outer wall spirals as before instead (needs "
+                              "Orca's seam position Aligned)")
+            continue
+        t.helical = None
+        out.append(weave.WeaveParams(
+            name=s.name, z_from=z_from, z_to=z_to, change=s.weave[2], scarf=bool(s.weave[3]) if len(s.weave) > 3 else True,
+            travel_feed=settings.travel_speed * 60.0, z_feed=settings.travel_speed_z * 60.0,
+            retract=settings.retract_length, retract_feed=settings.retract_speed * 60.0,
+            deretract_feed=settings.deretract_speed * 60.0, lift=max(0.2, settings.travel_lift),
+            min_travel=max(settings.retract_min_travel, 0.5), max_segment=settings.max_segment))
+    return out
+
+
+_SUMMARY = (("vase_layers", "{} layers printed as one spiralling wall, as Orca's Spiral vase (no seam, retraction or "
+                            "lift between them)"),
+            ("overhangs_printed", "{} overhangs printed as arcs or waves"),
+            ("overhang_lines_curved", "{} overhang lines printed in curved layers"), ("bridges_curved", "{} bridge lines curved"), ("moves_clipped", "{} planar moves trimmed for curved bottoms or overhangs"),
+            ("interface_moves_curved", "{} support moves bent to the curved underside"),
+            ("interface_moves_left_out", "{} support moves left out under the curved interface layer"),
+            ("woven_layers", "{} layers printed with woven walls"),
+            ("helical_wall_moves", "{} wall moves made helical (no step at the seam)"),
+            ("contoured_moves", "{} top-surface moves contoured towards the real top"),
+            ("walls_lowered", "{} wall moves lowered to the real top"),
+            ("tip_points_raised", "{} contoured points kept out of the bead beside them (the nozzle's flat tip)"),
+            ("tip_points_pressing", "{} contoured points would press the nozzle's flat tip into the bead beside them "
+                                    "(tip check Report: left as they are)"),
+            ("orca_contours_leveled", "{} moves of Orca's Z contouring printed at their layer (Orca measures its "
+                                      "shifts from flat layers; in the plugin's layers its own Z contouring, Layers "
+                                      "tab, follows the real top)"),
+            ("helical_loops_skipped", "{} wall loops left flat (seam not aligned with the layer below or the wall "
+                                      "beside, or not closed)"),
+            ("helical_loops_reversed", "{} wall loops left flat: beside a spiralling wall that runs the other way "
+                                       "round (Orca prints the walls around a hole clockwise)"),
+            ("helical_one_wall", "{} object(s) one wall thick: Helical's Single wall (as Orca's Spiral vase) prints "
+                                 "this spiral without the retraction and lift at each layer change that Helical keeps "
+                                 "(the head's jump at each layer's start)"),
             ("wave_moves", "{} moves waved"), ("support_moves_dropped", "{} support moves inside the part left out"),
             ("flow_limited_moves", "{} thick-layer moves slowed to the filament's flow limit"),
             ("support_moves_unneeded", "{} support moves holding nothing up left out"),
             ("support_resliced_layers", "tree supports re-sliced into {} of the plugin's layers"),
             ("support_interleaved", "supports printed flat in {} pieces between the plugin's layers"),
             ("moves_lifted_by_check", "{} travels lifted over printed plastic by the final check"),
+            ("spiral_lifts_straight", "{} spiral lifts made straight (the turn would pass through plastic printed "
+                                      "higher)"),
             ("filament_changes_added", "{} filament changes added (copies of Orca's) for support in its own filament"),
             ("filament_changes_left_out", "{} of Orca's filament changes left out: nothing of the object printed in "
                                           "that filament there any more"),
@@ -1136,7 +1651,7 @@ def _planes_in_use(cfg, name, eff, directives) -> tuple[dict | None, list]:
         by = f"its np:{explicit} modifier" if cfgmod.explicit_mode(directives) else f"its own mode in the plugin window ({explicit})"
         return None, [f"{name!r} has cut planes, but {by} wins: planes not used"]
     out = []
-    if eff["mode"] in ("conformal", "conical", "planar"):
+    if eff["mode"] in ("conformal", "conical", "spherical", "planar", "helical", "overhangs"):
         out.append(f"{name!r} has cut planes from the Cut planes tool: printed in tilted layers, not {eff['mode']}. "
                    f"Remove its planes, or add an np:{eff['mode']} modifier, for {eff['mode']}")
     eff["mode"] = "tilted"
@@ -1154,9 +1669,28 @@ def object_transform(st: ObjectState, z_offset: float) -> ObjectTransform:
         t.flow_of = lambda x, y, zg: fld.thickness_factor(x, y, np.asarray(zg, dtype=float) - zs)
         t.phi_of = lambda x, y, zg: fld.phi(x, y, np.asarray(zg, dtype=float) - zs) + zs
         t.layer_slope = notes.layer_slope(fld)
+        if st.layer_print_z and len(st.layer_heights) == len(st.layer_print_z):
+            tops_g = np.asarray(st.layer_print_z, dtype=float) + z_offset
+            hs = np.asarray(st.layer_heights, dtype=float)
+
+            def layer_h_at(zg, tops_g=tops_g, hs=hs):  # the thickness of the layer whose top is nearest
+                zg = np.asarray(zg, dtype=float)
+                if len(tops_g) == 1:
+                    return np.full(zg.shape, hs[0])
+                i = np.clip(np.searchsorted(tops_g, zg), 1, len(tops_g) - 1)
+                return hs[np.where(np.abs(tops_g[i - 1] - zg) <= np.abs(tops_g[i] - zg), i - 1, i)]
+
+            t.layer_h_at = layer_h_at
         if isinstance(fld, SegmentField):
             t.z_of_owned = lambda x, y, zg, zown: fld.z_of(x, y, np.asarray(zg, dtype=float) - zs,
                                                            phi_own=np.asarray(zown, dtype=float) - zs) + zs
+            cuts = fld.cut_heights()
+            if cuts is not None and st.mesh is not None:
+                t.first_over = lambda x, y, zg, zown: fld.first_over(x, y, np.asarray(zg, dtype=float) - zs,
+                                                                     np.asarray(zown, dtype=float) - zs)
+                lo, hi = st.mesh.bounds
+                t.floor_box = (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
+                t.floor_z = (cuts[0] - 1.0 + zs, cuts[1] + 1.0 + zs)
             if (st.support_flat or st.support_reslice) and st.support_real_shape:
                 # supports planned on the part cut flat print in the flat base layers (re-sliced:
                 # only under the cut planes; above them the rewrite prints them in the tilted layers)
@@ -1182,10 +1716,32 @@ def object_transform(st: ObjectState, z_offset: float) -> ObjectTransform:
             t.shells_after_z.setdefault(round(st.layer_print_z[s.insert_after_layer], 3), []).append(s)
         for ob in bp.obstacles:
             t.obstacles_after_z.setdefault(round(st.layer_print_z[ob.after_layer], 3), []).append((ob.footprint, ob.z_top))
+    ct = st.contouring
+    if ct is not None and fld is not None:
+        t.contour = ct
+    if st.curved_interface is not None and fld is None:
+        t.curved_interface = st.curved_interface
+    if st.helical is not None and fld is None:
+        t.helical = (st.helical[0] + zs, st.helical[1] + zs, *st.helical[2:])
     if st.wave is not None and st.wave_mode in ("top", "infill") and fld is None:
         t.wave_mode, t.wave = st.wave_mode, st.wave
     if st.bridge_params is not None and st.bridge_air:
         t.bridge_params, t.bridge_air = st.bridge_params, dict(st.bridge_air)
+    op = st.overhang_plan
+    if op is not None and not op.empty:
+        for s in op.shells:
+            t.shells_after_z.setdefault(round(st.layer_print_z[s.insert_after_layer], 3), []).append(s)
+        for L, geom in (getattr(op, "above", None) or {}).items():  # slower over the overhang's arcs or waves
+            t.cool_by_z[round(st.layer_print_z[L], 3)] = geom
+        if getattr(op, "above", None):
+            t.cool_speed, t.cool_fan, t.cool_max = op.above_speed, op.above_fan, getattr(op, "above_max", 0.0)
+        if getattr(op, "nozzle_drop", 0.0) > 0 and not getattr(op, "is_curved", False):
+            t.cool_temp = op.nozzle_drop
+            t.temp_z = {round(st.layer_print_z[s.insert_after_layer], 3) for s in op.shells} \
+                | {round(st.layer_print_z[L], 3) for L in (getattr(op, "above", None) or {})}
+        for L, geom in (getattr(op, "clips", None) or {}).items():  # curved overhangs: Orca's moves in the skin
+            key = round(st.layer_print_z[L], 3)
+            t.clip_by_z[key] = geom if key not in t.clip_by_z else shapely.union_all([t.clip_by_z[key], geom])
     if st.plan is not None and not st.plan.empty:
         for s in st.plan.shells:
             t.shells_after_z.setdefault(round(st.layer_print_z[s.insert_after_layer], 3), []).append(s)
@@ -1300,6 +1856,28 @@ def _top_slope(mesh, grid) -> np.ndarray:
     return gaussian_smooth(raw, 0.4 / grid.res, np.isfinite(H))
 
 
+def _set_fan(plan, oc) -> int:
+    """The part fan for the plugin's hanging lines (Overhangs: part fan, %; -1: Orca's) and the speed of the
+    travels between them (travel speed, mm/s; 0: Orca's)."""
+    try:
+        fan = int(round(float(-1 if oc.get("fan") is None else oc["fan"])))
+    except (TypeError, ValueError):
+        fan = -1
+    fan = min(fan, 100) if fan >= 0 else -1
+    try:
+        travel = max(float(40.0 if oc.get("travel_speed") is None else oc["travel_speed"]), 0.0)
+    except (TypeError, ValueError):
+        travel = 40.0
+    for sh in plan.shells:
+        sh.fan, sh.travel_speed = fan, travel
+    return fan
+
+
+def _fan_words(fan: int) -> str:
+    """How the hanging lines are cooled, for the notes."""
+    return (f"with the part fan at {fan} % (Part fan)" if fan >= 0 else "with Orca's part fan (full helps)") \
+        + ", slower if they droop"
+
 def _apply_cuts(layers, cuts: dict) -> None:
     """Take each layer's cut (layer index -> area) out of its regions."""
     for L, cut in cuts.items():
@@ -1352,6 +1930,42 @@ def _bridge_air(layers) -> dict:
                 out[round(float(layer.print_z), 3)] = air
         below = cur
     return out
+
+
+def _interface_gap(bcfg: dict, get) -> float:
+    g = float(bcfg.get("interface_gap", -1.0) if bcfg.get("interface_gap") is not None else -1.0)
+    return _num(get, "support_top_z_distance", 0.2) if g < 0 else g
+
+
+def _interface_surface(plan, bcfg: dict, get, supports: bool):
+    """Where Orca's support ends under the curved bottom pieces: (grid, S, layers that bend). S is the underside
+    of the plugin's own curved interface layer (the underside less the gap and a layer), only under the pieces
+    (elsewhere Orca's own bottom layer sits on the support's flat top): Orca's support above it is left out, the
+    ``n`` layers under it bend up to it."""
+    if not supports or str(bcfg.get("curved_interface", "auto")).lower() == "off" or plan.interface_floor is None:
+        return None
+    n = int(bcfg.get("interface_layers", 2) or 0)
+    if n <= 0:
+        return None
+    return (plan.grid, plan.interface_floor, n)
+
+
+def _pieces_note(plan, whole: bool = True) -> str:
+    """How the curved bottoms print: whole pieces (a warning where the head needs one split), or the bands asked."""
+    parts = []
+    for count, rise in plan.pieces:
+        if count == 1:
+            parts.append(f"one curved piece ({rise:.1f} mm rise)")
+        elif whole:
+            parts.append(f"{count} pieces, not one ({rise:.1f} mm rise; the head needs it split: in one piece it "
+                         "would hit the part or its support)")
+        else:
+            parts.append(f"{count} bands ({rise:.1f} mm rise)")
+    note = "curved bottoms: " + ", ".join(parts)
+    if plan.waiting_layers:
+        note += (f"; {plan.waiting_layers} layer piece(s) of the part over and beside them wait for them "
+                 f"(printed solid, flat, right after)")
+    return note
 
 
 def _first_layer_bbox(layer):
@@ -1519,12 +2133,20 @@ normally printed as flat steps on the support's flat steps. Here the first
 1. Rasterise the part's bottom surface ``B(x, y)`` (lowest skin above each XY).
 2. Regions: gently sloped undersides (``max_angle``) that are curved, away
    from the bed, with enough material above them.
-3. Each region is split into height bands so its shells can be printed after
-   the support under them is finished and before any planar layer above them.
+3. Each region is printed as one curved piece when the print head allows it:
+   after the layer that finishes the support under its highest point, the
+   curved support interface (one layer), then the shells, then the part's
+   flat layers that waited for it. The part's layers over the piece, and
+   beside its low edges as far as the nozzle needs (a 45 deg ramp past the
+   nozzle tip), wait: Orca's moves there are left out and the plugin prints
+   those layers flat, solid, right after the piece. Where the head would still
+   hit something printed before, the region is split into height bands, as
+   few as the head allows (at the least, bands thin enough that the shells
+   alone fill them: nothing waits).
 4. Orca's slicing is left alone (so its supports still reach the real
-   underside); the planar moves inside the band are removed from the G-code
-   instead, and the shells are inserted after the layer that finishes the
-   support. Later travels that cross a finished shell are lifted over it.
+   underside); the planar moves inside a piece are removed from the G-code
+   instead, and the piece is inserted after the layer that finishes the
+   support. Later travels that cross a finished piece are lifted over it.
 """
 
 from __future__ import annotations
@@ -1534,14 +2156,15 @@ from dataclasses import dataclass, field
 
 import numpy as np
 import shapely
-from shapely.geometry import MultiPolygon
+from shapely.geometry import LineString, MultiLineString, MultiPolygon
 
 from .collision import ClearanceMap
 from .toolpaths import Shell, ShellPath
-from .head import HeadEnvelope
+from .head import CLEARANCE_DEFAULTS, HeadEnvelope
 from .geometry.raster import Grid, binary_dilate, binary_erode, label_components, rasterize, sample
-from .geometry.mesh import Mesh, as_multipolygon
-from .geometry.paths import flow_mm3_per_mm, mask_to_polygons, rectilinear_fill, resample, rings_of, smooth_mask_outline
+from .geometry.mesh import Mesh, MeshSlicer, as_multipolygon
+from .geometry.paths import (flow_mm3_per_mm, mask_to_polygons, polygons_to_mask, rectilinear_fill, resample,
+                             rings_of, smooth_mask_outline)
 
 
 @dataclass
@@ -1560,6 +2183,18 @@ class BottomParams:
     collision_resolution: float = 0.5
     min_flow: float = 0.4
     max_flow: float = 1.8
+    #: one curved piece per underside where the head allows it (False: bands the shells fill alone, nothing waits)
+    whole_pieces: bool = True
+    #: the curved support interface: one layer under each piece, printed with it
+    interface: bool = False
+    gap: float = 0.2  # between the interface and the part (Orca's top Z distance)
+    interface_thickness: float = 0.2
+    interface_pitch: float = 0.92  # line to line (width + Orca's interface spacing)
+    interface_width: float = 0.42
+    interface_tool: int | None = None  # Orca's interface filament when it is another one
+    interface_speed: float | None = None
+    fill_speed: float | None = None  # the part's layers printed after a piece
+    wall_speed: float | None = None
 
 
 @dataclass
@@ -1579,16 +2214,341 @@ class BottomPlan:
     clips: dict[int, object] = field(default_factory=dict)  # planar layer -> area whose moves are removed
     obstacles: list[Obstacle] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    #: per underside: (pieces, its rise in mm)
+    pieces: list[tuple[int, float]] = field(default_factory=list)
+    #: where the plugin prints the support interface itself: the interface's underside, NaN elsewhere (Orca's
+    #: support under it ends there)
+    interface_floor: np.ndarray | None = None
+    waiting_layers: int = 0  # flat layers (one per piece and Orca layer) printed after their piece
 
     @property
     def empty(self) -> bool:
         return not self.shells
 
 
+#: the nozzle cone, as head.py builds it: 0.3 mm + 0.7 mm per mm up, from 0.3 mm over the tip
+_TIP_R = 0.5
+
+
+def _cone_height(head: HeadEnvelope | None) -> float:
+    """How far up only the nozzle is there (below the heater block)."""
+    if head is None:
+        return float(CLEARANCE_DEFAULTS["nozzle_height"])
+    lows = [b.min[2] for b in head.boxes if not b.nozzle and not (b.infinite_x or b.infinite_y)] + \
+        [b.min[2] for b in head.boxes if b.block]
+    return float(min(lows)) if lows else float(CLEARANCE_DEFAULTS["nozzle_height"])
+
+
+def _ramp(dz):
+    """How far from a piece the part waits for it, ``dz`` over the piece's underside there: past the nozzle's flat
+    tip, then 45 deg (the cone is steeper, 55 deg: the layer edges a ramp leaves stay out of it)."""
+    return _TIP_R + 0.25 + np.maximum(np.asarray(dz, dtype=float), 0.0)
+
+
+def _nearest(cells: np.ndarray, B: np.ndarray, res: float, reach: float):
+    """For cells near ``cells``: the distance to them (mm, chamfer) and the underside height of the nearest."""
+    dist = np.where(cells, 0.0, np.inf)
+    bn = np.where(cells, B, np.nan)
+    steps = [(0, 1, 1.0), (0, -1, 1.0), (1, 0, 1.0), (-1, 0, 1.0),
+             (1, 1, math.sqrt(2)), (1, -1, math.sqrt(2)), (-1, 1, math.sqrt(2)), (-1, -1, math.sqrt(2))]
+    ny, nx = cells.shape
+    for _ in range(int(math.ceil(reach / res)) + 1):
+        changed = False
+        for dj, di, w in steps:
+            src_d = np.full(cells.shape, np.inf)
+            src_b = np.full(cells.shape, np.nan)
+            ys = slice(max(dj, 0), ny + min(dj, 0))
+            yd = slice(max(-dj, 0), ny + min(-dj, 0))
+            xs = slice(max(di, 0), nx + min(di, 0))
+            xd = slice(max(-di, 0), nx + min(-di, 0))
+            src_d[yd, xd] = dist[ys, xs] + w * res
+            src_b[yd, xd] = bn[ys, xs]
+            better = src_d < dist - 1e-9
+            if better.any():
+                dist = np.where(better, src_d, dist)
+                bn = np.where(better, src_b, bn)
+                changed = True
+        if not changed:
+            break
+    return dist, bn
+
+
+def shell_count(params: BottomParams) -> int:
+    """The shells planned: at least 2 (R87). The first lies a uniform layer over the underside; the last meets the
+    first kept flat layer, whose bottom steps a layer at a time, so its top steps too. With one shell that step was
+    the visible bottom layer (0.1 to 0.3 mm thick in steps); one shell asked is that shell and a filler above it."""
+    return max(2, int(params.shells))
+
+
+class _Planner:
+    """One plan: its rasters and layers, and what pieces already took (a layer's cells print once)."""
+
+    def __init__(self, mesh, grid, B, H, valid, layer_tops, layer_heights, params, head):
+        self.mesh, self.grid, self.B, self.H, self.valid = mesh, grid, B, H, valid
+        self.tops = layer_tops
+        self.hs = layer_heights
+        self.bottoms = layer_tops - layer_heights
+        self.mids = layer_tops - 0.5 * layer_heights
+        self.p, self.head = params, head
+        # the head without its nozzle cone: the waiting ramp keeps what is printed before out of the cone, which a
+        # height map of 0.5 mm cells can't show (a cell holds its highest point: the ramp reads half a cell closer)
+        self.body = None if head is None else HeadEnvelope(
+            head.id, head.name, [b for b in head.boxes if not (b.nozzle and not b.block)], head.tip_flat_radius,
+            head.allowance_radius, head.allowance_height, head.margin, head.lateral_margin, head.provenance)
+        self.n = shell_count(params)
+        self.t = params.thickness
+        self.h = float(np.median(layer_heights)) if len(layer_heights) else params.thickness
+        self.max_rise = max(0.5, _cone_height(head) - 0.3)  # higher, the heater block comes down beside a piece
+        self._slicer = None
+        self._sec: dict[int, object] = {}
+        self._secm: dict[int, np.ndarray] = {}
+        self.taken: dict[int, object] = {}  # layer -> where an earlier piece already left Orca's moves out
+
+    def section(self, L: int):
+        if L not in self._sec:
+            if self._slicer is None:
+                self._slicer = MeshSlicer(self.mesh)
+            self._sec[L] = as_multipolygon(shapely.make_valid(self._slicer.slice(float(self.mids[L]))))
+            self._secm[L] = polygons_to_mask(self._sec[L], self.grid)
+        return self._sec[L], self._secm[L]
+
+    # ------------------------------------------------------------ pieces
+    def bands(self, m: np.ndarray, hb: float) -> list[np.ndarray]:
+        """``m`` cut into height bands ``hb`` tall, each connected piece of a band on its own."""
+        p, res, B = self.p, self.grid.res, self.B
+        bmin = float(B[m].min())
+        band = np.floor(np.where(m, B - bmin, 0.0) / hb).astype(np.int64)
+        out = []
+        for j in np.unique(band[m]):
+            sub, ns = label_components(m & (band == j))
+            for q in range(1, ns + 1):
+                cell = sub == q
+                if cell.sum() * res * res >= 0.25 * p.min_area:
+                    out.append(cell)
+        return out
+
+    def piece(self, cells: np.ndarray, pid: int, taken: dict, later: np.ndarray | None = None,
+              done: np.ndarray | None = None) -> dict | None:
+        """A piece's shells, the layers that wait for it and the moves left out for it; ``taken`` grows. ``later``
+        and ``done``: the cells of the underside's pieces printed after it and before it."""
+        p, g, B, n, t, h = self.p, self.grid, self.B, self.n, self.t, self.h
+        later = later if later is not None and later.any() else None
+        done = done if done is not None and done.any() else None
+        geom = smooth_mask_outline(cells, g)
+        if geom.is_empty:
+            return None
+        bmin, bmax = float(B[cells].min()), float(B[cells].max())
+        after = min(int(np.searchsorted(self.tops, bmax, side="left")), len(self.tops) - 1)
+        comp = 1000 + pid
+        # kept planar layers: layer L stays at a cell when its bottom is at or above the shells' top less half a
+        # layer; the ceiling C is the bottom of the first kept layer
+        grown = binary_dilate(cells, 3) & self.valid
+        idx = np.searchsorted(self.bottoms, np.where(grown, B + n * t - 0.5 * h, np.inf), side="left")
+        ceiling = np.where(grown & (idx < len(self.bottoms)), self.bottoms[np.clip(idx, 0, len(self.bottoms) - 1)], np.nan)
+        w = p.line_width
+        shells: list[Shell] = []
+        if p.interface:  # the support's top as one curved layer, under the shells, a gap below the part
+            wi, ti = p.interface_width, p.interface_thickness
+            sh = Shell(comp, n + 1, after, wi, ti, flow_mm3_per_mm(wi, ti), role="Support interface",
+                       speed=p.interface_speed, kind="curved support interface, one layer", tool=p.interface_tool)
+            for xy in rectilinear_fill(self._interface_area(geom, cells, later, done).buffer(-0.5 * wi),
+                                       p.interface_pitch, p.fill_angle):
+                q = resample(xy, p.max_segment)
+                if len(q) < 2:
+                    continue
+                b = sample(B, g, q[:, 0], q[:, 1])
+                if np.isnan(b).any():
+                    continue
+                sh.paths.append(ShellPath(np.column_stack([q, b - p.gap]), np.ones(len(q) - 1), "fill", False))
+            if sh.paths:
+                shells.append(sh)
+        for k in range(1, n + 1):  # k = 1 lies on the support
+            shell = Shell(comp, n + 1 - k, after, w, t, flow_mm3_per_mm(w, t),
+                          role="Bottom surface" if k == 1 else "Internal solid infill", kind="curved bottom shell")
+            lines = []
+            for pr in range(p.perimeters):
+                for ring in rings_of(geom.buffer(-(pr + 0.5) * w, join_style="mitre", mitre_limit=2.0)):
+                    lines.append(("perimeter", ring, True))
+            inner = geom.buffer(-(p.perimeters * w + 0.35 * w), join_style="mitre", mitre_limit=2.0)
+            for line in rectilinear_fill(inner, w, p.fill_angle + (90.0 if k % 2 else 0.0)):
+                lines.append(("fill", line, False))
+            for role, xy, closed in lines:
+                pts2 = resample(xy, p.max_segment)
+                if len(pts2) < 2:
+                    continue
+                b = sample(B, g, pts2[:, 0], pts2[:, 1])
+                if np.isnan(b).any():
+                    continue
+                z = b + k * t
+                if k == n:  # the last shell meets the first kept planar layer
+                    c = sample(ceiling, g, pts2[:, 0], pts2[:, 1])
+                    z = np.where(np.isfinite(c), c, z)
+                below = b + (k - 1) * t
+                mid_t = 0.5 * ((z - below)[1:] + (z - below)[:-1])
+                flow = np.clip(mid_t / t, p.min_flow, p.max_flow)
+                shell.paths.append(ShellPath(np.column_stack([pts2, z]), flow, role, closed))
+            if shell.paths:
+                shells.append(shell)
+        if not any(not s.is_support for s in shells):
+            return None
+        # the part's layers that wait for the piece: over it above its shells, and beside its low edges as far as
+        # the nozzle needs; Orca's moves there are left out and printed flat here, after the shells
+        clips: dict[int, object] = {}
+        waits: dict[int, np.ndarray] = {}
+        low = p.gap + p.interface_thickness if any(s.is_support for s in shells) else 0.0  # the lowest path's top
+        L0 = int(np.searchsorted(self.mids, bmin - low, side="right"))
+        reach = float(_ramp(self.tops[after] - bmin + low))
+        dist, bnear = _nearest(cells, B, g.res, reach)
+        outline_cells = polygons_to_mask(geom, g) | cells
+        others = None if later is None else binary_dilate(later, 1)
+        others_poly = None if others is None else mask_to_polygons(others, g)
+        fill_idx = -1
+        for L in range(L0, len(self.tops)):
+            mid = float(self.mids[L])
+            band = grown & (mid > B) & (mid < np.nan_to_num(ceiling, nan=-np.inf))
+            clip = bp = None
+            if band.any():
+                bp = mask_to_polygons(band, g)
+                c = as_multipolygon(shapely.make_valid(geom.intersection(bp)))
+                c = MultiPolygon([q for q in c.geoms if q.area > 0.01])
+                clip = None if c.is_empty else c
+            if L <= after:
+                sec, secm = self.section(L)
+                over = outline_cells & (mid > B) & (self.bottoms[L] >= np.nan_to_num(ceiling, nan=np.inf) - 1e-6)
+                beside = ~outline_cells & (dist <= _ramp(mid - bnear + low)) & (mid > bnear - low)
+                zone = (over | beside) & secm
+                if others is not None:
+                    zone &= ~others
+                parts = [mask_to_polygons(zone, g)] if zone.any() else []
+                if bp is not None:  # the band's cells past the piece's smooth outline: no seam of Orca's moves left
+                    parts.append(bp.difference(geom) if others_poly is None else
+                                 bp.difference(geom).difference(others_poly))
+                zp = as_multipolygon(shapely.make_valid(shapely.union_all(parts))) if parts else MultiPolygon()
+                if L in taken:  # an earlier piece's: as it left them out, to the bead (cells would leave seams), and
+                    # overlapping it by 10 micron (an edge both share leaves hairlines of Orca's moves between them)
+                    zp = as_multipolygon(shapely.make_valid(zp.difference(taken[L].buffer(-0.01))))
+                zp = MultiPolygon([q for q in zp.geoms if q.area > 1e-4])
+                if not zp.is_empty:
+                    region = as_multipolygon(shapely.make_valid(zp.intersection(sec)))
+                    if region.area > 0.05:
+                        fill_idx = self._wait_layer(shells, comp, fill_idx, after, L, region, sec, clip)
+                        waits[L] = zone | polygons_to_mask(zp, g)
+                    clip = zp if clip is None else as_multipolygon(shapely.union_all([clip, zp]))
+            elif clip is None:
+                if L > after + 4 * n + 4:
+                    break
+                continue
+            if clip is not None:
+                clips[L] = clip
+                taken[L] = clip if L not in taken else as_multipolygon(shapely.union_all([taken[L], clip]))
+        z_top = max(s.max_z for s in shells)
+        foot = shapely.union_all([geom] + [mask_to_polygons(z, g) for z in waits.values()])
+        return dict(pid=pid, cells=cells, comp=comp, after=after, bmin=bmin, bmax=bmax, shells=shells, clips=clips,
+                    waits=waits, ceiling=ceiling, obstacle=Obstacle(after, foot.buffer(0.5 * w), z_top, comp))
+
+    def _interface_area(self, geom, cells, later, done):
+        """Where a piece's interface goes: its own outline, less a strip along pieces printed before it (their shells
+        would stand in the nozzle's way), plus that strip of the pieces printed after it (their support is printed
+        by then: the strip is no higher than this piece's top edge)."""
+        p, g, B = self.p, self.grid, self.B
+        reach = float(_ramp(self.n * self.t + 0.5 * self.h + p.gap))  # shells' top over the interface's bead
+        area = geom
+        near_done = None
+        if done is not None:
+            dd, _ = _nearest(done, B, g.res, reach)
+            near_done = dd <= reach
+            area = area.difference(mask_to_polygons(near_done, g))
+        if later is not None:
+            ds, _ = _nearest(cells, B, g.res, reach)
+            ext = later & (ds <= reach)
+            if near_done is not None:
+                ext &= ~near_done
+            if ext.any():
+                ext_poly = mask_to_polygons(ext, g).intersection(smooth_mask_outline(later, g))
+                area = shapely.union_all([area, ext_poly]).buffer(0.15).buffer(-0.15)
+        return as_multipolygon(shapely.make_valid(area))
+
+    def _wait_layer(self, shells, comp, idx, after, L, region, sec, taller=None) -> int:
+        """Orca layer ``L`` where it waited for the piece: flat, solid, its walls where the part's outline is.
+        ``taller``: where the piece's shells stand above this layer."""
+        p, w = self.p, self.p.line_width
+        z, hL = float(self.tops[L]), float(self.hs[L])
+        walls = Shell(comp, idx, after, w, hL, flow_mm3_per_mm(w, hL), role="Outer wall", speed=p.wall_speed,
+                      kind="the part's layer that waited for the curved bottom", inside=True)
+        # the nozzle keeps off the part printed before (Orca's layers beyond the wait, two layers up 0.4 mm further
+        # out: inside the cone if the lines ran up to it); the beads still meet, Orca's ending half a line past it.
+        # Beside shells taller than the layer its lines stop a bead short of them (the beads just meet)
+        keep_out = sec.difference(region).buffer(0.4)
+        if taller is not None and not taller.is_empty:
+            keep_out = keep_out.union(taller.buffer(0.5 * w))
+        edge = shapely.intersection(as_multipolygon(sec.buffer(-0.5 * w)).boundary, region.buffer(1e-6)).difference(keep_out)
+        for ln in getattr(edge, "geoms", [edge]):
+            if isinstance(ln, LineString) and ln.length > 2 * w:
+                q = np.asarray(ln.coords)[:, :2]
+                walls.paths.append(ShellPath(np.column_stack([q, np.full(len(q), z)]), np.ones(len(q) - 1), "perimeter",
+                                             bool(ln.is_ring)))
+        fill = Shell(comp, idx - 1, after, w, hL, flow_mm3_per_mm(w, hL), role="Internal solid infill",
+                     speed=p.fill_speed, kind="the part's layer that waited for the curved bottom", inside=True)
+        inner = region.intersection(sec.buffer(-0.85 * w)).difference(keep_out)
+        for xy in rectilinear_fill(inner, w, p.fill_angle + (90.0 if L % 2 else 0.0)):
+            if len(xy) >= 2:
+                fill.paths.append(ShellPath(np.column_stack([xy, np.full(len(xy), z)]), np.ones(len(xy) - 1), "fill",
+                                            False))
+        for s in (walls, fill):
+            if s.paths:
+                shells.append(s)
+        return idx - 2
+
+    # ------------------------------------------------------------ head
+    def material(self, pc: dict, later: np.ndarray) -> np.ndarray:
+        """Height of what is printed when piece ``pc`` starts (fine grid): the part up to its layer, support under
+        pieces not printed yet, the part beside this piece only up to where it waits."""
+        B, H, p = self.B, self.H, self.p
+        z_after = float(self.tops[pc["after"]])
+        M = np.where(np.isfinite(H), np.minimum(H, z_after), -np.inf)
+        sup = (pc["cells"] | later) & np.isfinite(B)
+        M = np.where(sup, B - p.gap, M)
+        floor = np.full(B.shape, np.inf)
+        for L, zone in pc["waits"].items():
+            floor = np.where(zone, np.minimum(floor, self.bottoms[L]), floor)
+        return np.minimum(M, floor)
+
+    def hits(self, pc: dict, later: np.ndarray) -> bool:
+        """Would the head hit what is printed before the piece's paths (the waiting layers: also its shells)?"""
+        head, g, p = self.body, self.grid, self.p
+        if head is None:
+            return False
+        M = self.material(pc, later)
+        cres = max(p.collision_resolution, g.res)
+        pad = min(head.reach(), 120.0)
+        cg = Grid.around(g.x0, g.y0, g.x0 + g.nx * g.res, g.y0 + g.ny * g.res, cres, pad=pad)
+        X, Y = g.centers()
+        i, j = cg.cell_of(X.ravel(), Y.ravel())
+
+        def coarse(F):
+            C = np.full(cg.shape, -np.inf)
+            np.maximum.at(C, (j, i), np.where(np.isfinite(F.ravel()), F.ravel(), -np.inf))
+            return C
+
+        curved = [s for s in pc["shells"] if s.index > 0]
+        flat = [s for s in pc["shells"] if s.index <= 0]
+        P = np.vstack([q.points for s in curved for q in s.paths])
+        if ClearanceMap(head, coarse(M), cg, min_tip_z=float(P[:, 2].min())).check(P).any:
+            return True
+        if not flat:
+            return False
+        top = np.full(M.shape, -np.inf)  # the shells, done before the waiting layers
+        Z = np.vstack([q.points for s in curved if not s.is_support for q in s.paths])
+        ci, cj = g.cell_of(Z[:, 0], Z[:, 1])
+        np.maximum.at(top, (cj, ci), Z[:, 2])
+        F = np.vstack([q.points for s in flat for q in s.paths])
+        return bool(ClearanceMap(head, coarse(np.maximum(M, top)), cg, min_tip_z=float(F[:, 2].min())).check(F).any)
+
+
 def plan_curved_bottoms(mesh: Mesh, layer_tops, layer_heights, params: BottomParams,
                         head: HeadEnvelope | None = None, block=None) -> BottomPlan:
-    from .geometry.paths import polygons_to_mask
-
+    """``head``: pieces are made as large as it allows (and, with ``params.collision_check``, those it would still
+    hit are left out); None: as large as the nozzle cone's height allows."""
     layer_tops = np.asarray(layer_tops, dtype=float)
     layer_heights = np.asarray(layer_heights, dtype=float)
     lo, hi = mesh.bounds
@@ -1600,7 +2560,7 @@ def plan_curved_bottoms(mesh: Mesh, layer_tops, layer_heights, params: BottomPar
     slope = np.degrees(np.arccos(np.clip(Nz, 0.0, 1.0)))
     t = params.thickness
     h = float(np.median(layer_heights)) if len(layer_heights) else t
-    n = max(1, int(params.shells))
+    n = shell_count(params)
     first_top = float(layer_tops[0]) if len(layer_tops) else h
     cand = valid & (slope <= params.max_angle) & (B >= first_top + 0.5 * h) & (H - B >= (n + 1) * t + h)
     if block is not None and not block.is_empty:
@@ -1619,125 +2579,76 @@ def plan_curved_bottoms(mesh: Mesh, layer_tops, layer_heights, params: BottomPar
     plan.region = region
     if not region.any():
         return plan
-    # height bands: every band's shells fit between "support done" and "next planar layer"
-    delta = max(0.25 * h, n * t - 0.75 * h)
+    pl = _Planner(mesh, grid, B, H, valid, layer_tops, layer_heights, params, head)
+    thin = max(0.25 * h, n * t - 0.75 * h)  # bands the shells alone fill: nothing waits
     labels, nlab = label_components(region)
-    patch_id = np.zeros(grid.shape, dtype=np.int64)
-    next_id = 1
+    kept: list[dict] = []
+    dropped = 0
+    pid = 1
     for lab in range(1, nlab + 1):
         m = labels == lab
-        bmin = float(B[m].min())
-        band = np.floor(np.where(m, B - bmin, 0.0) / delta).astype(np.int64)
-        for j in np.unique(band[m]):
-            pm = m & (band == j)
-            sub, ns = label_components(pm)
-            for q in range(1, ns + 1):
-                cell = sub == q
-                if cell.sum() * res * res >= 0.25 * params.min_area:
-                    patch_id[cell] = next_id
-                    next_id += 1
-    plan.region = patch_id > 0
-    # kept planar layers: layer L stays at a cell when its bottom is at or above
-    # the band top minus half a layer; ceiling C = bottom of the first kept layer
-    bottoms = layer_tops - layer_heights
-    band_top = B + n * t - 0.5 * h
-    # smooth outlines (not the cells' staircase), with the ceiling a few cells past the cells
-    outlines = {pid: smooth_mask_outline(patch_id == pid, grid) for pid in range(1, next_id)}
-    grown = binary_dilate(plan.region, 3) & valid
-    idx = np.searchsorted(bottoms, np.where(grown, band_top, np.inf), side="left")
-    ceiling = np.where(grown & (idx < len(bottoms)), bottoms[np.clip(idx, 0, len(bottoms) - 1)], np.nan)
-    w = params.line_width
-    for pid in range(1, next_id):
-        pm = patch_id == pid
-        if not pm.any():
-            continue
-        geom = outlines[pid]
-        if geom.is_empty:
-            continue
-        bmax = float(B[pm].max())
-        after = int(np.searchsorted(layer_tops, bmax, side="left"))
-        after = min(after, len(layer_tops) - 1)
-        z_top = -math.inf
-        for k in range(1, n + 1):  # k = 1 lies on the support
-            shell = Shell(1000 + pid, n + 1 - k, after, w, t, flow_mm3_per_mm(w, t),
-                          role="Bottom surface" if k == 1 else "Internal solid infill")
-            lines = []
-            for p in range(params.perimeters):
-                for ring in rings_of(geom.buffer(-(p + 0.5) * w, join_style="mitre", mitre_limit=2.0)):
-                    lines.append(("perimeter", ring, True))
-            inner = geom.buffer(-(params.perimeters * w + 0.35 * w), join_style="mitre", mitre_limit=2.0)
-            for line in rectilinear_fill(inner, w, params.fill_angle + (90.0 if k % 2 else 0.0)):
-                lines.append(("fill", line, False))
-            for role, xy, closed in lines:
-                pts2 = resample(xy, params.max_segment)
-                if len(pts2) < 2:
-                    continue
-                b = sample(B, grid, pts2[:, 0], pts2[:, 1])
-                if np.isnan(b).any():
-                    continue
-                z = b + k * t
-                if k == n:  # the last shell meets the first kept planar layer
-                    c = sample(ceiling, grid, pts2[:, 0], pts2[:, 1])
-                    z = np.where(np.isfinite(c), c, z)
-                below = b + (k - 1) * t
-                mid_t = 0.5 * ((z - below)[1:] + (z - below)[:-1])
-                flow = np.clip(mid_t / t, params.min_flow, params.max_flow)
-                shell.paths.append(ShellPath(np.column_stack([pts2, z]), flow, role, closed))
-            if shell.paths:
-                plan.shells.append(shell)
-                z_top = max(z_top, shell.max_z)
-        if math.isfinite(z_top):
-            plan.obstacles.append(Obstacle(after, geom.buffer(0.5 * w), z_top, 1000 + pid))
-    if params.collision_check and head is not None and plan.shells:
-        bad = _check(plan, grid, H, layer_tops, head, params)
-        if bad:
-            plan.warnings.append(f"curved bottoms: dropped {len(bad)} patch(es) the head would hit")
-            plan.shells = [s for s in plan.shells if s.component not in bad]
-            plan.obstacles = [o for o in plan.obstacles if o.component not in bad]
-            for c in bad:
-                patch_id[patch_id == c - 1000] = 0
-    plan.region = patch_id > 0
-    # planar moves to remove: layers whose middle is above the underside and
-    # below the ceiling, inside the patches that kept their shells (up to their outlines)
-    kept = [outlines[pid] for pid in np.unique(patch_id[patch_id > 0]).tolist() if not outlines[pid].is_empty]
-    outline = shapely.union_all(kept) if kept else None
-    grown = binary_dilate(plan.region, 3) & valid
-    mids = layer_tops - 0.5 * layer_heights
-    for L, mid in enumerate(mids):
-        if outline is None:
-            break
-        m = grown & (mid > B) & (mid < np.nan_to_num(ceiling, nan=-np.inf))
-        if m.any():
-            clip = as_multipolygon(shapely.make_valid(outline.intersection(mask_to_polygons(m, grid))))
-            clip = MultiPolygon([g for g in clip.geoms if g.area > 0.01])
-            if not clip.is_empty:
-                plan.clips[L] = clip
+        rise = float(np.ptp(B[m]))
+        tries: list[float | None] = []
+        if params.whole_pieces:
+            k0 = max(1, math.ceil(rise / pl.max_rise - 1e-9))
+            for k in (k0, k0 + 1, k0 + 2, 2 * k0 + 2, 3 * k0 + 3):
+                if rise / k > thin and rise / k not in tries:
+                    tries.append(rise / k)
+        tries.append(None)
+        for hb in tries:
+            cells = pl.bands(m, hb + 1e-6) if hb is not None else pl.bands(m, thin)
+            built, bad = _build(pl, cells, pid)
+            if not bad or hb is None:
+                break
+        if bad and params.collision_check:  # the thinnest bands still hit: those pieces stay flat
+            dropped += len(bad)
+            cells = [c for i, c in enumerate(cells) if i not in bad]
+            built, _ = _build(pl, cells, pid, check=False)
+        pid += len(cells) + 1
+        for pc in built:
+            pl.taken = pc.pop("_taken", pl.taken)
+        kept.extend(built)
+        if built:
+            plan.pieces.append((len(built), rise))
+    if dropped:
+        plan.warnings.append(f"curved bottoms: dropped {dropped} patch(es) the head would hit")
+    region = np.zeros(grid.shape, bool)
+    floor = np.full(grid.shape, np.nan)
+    for pc in kept:
+        region |= pc["cells"]
+        plan.shells.extend(pc["shells"])
+        plan.obstacles.append(pc["obstacle"])
+        plan.waiting_layers += len(pc["waits"])
+        for L, c in pc["clips"].items():
+            plan.clips[L] = c if L not in plan.clips else as_multipolygon(shapely.union_all([plan.clips[L], c]))
+        if params.interface and any(s.is_support for s in pc["shells"]):
+            floor = np.where(pc["cells"], B - params.gap - params.interface_thickness, floor)
+    plan.region = region
+    if params.interface and np.isfinite(floor).any():
+        plan.interface_floor = floor
     return plan
 
 
-def _check(plan, grid, H, layer_tops, head, params) -> set:
-    """Patches whose shells would collide with what is printed before them."""
-    cres = max(params.collision_resolution, grid.res)
-    pad = min(head.reach(), 120.0)
-    cg = Grid.around(grid.x0, grid.y0, grid.x0 + grid.nx * grid.res, grid.y0 + grid.ny * grid.res, cres, pad=pad)
-    X, Y = grid.centers()
-    i, j = cg.cell_of(X.ravel(), Y.ravel())
-    Hc = np.full(cg.shape, -np.inf)
-    np.maximum.at(Hc, (j, i), np.where(np.isfinite(H.ravel()), H.ravel(), -np.inf))
-    Bc = np.full(cg.shape, np.inf)
-    np.minimum.at(Bc, (j, i), np.where(np.isfinite(plan.B.ravel()), plan.B.ravel(), np.inf))
-    regc = np.zeros(cg.shape, bool)
-    regc[j[plan.region.ravel()], i[plan.region.ravel()]] = True
-    bad = set()
-    for s in sorted(plan.shells, key=lambda s: (s.component, -s.index)):
-        z_layer = float(layer_tops[s.insert_after_layer])
-        M = np.where(np.isfinite(Hc), np.minimum(Hc, z_layer), -np.inf)
-        M = np.where(regc, np.where(np.isfinite(Bc), Bc - 0.2, -np.inf), M)  # support under the vault
-        pts = np.vstack([p.points for p in s.paths])
-        cmap = ClearanceMap(head, M, cg, min_tip_z=float(pts[:, 2].min()))
-        if cmap.check(pts).any:
-            bad.add(s.component)
-    return bad
+def _build(pl: _Planner, cells: list[np.ndarray], pid: int, check: bool = True) -> tuple[list[dict], set]:
+    """The pieces of one underside, in print order; which of them the head would hit."""
+    order = sorted(range(len(cells)), key=lambda i: (float(pl.B[cells[i]].max()), i))
+    taken = dict(pl.taken)
+    built, bad = [], set()
+    done = np.zeros(pl.grid.shape, bool)
+    for rank, i in enumerate(order):
+        later = np.zeros(pl.grid.shape, bool)
+        for j in order[rank + 1:]:
+            later |= cells[j]
+        pc = pl.piece(cells[i], pid + rank, taken, later, done)  # ids in print order (pieces after one layer)
+        if pc is None:
+            continue
+        done |= cells[i]
+        if check and pl.hits(pc, later):
+            bad.add(i)
+        built.append(pc)
+    if built:
+        built[-1]["_taken"] = taken
+    return built, bad
 '''[1:]
 
 
@@ -2011,14 +2922,15 @@ def material_grid(xmin, ymin, xmax, ymax, head: HeadEnvelope, res: float = 0.5) 
 
 
 def check_field_layers(mesh, fld, layer_phis, head: HeadEnvelope, res: float = 1.0, max_checks: int = 24,
-                       max_points: int = 6000, active_from: float = 0.0):
+                       max_points: int = 6000, active_from: float = 0.0, where: list | None = None):
     """Head-collision scan for field-sliced (slant / conical / segment) prints.
 
     For a sample of layers, the material printed so far is approximated from
     the part's top/bottom height maps and the layer surface ``z(x, y, phi)``
     (layers are monotonic, so everything below the surface is done), and the
     head is tested at points of the current layer. Returns a list of
-    ``(phi, colliding_points, box_names)`` for layers with collisions.
+    ``(phi, colliding_points, box_names)`` for layers with collisions; ``where`` (a list) receives the
+    colliding nozzle points of each, ``(n, 3)`` arrays.
     """
     from .geometry.raster import rasterize
 
@@ -2060,6 +2972,8 @@ def check_field_layers(mesh, fld, layer_phis, head: HeadEnvelope, res: float = 1
         rep = ClearanceMap(head, M, grid, nozzle_tolerance=tol, min_tip_z=float(pts[:, 2].min())).check(pts)
         if rep.any:
             out.append((phi, rep.count, rep.worst_box))
+            if where is not None:
+                where.append(pts[rep.colliding])
     return out
 
 
@@ -2101,7 +3015,9 @@ modifier name                   effect
 ``np:curved_tops [k=v ...]``    curved tops for this object
 ``np:tilted [k=v ...]``         tilted layers, e.g. ``np:tilted angle=20 dir=90``
 ``np:conical [k=v ...]``        conical layers, e.g. ``np:conical angle=15 inward``
+``np:spherical [k=v ...]``      spherical layers, e.g. ``np:spherical radius=40 inward``
 ``np:conformal [k=v ...]``      layers that morph into the top surface
+``np:overhangs [arc|wave|curved]`` flat layers, wide overhangs as arcs or waves (curved: shallow ones bent)
 ``np:cut``                      a cut plane: the modifier's thinnest axis is the
                                 plane's normal, its shadow bounds the cut
 ``np:block``                    no curved tops inside this modifier's shadow
@@ -2116,7 +3032,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-MODES = ("off", "planar", "curved_tops", "tilted", "conformal", "conical")
+MODES = ("off", "planar", "curved_tops", "tilted", "conformal", "conical", "spherical", "helical", "overhangs")
 HEAD_CHECKS = ("warn", "avoid", "off")
 
 DEFAULTS: dict = {
@@ -2148,10 +3064,14 @@ DEFAULTS: dict = {
         "continuous": False,  # join fill lines into longer runs
     },
     # tilted: cut planes (Cut planes tool, np:cut), else automatic cuts for leaning branches
-    # (segments.auto), else the whole part tilts by slant.angle towards slant.direction
+    # (segments.auto, off by default: asked for), else the whole part tilts by slant.angle towards slant.direction
     "slant": {"angle": 15.0, "direction": 0.0, "start_height": 2.0, "max_thickness_ratio": 1.6},
-    "segments": {"max_tilt": 40.0, "max_thickness_ratio": 1.6, "auto": True, "min_lean": 10.0},
-    "conical": {"angle": 20.0, "outward": True, "start_height": 1.0, "max_thickness_ratio": 1.6, "center": None},
+    "segments": {"max_tilt": 40.0, "max_thickness_ratio": 1.6, "auto": False, "min_lean": 10.0},
+    "conical": {"angle": 0.0, "outward": True, "start_height": 1.0, "max_thickness_ratio": 1.6, "center": None},
+    # spherical: dome (outward) or bowl (inward) layers; radius 0: the sphere that reaches max_slope at the part's
+    # edge; max_slope 0: what the print head clears (its worst side), else 30
+    "spherical": {"radius": 0.0, "outward": True, "max_slope": 0.0, "start_height": 1.0, "max_thickness_ratio": 1.6,
+                  "center": None},
     # conformal.top_shells: finish the top with that many curved shells (0: off), planned in layer space, so the
     # top is continuous even where the layers can't follow it; top_max_angle 0: curved_tops.max_angle
     "conformal": {"max_angle": 25.0, "start_height": None, "max_thickness_ratio": 1.6, "min_thickness_ratio": 0.5,
@@ -2160,9 +3080,69 @@ DEFAULTS: dict = {
     # re-sliced above the planes; columns under support that would start in the air; flat (opt-in): all flat
     "supports": {"real_shape": True, "interleave": True, "flat": False, "reslice": True, "columns": False},  # columns: opt-in safety net
     "bridges": {"enabled": False, "sag_ratio": 0.0125, "min_span": 4.0, "max_sag_layers": 0.8},
-    "curved_bottoms": {"shells": 0, "max_angle": 10.0, "min_area": 10.0},  # shells: 0 off, -1 auto (with supports)
+    # Z contouring of the plugin's own layers: the top-surface paths of tilted / conical / spherical / conformal
+    # layers move up to max_shift x the layer's thickness towards the part's real top (as Orca's own Z
+    # contouring on flat layers); no layer thinner than min_layer x its thickness. tip_check fix/report/off: a point
+    # goes down only as far as the nozzle's flat tip (tip_diameter, 0: 2.5 x the nozzle) stays out of the bead beside it
+    # walls go down to the real top, never up; wall_slope: where it is steeper than this (deg; 0: off) their outer edge
+    # follows it too, half a line width x sin(slope) lower (as Orca's zaa_minimize_perimeter_height)
+    "contouring": {"plugin_layers": False, "max_shift": 0.5, "min_layer": 0.5, "tip_check": "fix", "tip_diameter": 0.0,
+                   "wall_slope": 35.0},
+    # the Helical mode: flat layers whose walls (outer / all) rise one layer along each loop, so each meets
+    # the next layer's loop with no step at the seam (all: every wall, for hollow parts with 0 % infill; needs
+    # Orca's seam Aligned). An older "off" means outer. start/stop -1: above the bottom shells / below the top shells.
+    # vase: single wall, as Orca's Spiral vase (its rules, Orca's setting left off): above the bottom shells only the
+    # outline's outer wall, one loop rising one layer, no retraction or lift between layers (walls, start, stop and
+    # fade-in then don't apply); on by default (owner, 16 Dec 2026: "make Single wall the main thing").
+    # vase_width (mm): the single wall's width, 0: Orca's outer wall width; wider grows inward (outside unchanged).
+    # Single wall off: woven walls (owner's design, gcode/weave.py): every wall spirals, the nozzle steps through
+    # them inward on one layer and back out on the next, changing lanes over change_length mm beside the seam;
+    # start/stop -1 then mean right above the bottom shells / to the top. woven False (no page row): the older spiralling
+    # outer wall (walls, transition_layers, max_seam_jump), also used when the object shares its layers
+    "helical": {"walls": "outer", "start_height": -1.0, "stop_below_top": -1.0, "transition_layers": 2,
+                "max_seam_jump": 2.0, "vase": True, "vase_width": 0.0, "change_length": 6.0, "scarf": True, "woven": True},
+    "curved_bottoms": {"shells": 0, "max_angle": 10.0, "min_area": 10.0,  # shells: 0 off, -1 auto (with supports)
+                       # pieces: whole (each underside one curved piece where the head allows, else as few as it
+                       # needs; the part's layers over and beside it wait) | bands (thin strips, nothing waits)
+                       "pieces": "whole",
+                       # the support's top: one curved interface layer under each piece, the support's top layers
+                       # under it bending up to it: auto | off
+                       "curved_interface": "auto", "interface_layers": 2, "interface_gap": -1.0},  # gap -1: Orca's
     "waves": {"mode": "off", "amplitude": 0.4, "wavelength": 30.0, "pattern": "waves", "direction": 45.0,
               "start_height": 1.0, "max_thickness_ratio": 1.6},  # mode: off | top | infill | whole
+    # the Overhangs mode: flat layers; where a layer reaches more than min_width past the one under it (0: one line
+    # width), the plugin prints that overhang itself: arcs grown from points of the supported edge, or waves
+    # that follow it, each line hanging on the one before, then `perimeters` loops along the free edge. Arcs start
+    # from as many points of the supported edge as the overhang's shape needs, none asked to reach further than
+    # arc_radius (0: 1.5 x how far the overhang goes out, 4-12 mm). arc_density (%): how many small arcs fill the
+    # pockets the big ones leave (a cusp, a corner, a spike): 0 none, 100 standard, 200 twice as dense.
+    # arc_offset (mm): the start points on the edge move this far into the printed side, so the first arcs leave the
+    # edge long and shallow (more time to cool), not as small circles; 0: on the edge. arc_back (mm): the later start
+    # points (on the front the first arcs grew to) set back this far into what is printed, for the same reason (the
+    # PrusaSlicer arc port's ArcCenterOffset, 2 mm); 0 (owner: "each arc starts as a point if not specified
+    # differently"): every arc starts as a point.
+    # taper (mm, waves): round a sharp corner (under 90 deg) the lines go twice as dense (0: off; the wave-overhang
+    # authors use 3). flow: "round" a round bead of 1.1 x the nozzle (their absolute flow: 0.15 mm3/mm on a 0.4 mm
+    # nozzle, 0.44 mm across, wider than the spacing, so neighbouring lines hold on to each other), "layer" a bead at
+    # the layer's height (as Orca: 0.074 mm3/mm, 0.31 mm across when it hangs: the lines don't touch).
+    # line_width 0: Orca's outer wall width; spacing 0: 0.875 x the line width.
+    # above_height (mm): the layers above an arc or wave overhang warp most (it shrinks as it cools): those up to this
+    # far over it print, over the overhang, at above_speed % of Orca's speed and at most above_max_speed mm/s (0: no
+    # cap), and the part fan is above_fan % (-1: as Orca has it) for those layers (the arc-overhang programs: about
+    # 3 mm, 3-20 mm/s; the PrusaSlicer port's fan 10 % bent the owner's arcs more than Orca's fan on the A1)
+    # min_time (s): a hanging line that would print faster than this slows to take it, not under min_speed mm/s (0:
+    # off; the PrusaSlicer arc port's 3 s and 0.5 mm/s)
+    # fan: the part fan (%) while the plugin prints its hanging lines (arcs, waves, curved layers), Orca's after them
+    # (-1: Orca's all along); the arc-overhang programs all print the arcs with the fan at full
+    # travel_speed (mm/s): the travels between the hanging lines (0: Orca's); a fast one drags a line still soft (the
+    # PrusaSlicer wave fork: 40, the PrusaSlicer arc port: 30)
+    # style curved: the skin under shallow overhangs (its bottom `skin` mm, 0: Orca's bottom shells) in layers bent
+    # down to the free edge by up to `bend` deg, so each line rests on the one before; the lines that hang print at
+    # `curved_speed`, the others three times as fast
+    "overhangs": {"style": "wave", "speed": 2.0, "line_width": 0.0, "spacing": 0.0, "min_width": 0.0,
+                  "min_area": 2.0, "perimeters": 1, "bend": 40.0, "skin": 0.0, "curved_speed": 10.0,
+                  "arc_radius": 0.0, "arc_density": 100.0, "arc_offset": 0.0, "taper": 0.0, "flow": "round", "above_height": 3.0, "above_speed": 60.0, "above_max_speed": 10.0, "above_fan": -1, "fan": -1, "nozzle_drop": 20.0,
+                  "min_time": 3.0, "min_speed": 0.5, "travel_speed": 40.0, "arc_back": 0.0},
     "cut_planes": {},  # object name -> {"size", "frame", "planes": [...]} (the Cut planes tool)
     "objects": {},  # object name -> its own settings from the plugin window (only what differs from these)
 }
@@ -2172,10 +3152,12 @@ GLOBAL_ONLY = ("clearance", "head_check", "max_print_height", "travel_lift", "ma
 
 _MODE_ALIASES = {"slant": "tilted", "slanted": "tilted", "segments": "tilted", "segment": "tilted",
                  "multiplanar": "tilted", "tilt": "tilted", "tilted_layers": "tilted", "flat": "planar",
-                 "cone": "conical", "conic": "conical", "tops": "curved_tops", "curved": "curved_tops",
+                 "cone": "conical", "conic": "conical", "sphere": "spherical", "spheric": "spherical", "tops": "curved_tops", "curved": "curved_tops",
                  "curvedtops": "curved_tops", "curved-tops": "curved_tops", "conform": "conformal",
-                 "conformal_layers": "conformal", "morph": "conformal"}
-_KEY_ALIASES = {"dir": "direction", "start": "start_height", "layers": "shells", "angle_max": "max_angle"}
+                 "conformal_layers": "conformal", "morph": "conformal", "helix": "helical", "spiral_walls": "helical",
+                 "overhang": "overhangs", "arc_overhangs": "overhangs", "wave_overhangs": "overhangs"}
+_KEY_ALIASES = {"dir": "direction", "start": "start_height", "layers": "shells", "angle_max": "max_angle",
+                "slope": "max_slope", "r": "radius"}
 #: keys of older versions with no meaning now (the head library, the 3D-toolpath backend)
 _DROPPED = ("head", "backend", "collision_check")
 
@@ -2203,6 +3185,8 @@ def load(raw: str | dict | None) -> dict:
     if not isinstance(data, dict):
         data = {}
     cfg = merge(DEFAULTS, {k: v for k, v in data.items() if k not in _DROPPED})
+    if isinstance(cfg.get("overhangs"), dict):
+        cfg["overhangs"].pop("above_layers", None)  # a count of layers until 15 Dec 2026: above_height now
     cfg["mode"] = normalize_mode(cfg.get("mode"))
     hc = str(data.get("head_check") or "").strip().lower()
     cfg["head_check"] = hc if hc in HEAD_CHECKS else ("off" if data.get("collision_check") is False else "warn")
@@ -2260,6 +3244,9 @@ def parse_directive(name: str) -> Directive | None:
             params["outward"] = False
         elif tok.lower() in ("outward", "out"):
             params["outward"] = True
+        elif kind == "overhangs" and tok.lower() in ("arc", "arcs", "wave", "waves", "curved", "curve", "bent"):
+            params["style"] = "arc" if tok.lower().startswith("arc") else "wave" if tok.lower().startswith("wave") \
+                else "curved"
         else:
             params[tok.lower()] = True
     return Directive(kind, params, name)
@@ -2280,7 +3267,8 @@ def _value(v: str):
 
 
 #: where a mode modifier's parameters go
-_PARAMS_OF = {"curved_tops": "curved_tops", "tilted": "slant", "conical": "conical", "conformal": "conformal"}
+_PARAMS_OF = {"curved_tops": "curved_tops", "tilted": "slant", "conical": "conical", "conformal": "conformal",
+              "spherical": "spherical", "helical": "helical", "overhangs": "overhangs"}
 
 
 def object_settings(cfg: dict, directives: list[Directive], name: str | None = None) -> dict:
@@ -2309,6 +3297,579 @@ def explicit_mode(directives: list[Directive], own: dict | None = None) -> str |
     if mode is None and own and own.get("mode"):
         mode = normalize_mode(own["mode"])
     return mode
+'''[1:]
+
+
+# ===== nonplanar_orca/curved_overhangs.py ===========================================================
+_SOURCES['nonplanar_orca.curved_overhangs'] = r'''
+"""Curved overhangs: the skin under a shallow overhang printed in layers bent down towards its free edge.
+
+Flat layers over an underside that rises slowly (a cap flaring out 65 deg from upright, a level shelf) each
+reach further out than a line can hang: every new edge line is laid over air. Here the skin over such an
+underside (its bottom ``skin`` mm) is printed in layers that bend down towards the free edge by up to
+``max_bend``. Against those layers the underside is steep, so each new edge line rests on the one before it,
+about ``contact`` of its width on it, instead of hanging. The rest of the part stays in Orca's flat layers.
+
+1. Rasterise the part's underside ``B`` and top ``H``. An overhang: an underside off the bed that rises too
+   slowly for that contact, with the part under its supported edge (the *front*).
+2. ``dist``: how far each point is from the front, inside the overhang (around a hole, not across it).
+3. The bent layers: ``z = phi_k - beta * dist`` (``beta``: the bend's slope, as much as the contact needs and
+   no more than ``max_bend``), between the underside and ``F``: the skin's top, on a layer boundary.
+4. Each bent layer: lines along where it meets the underside, inset by a line width each (the first hangs on
+   the bent layer under it, the others rest on it); the top line fills up to ``F``.
+5. The lines are printed by height: each piece in the band of the Orca layer it lies in, just before that
+   layer, lowest first. The nozzle never goes below what is printed, and every line is printed after what it
+   rests on. Orca's own moves in the skin are left out (``clips``).
+
+PancakeSlicer's curved overhangs are the idea (its bent skin printed by height); this is our own code.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+import shapely
+
+from .geometry.paths import _average_ring, level_polygons, mask_to_polygons, resample, smooth_mask_outline
+from .geometry.raster import Grid, binary_dilate, binary_erode, label_components, rasterize, sample
+from .overhangs import OverhangPlan, _lines, bead_area
+from .toolpaths import Shell, ShellPath
+
+_R2, _R5 = math.sqrt(2.0), math.sqrt(5.0)
+#: chamfer steps (di, dj, length in cells): with the knight's moves distances are within 2 % of true
+_STEPS = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, _R2), (1, -1, _R2), (-1, 1, _R2), (-1, -1, _R2),
+          (1, 2, _R5), (2, 1, _R5), (-1, 2, _R5), (-2, 1, _R5), (1, -2, _R5), (2, -1, _R5), (-1, -2, _R5), (-2, -1, _R5)]
+
+
+@dataclass
+class CurvedPlan(OverhangPlan):
+    clips: dict = field(default_factory=dict)  # layer index -> area whose planar moves are left out
+    bridged: int = 0  # level undersides held at two sides (Orca bridges them)
+    unfit: float = 0.0  # mm2 of underside falling away from its supported edge, or too level for the bend
+    thin: float = 0.0  # mm2 of overhang too thin for a skin and two flat layers over it
+    thin_mm: float = 0.0  # how thick an overhang has to be for a curved skin and two flat layers over it
+    fall: float = 0.0  # mm2 of the unfit underside that falls away from its edge (the rest is too level)
+    fall_deg: float = 0.0  # deg: how steeply it falls (the median of the worst piece)
+    need_bend: float = 0.0  # deg: the lean the unfit undersides would need (90th percentile of the worst piece)
+    small: int = 0  # overhangs smaller than min_area
+    bend: float = 0.0  # deg: the steepest bend used
+    contact: float = 1.0  # the least share of a hanging line's width resting on the one before (5th percentile)
+    steepest: float = float("nan")  # deg from upright: the part's steepest overhang (nan: none over the first layer)
+    limit: float = float("nan")  # deg from upright: flat layers print overhangs up to this, curving starts past it
+
+
+@dataclass
+class CurvedParams:
+    line_width: float = 0.42
+    thickness: float = 0.2  # the layer height: the bent layers are this far apart
+    skin: float = 0.0  # mm of skin over the underside printed bent (0: three layers)
+    max_bend: float = 40.0  # deg: the steepest a bent layer leans
+    contact: float = 0.5  # share of a hanging line's width aimed to rest on the line before
+    min_contact: float = 0.35  # less than this even with the full bend: left to Orca
+    min_area: float = 2.0  # mm2
+    resolution: float = 0.2
+    speed: float = 10.0  # mm/s: the lines that hang (the first of each bent layer)
+    fill_speed: float = 30.0  # mm/s: the lines that rest on a bent layer
+    max_segment: float = 0.4
+
+    @property
+    def skin_mm(self) -> float:
+        return self.skin if self.skin > 0 else 3.0 * self.thickness
+
+    @property
+    def pitch(self) -> float:
+        return 0.875 * self.line_width
+
+
+def _shift(a: np.ndarray, di: int, dj: int, fill) -> np.ndarray:
+    """``out[j, i] = a[j - dj, i - di]`` (``fill`` off the grid)."""
+    out = np.full_like(a, fill)
+    ny, nx = a.shape
+    out[max(dj, 0):ny + min(dj, 0), max(di, 0):nx + min(di, 0)] = a[max(-dj, 0):ny + min(-dj, 0), max(-di, 0):nx + min(-di, 0)]
+    return out
+
+
+def distance_from(seeds: np.ndarray, region: np.ndarray, res: float) -> np.ndarray:
+    """Distance (mm) from the ``seeds`` cells, going through ``region`` only; inf where it can't reach."""
+    d = np.where(seeds & region, 0.5 * res, np.inf)
+    for _ in range(4 * (sum(region.shape) + 2)):
+        prev = d
+        for di, dj, step in _STEPS:
+            d = np.minimum(d, np.where(region, _shift(d, di, dj, np.inf) + step * res, np.inf))
+        if np.array_equal(d, prev):
+            break
+    return d
+
+
+def _front_line(fr: np.ndarray, m: np.ndarray, grid: Grid, valid: np.ndarray, mesh=None, B=None):
+    """The line along which the overhang ``m`` starts from the part under it (the edge between the front cells and
+    the part they hang from, not the empty cells beside a corner), or None. (R106) Taken from the mesh where it can
+    be: the edge of the overhang's underside there; the cells' smoothed outline sits up to a tenth of a mm off
+    to one side on a round front (where the cell centres fall), and the bent layers' height followed it."""
+    res = grid.res
+    if not fr.any():
+        return None
+    sup = np.zeros_like(fr)
+    for di, dj, _s in _STEPS[:4]:
+        sup |= _shift(fr, di, dj, False)
+    sup &= ~m & valid
+    if not sup.any():
+        return None
+    near = mask_to_polygons(sup, grid).buffer(0.6 * res)
+    edge = smooth_mask_outline(m, grid, 1.0)
+    front = edge.boundary.intersection(near) if not edge.is_empty else None
+    if front is None or front.is_empty or front.length < 2 * res:
+        return None
+    if mesh is not None and B is not None and len(getattr(mesh, "faces", ())):
+        exact = _underside_edge(mesh, grid, fr, B, near)
+        if exact is not None and abs(exact.length - front.length) < 0.25 * front.length:
+            return exact
+    return front
+
+
+def _underside_edge(mesh, grid: Grid, fr, B, near):
+    """(R106) The edge of the overhang's underside (its mesh triangles facing down, at the front cells' heights) where
+    it meets the part under it (inside ``near``), or None."""
+    res = grid.res
+    v = np.asarray(mesh.vertices, dtype=float)
+    f = np.asarray(mesh.faces)
+    T = v[f]
+    band = binary_dilate(fr, 3)
+    i = np.floor((T[..., 0] - grid.x0) / res).astype(np.int64)
+    j = np.floor((T[..., 1] - grid.y0) / res).astype(np.int64)
+    inn = (i >= 0) & (i < grid.nx) & (j >= 0) & (j < grid.ny)
+    hit = np.zeros(i.shape, bool)
+    hit[inn] = band[j[inn], i[inn]]
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    low = float(np.min(B[fr])) - 0.15
+    sel = hit.any(axis=1) & (n[:, 2] < -1e-9) & (T[..., 2].min(axis=1) >= low)
+    if not sel.any():
+        return None
+    tri = T[sel][:, :, :2]
+    under = shapely.make_valid(shapely.union_all(shapely.polygons(np.concatenate([tri, tri[:, :1]], axis=1))))
+    if under.is_empty:
+        return None
+    got = under.boundary.intersection(near)
+    return got if not got.is_empty and got.length >= 2 * res else None
+
+
+def _straight(dist: np.ndarray, fr: np.ndarray, m: np.ndarray, grid: Grid, valid: np.ndarray, front=None) -> np.ndarray:
+    """(R104) ``dist`` (a path through the cells, up to 2 % long depending on its direction, from front cells that are
+    themselves a staircase) made the straight distance to the line the overhang starts from (``front``, else the
+    overhang's smoothed edge along the front cells), where the front is in plain view: on a round cap the bent
+    layers' height at the rim went up and down by 0.2 mm every 45 deg, and the lines along the rim were cut there
+    into pieces. Where the way goes round a hole the cells' path is kept (less 4 % of the straight distance, so the
+    two meet smoothly)."""
+    res = grid.res
+    J, I = np.nonzero(m & np.isfinite(dist))
+    if front is None:
+        front = _front_line(fr, m, grid, valid)
+    if front is None or not len(J):
+        return dist
+    pts = shapely.points(grid.x0 + (I + 0.5) * res, grid.y0 + (J + 0.5) * res)
+    e = np.maximum(shapely.distance(pts, front) - 0.5 * res, 0.0)  # the front cells' centres: 0, as the cells' paths
+    out = dist.copy()
+    out[J, I] = np.maximum(e, dist[J, I] - 0.04 * e)
+    return out
+
+
+def _carry_out(v: np.ndarray, known: np.ndarray, rings: int) -> np.ndarray:
+    """``v`` carried ``rings`` cells past ``known`` (each new cell: the mean of its known neighbours)."""
+    v = np.where(known, v, np.nan)
+    have = known.copy()
+    for _ in range(rings):
+        acc = np.zeros(v.shape)
+        n = np.zeros(v.shape)
+        for di, dj, _s in _STEPS[:8]:
+            sv = _shift(np.where(have, v, 0.0), di, dj, 0.0)
+            sh = _shift(have, di, dj, False)
+            acc += sv
+            n += sh
+        new = ~have & (n > 0)
+        if not new.any():
+            break
+        v = np.where(new, acc / np.maximum(n, 1), v)
+        have |= new
+    return v
+
+
+def _rise_along(B, valid, dist, m, rise, res):
+    """How fast the underside rises going away from the front (``rise`` where the slopes can't be taken)."""
+    gBy, gBx = np.gradient(np.where(valid, B, np.nan), res)
+    gdy, gdx = np.gradient(np.where(m, dist, np.nan), res)
+    n = np.hypot(gdx, gdy)
+    along = (gBx * gdx + gBy * gdy) / np.where(n > 1e-9, n, np.nan)
+    return np.where(np.isfinite(along), along, rise)
+
+
+def plan_curved_overhangs(mesh, layer_tops, layer_heights, params: CurvedParams) -> OverhangPlan:
+    """Plan the bent skin under every shallow overhang of ``mesh`` (object frame; ``layer_tops``: Orca's layer
+    tops in it)."""
+    plan = CurvedPlan()
+    tops = np.asarray(layer_tops, dtype=float)
+    hs = np.asarray(layer_heights, dtype=float)
+    if len(tops) < 3:
+        return plan
+    g = float(params.thickness)
+    w, s, res = float(params.line_width), float(params.pitch), float(params.resolution)
+    skin = params.skin_mm
+    need = g / ((1.0 - params.contact) * w)  # how fast the underside must rise against the layers
+    least = g / ((1.0 - params.min_contact) * w)
+    tan_b = math.tan(math.radians(min(max(params.max_bend, 0.0), 75.0)))
+    lo, hi = mesh.bounds
+    pad = 2.0 + 0.5 * w + 4 * s  # room for the lines along the part's edge past the skin
+    grid = Grid.around(lo[0], lo[1], hi[0], hi[1], res, pad=pad + 2 * res)
+    B, Nb = rasterize(mesh, grid, "bottom")
+    H, _ = rasterize(mesh, grid, "top")
+    valid = np.isfinite(B) & np.isfinite(H) & (H > B + 1e-6)
+    nz = np.clip(Nb, 1e-3, 1.0)
+    rise = np.sqrt(np.maximum(1.0 - nz * nz, 0.0)) / nz  # the underside's rise per mm
+    bounds = tops - hs  # layer boundaries: the bottoms, then the last top
+    levels = np.concatenate([bounds, tops[-1:]])
+    # the skin's top: a layer boundary at least `skin` over the underside, two layers under the part's top
+    Bv, Hv = np.where(valid, B, 0.0), np.where(valid, H, 0.0)
+    up = levels[np.clip(np.searchsorted(levels, Bv + skin - 0.01), 0, len(levels) - 1)]
+    down = levels[np.clip(np.searchsorted(levels, Hv - 2 * g + 0.01) - 1, 0, len(levels) - 1)]
+    F = np.where(valid, np.minimum(up, down), np.nan)
+    first = float(tops[0])
+    over = valid & (B >= first + 0.5 * g)  # undersides over air, above the first layer
+    plan.limit = 90.0 - math.degrees(math.atan(need))
+    if over.sum() >= 4:  # 1st percentile: a stray cell at an edge does not set it
+        plan.steepest = 90.0 - math.degrees(math.atan(float(np.percentile(rise[over], 1))))
+    shallow = over & (rise < need)
+    thin = shallow & ~(F - B >= 2 * g - 0.01)
+    cand = shallow & ~thin
+    # the front: overhang cells beside the part under them (lower underside, the part reaching up to here)
+    front = np.zeros(cand.shape, bool)
+    for di, dj, _s in _STEPS[:4]:
+        qv, qc = _shift(valid, di, dj, False), _shift(cand, di, dj, False)
+        qb, qh = _shift(B, di, dj, np.inf), _shift(H, di, dj, -np.inf)
+        front |= qv & ~qc & (qb <= B - 0.02) & (qh >= B - 0.5 * g)
+    front &= cand
+    pid = 0
+    for again in (True, False):
+        labels, n = label_components(cand)
+        unfit = np.zeros(cand.shape, bool)
+        # floating ones counted on each pass, the last one kept (R108: only a second pass counted them, so an
+        # overhang over air was "smaller than 2 mm2"); small ones on the first pass, from 0.5 mm2: not the crumbs
+        # left where unfit cells are taken out, nor stray cells at an edge
+        plan.floating = 0
+        pieces = []  # planned once the pass keeps them: (cells, distance, bend, contact, front line); None: bridged
+        for lab in range(1, n + 1):
+            m = labels == lab
+            if m.sum() * res * res < params.min_area:
+                plan.small += int(again and m.sum() * res * res >= 0.5)
+                continue
+            fr = front & m
+            if not fr.any():
+                plan.floating += 1
+                continue
+            front_line = _front_line(fr, m, grid, valid, mesh, B)
+            dist = _straight(distance_from(fr, m, res), fr, m, grid, valid, front_line)
+            m &= np.isfinite(dist)
+            along = _rise_along(B, valid, dist, m, rise, res)  # the underside's rise away from the front
+            bad = m & (along + tan_b < least)  # falls away, or too level even with the full bend
+            if again and bad.any():
+                unfit |= bad
+                a = along[bad]
+                falls = a < -1e-3
+                plan.fall += float(falls.sum() * res * res)
+                if falls.any():
+                    plan.fall_deg = max(plan.fall_deg, math.degrees(math.atan(-float(np.median(a[falls])))))
+                plan.need_bend = max(plan.need_bend, math.degrees(math.atan(float(np.percentile(least - a, 90)))))
+                continue
+            t = along[m]
+            _, nf = label_components(binary_dilate(fr, 1) & m)
+            if nf >= 2 and float(np.median(t)) < 0.5 * g / w:  # a level underside held at two sides: Orca bridges it
+                pieces.append(None)
+                continue
+            g10 = float(np.percentile(t, 10))
+            beta = float(np.clip(need - g10, 0.0, tan_b))
+            contact = 1.0 - g / (np.maximum(t + beta, 1e-6) * w)
+            pieces.append((m, dist, beta, float(np.percentile(contact, 5)), front_line))
+        if again and unfit.any():  # round again without the unfit cells: nothing planned on this pass (R109)
+            plan.unfit += float(unfit.sum() * res * res)
+            cand &= ~unfit
+            front &= cand
+            continue
+        for piece in pieces:
+            if piece is None:
+                plan.bridged += 1
+                continue
+            m, dist, beta, contact5, front_line = piece
+            plan.bend = max(plan.bend, math.degrees(math.atan(beta)))
+            plan.contact = min(plan.contact, contact5)
+            pid += 1
+            _plan_piece(plan, grid, m, dist, beta, B, F, valid, tops, levels, params, pid, pad, H, mesh, front_line)
+        break
+    if thin.any():
+        plan.thin = float(thin.sum() * res * res)
+        plan.thin_mm = 4 * g  # a skin of two layers at least, two flat layers over it
+    return plan
+
+
+def _shadow_near_edge(mesh, sub: Grid, vc, cells: int = 3):
+    """(R106) The part's own outline from its mesh, near the edge of its cells: the band of cells ``cells`` either
+    side of that edge, and the part's shadow in it (the triangles with a corner in the band, and the cells well
+    inside). ``(None, None)`` without a mesh or an edge."""
+    if mesh is None or not len(getattr(mesh, "faces", ())):
+        return None, None
+    band = binary_dilate(vc, cells) & ~binary_erode(vc, cells)
+    if not band.any():
+        return None, None
+    tri = np.asarray(mesh.vertices, dtype=float)[np.asarray(mesh.faces)][:, :, :2]
+    i = np.floor((tri[..., 0] - sub.x0) / sub.res).astype(np.int64)
+    j = np.floor((tri[..., 1] - sub.y0) / sub.res).astype(np.int64)
+    inn = (i >= 0) & (i < sub.nx) & (j >= 0) & (j < sub.ny)
+    hit = np.zeros(i.shape, bool)
+    hit[inn] = band[j[inn], i[inn]]
+    tri = tri[hit.any(axis=1)]
+    area = 0.5 * np.abs((tri[:, 1, 0] - tri[:, 0, 0]) * (tri[:, 2, 1] - tri[:, 0, 1])
+                        - (tri[:, 2, 0] - tri[:, 0, 0]) * (tri[:, 1, 1] - tri[:, 0, 1]))
+    tri = tri[area > 1e-9]
+    if not len(tri):
+        return None, None
+    polys = shapely.polygons(np.concatenate([tri, tri[:, :1]], axis=1))
+    shadow = shapely.union_all([shapely.union_all(polys), mask_to_polygons(binary_erode(vc, 1), sub)])
+    return mask_to_polygons(band, sub), shapely.make_valid(shadow)
+
+
+def _plan_piece(plan, grid: Grid, m, dist, beta, B, F, valid, tops, levels, params: CurvedParams, pid: int, pad: float,
+                H=None, mesh=None, front_line=None):
+    g, w, s, res = float(params.thickness), float(params.line_width), float(params.pitch), float(params.resolution)
+    rings = int(math.ceil(pad / res))
+    J, I = np.nonzero(m)
+    j0, j1 = max(J.min() - rings - 2, 0), min(J.max() + rings + 3, grid.ny)
+    i0, i1 = max(I.min() - rings - 2, 0), min(I.max() + rings + 3, grid.nx)
+    sub = Grid(grid.x0 + i0 * res, grid.y0 + j0 * res, res, i1 - i0, j1 - j0)
+    cut = (slice(j0, j1), slice(i0, i1))
+    m, dist, Bc, Fc, vc = m[cut], dist[cut], B[cut], F[cut], valid[cut]
+    Hc = H[cut] if H is not None else np.where(vc, np.inf, np.nan)
+    Bx = _carry_out(Bc, m, rings)
+    # (R106) the part's own last cells at a rim, where its underside carries on from the overhang's (too thin or
+    # steep to be in it), not the part the overhang starts from (far lower): their own underside and skin top are
+    # carried out from there, not the overhang's last cells' (on a round cap that put the skin's top a layer lower
+    # on two sides of the rim, where the overhang's cells stop a cell sooner, and cut the top line along the rim)
+    rim = vc & ~m & (np.abs(np.where(vc, Bc, np.inf) - Bx) < 0.5)
+    Bx = _carry_out(Bc, m | rim, rings)
+    Fx = _carry_out(Fc, m | rim, rings)
+    D = _carry_out(np.where(m, beta * dist, np.nan), m, rings)  # the bend, carried past the overhang's edges
+    if front_line is not None:
+        # (R106) past the part's outer edges the bend keeps growing with the
+        # straight distance from the front: held flat, the edge of a nearly level bent layer wandered across the
+        # rim by up to a cell where the cells' edge falls differently, and the lines along a round rim bulged out
+        # 0.15 mm in three places
+        jj, ii = np.nonzero(np.isfinite(D) & ~m & ~vc)
+        if len(jj):
+            q = shapely.points(sub.x0 + (ii + 0.5) * res, sub.y0 + (jj + 0.5) * res)
+            e = np.maximum(shapely.distance(q, front_line) - 0.5 * res, 0.0)
+            D[jj, ii] = np.maximum(D[jj, ii], beta * e)
+    # where the bent layers are traced (the lines along the part's edge too). (R106) It reaches two cells past the
+    # part's cells (the underside carried out there), and is cut along the part's real outline (its mesh): its edge
+    # was the cells' staircase, so the lines along a round rim came out lumpy and lopsided (the cells' edge lies up
+    # to half a cell inside the part on one side, outside on the other).
+    out = binary_dilate(vc, 2) & ~vc & np.isfinite(Bx)
+    near = np.isfinite(D) & (vc | out)
+    band, shadow = _shadow_near_edge(mesh, sub, vc)
+    outside = band.difference(shadow) if band is not None else None
+    # the bead region reaches a little past the part's edge (the lines along the edge lie inside it); (R106) over a
+    # rim's last cells too: without them it stopped short of the rim and cut the lines along it (two gaps on a
+    # round cap, where the cells' edge runs flattest)
+    zone = binary_dilate(m, 2) & (m | ~vc | rim)
+    lowest = float(levels[max(np.searchsorted(levels, float(Bc[m].min()) + 1e-6) - 1, 0)])
+    highest = float(np.nanmax(np.where(m, Fc + D, np.nan))) + g
+    Hx = _carry_out(Hc, m, rings)
+    plan.areas += 1
+    pieces: dict[int, list] = {}  # host layer -> [(sub-band, k, hanging, points, beads)]
+    k = 0
+    while True:
+        phi = lowest + (k + 1) * g
+        if phi > highest + g:
+            break
+        L = phi - D
+        A = level_polygons(np.where(near, L - np.where(vc, Bc, Bx), np.nan), sub, 0.0)
+        if outside is not None and not A.is_empty:
+            A = A.difference(outside)
+        E = level_polygons(np.where(zone, np.minimum(L - Bx, Fx + 0.5 * g - L), np.nan), sub, 0.0)
+        k += 1
+        if A.is_empty or E.is_empty:
+            continue
+        Eb = E.buffer(0.5 * res + 2 * res, quad_segs=4).buffer(-2 * res, quad_segs=4)  # (notches a cell or two wide closed: R100)
+        plan.fronts += 1
+        for loop in range(200):
+            inset = A.buffer(-(0.5 * w + loop * s), quad_segs=8)
+            if inset.is_empty:
+                break
+            got = _lines(inset.boundary.intersection(Eb), min_len=0.5 * w)
+            if not got:
+                if loop > 0:
+                    break
+                continue
+            for line in got:
+                line = _smooth_line(line, 1.0)
+                _add(pieces, sub, line, phi, D, Bx, Fx, tops, params, k, loop == 0, Hx, levels)
+    _shells(plan, pieces, params, pid)
+    # Orca's moves in the skin: left out of each layer whose top is in it
+    # (R100) its edges run where the underside and the skin's top cross the layer, between the cells, not on the
+    # cells' staircase, and past the part's outer edge: Orca's walls and infill running along an edge were cut
+    # into crumbs where a staircase wandered across them
+    skin = params.skin_mm
+    # past the edge: empty columns, and the part's own cells where its underside carries on from the overhang's (the
+    # last cells at a rim, steep where the side meets it), not the part the overhang starts from (far lower)
+    ext = binary_dilate(m, 2) & (m | ~vc | (vc & (np.abs(np.where(vc, Bc, np.inf) - Bx) < 0.5)))
+    for j in range(len(tops)):
+        cells = m & (Bc < tops[j]) & (tops[j] <= Fc + 0.01)
+        if cells.any():
+            below = float(levels[max(np.searchsorted(levels, float(tops[j]) - 1e-6) - 1, 0)])
+            fld = np.minimum(np.minimum(tops[j] - Bx, Bx + skin - 0.01 - below), Hx - 2 * g + 0.01 - tops[j])
+            geom = level_polygons(np.where(ext & binary_dilate(cells, 3), fld, np.nan), sub, 0.0)
+            if geom.is_empty:
+                geom = mask_to_polygons(cells, sub, simplify=0.5 * res)
+            plan.clips[j] = geom if j not in plan.clips else shapely.union_all([plan.clips[j], geom])
+    # along the front (the part the overhang starts from) the area's edge is the cells' staircase, and the first ring
+    # of the skin and Orca's wall above the front both run on it: there, wherever the skin's own lines lie in a layer's
+    # band, Orca's moves are left out too (doubles anyway)
+    front = vc & ~ext & binary_dilate(m, 2)
+    near_front = mask_to_polygons(binary_dilate(front, 1), sub).buffer(0.5 * w) if front.any() else None
+    for j, got in pieces.items():
+        lines = [shapely.LineString(P[:, :2]) for _k, _h, P, _b in got if len(P) >= 2]
+        if lines and near_front is not None:
+            geom = shapely.union_all([ln.buffer(0.5 * w, quad_segs=4) for ln in lines]).intersection(near_front)
+            if not geom.is_empty:
+                plan.clips[j] = geom if j not in plan.clips else shapely.union_all([plan.clips[j], geom])
+
+
+def _smooth_line(P: np.ndarray, window: float, step: float = 0.1) -> np.ndarray:
+    """(R104) A traced line averaged over ``window`` mm along it (its ends kept): where a bent layer meets the part's
+    edge its line followed the cells' staircase, 0.07 mm in and out every cell; a curve moves by under 0.01 mm."""
+    P = np.asarray(P, dtype=float)[:, :2]
+    if len(P) < 3:
+        return P
+    if np.hypot(*(P[0] - P[-1])) < 1e-6:
+        return _average_ring(P, step, window)
+    seg = np.hypot(*np.diff(P, axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    n = int(s[-1] / step)
+    k = int(round(0.5 * window / step))
+    if k < 1 or n < 4 * k:
+        return P
+    t = np.linspace(0.0, s[-1], n + 1)
+    even = np.column_stack([np.interp(t, s, P[:, 0]), np.interp(t, s, P[:, 1])])
+    c = np.vstack([np.zeros((1, 2)), np.cumsum(even, axis=0)])
+    i = np.arange(len(even))
+    h = np.minimum(np.minimum(i, len(even) - 1 - i), k)  # the window shrinks to the ends, which stay put
+    return (c[i + h + 1] - c[i - h]) / (2 * h + 1)[:, None]
+
+
+def _add(pieces, sub, line, phi, D, B, F, tops, params: CurvedParams, k: int, hanging: bool, H=None, levels=None):
+    """One traced line of bent layer ``k``: sampled, capped at the skin's top, cut where it crosses a layer's
+    band; each piece filed under the layer it is printed before."""
+    g, w = float(params.thickness), float(params.line_width)
+    p = resample(np.asarray(line, dtype=float), params.max_segment)
+    x, y = p[:, 0], p[:, 1]
+    L = phi - sample(D, sub, x, y)
+    b, f = sample(B, sub, x, y), sample(F, sub, x, y)
+    if H is not None and levels is not None:
+        # (R104) the skin's top at each point, by the rule ``F`` follows on the cells (a layer boundary ``skin`` over
+        # the underside, two layers under the part's top) from the underside sampled there: always a layer's height,
+        # stepping where the trim of Orca's moves steps (``clips``), not a blend of two cells' layers
+        h, n = sample(H, sub, x, y), len(levels) - 1
+        up = levels[np.clip(np.searchsorted(levels, np.where(np.isfinite(b), b, 0.0) + params.skin_mm - 0.01), 0, n)]
+        down = levels[np.clip(np.searchsorted(levels, np.where(np.isfinite(h), h, 0.0) - 2 * g + 0.01) - 1, 0, n)]
+        f = np.where(np.isfinite(b) & np.isfinite(h) & np.isfinite(f), np.minimum(up, down), np.nan)
+    ok = np.isfinite(L) & np.isfinite(b) & np.isfinite(f) & (L > b - 0.25 * g)
+    capped = L >= f - 0.5 * g
+    z = np.where(capped, f, L)
+    bead = np.where(capped, f - L + g, g)
+    ok &= bead >= 0.3 * g
+    run: list[int] = []
+    for i in range(len(p) + 1):
+        if i < len(p) and ok[i]:
+            run.append(i)
+            continue
+        if len(run) >= 2:
+            _split(pieces, p[run, :2], z[run], bead[run], tops, k, hanging, 0.5 * w, 0.25 * g)
+        run = []
+
+
+def _split(pieces, xy, z, bead, tops, k, hanging, min_len, tol):
+    """Cut a line where it leaves the band of the layer it is printed before (by more than ``tol``: a line
+    running along a band's edge stays in one piece) and file each piece under that layer."""
+    host = np.searchsorted(tops, z - 1e-6)  # the layer whose band a point lies in: printed just before it
+    pts, zs, bs = [xy[0]], [z[0]], [bead[0]]
+    cur = int(host[0])
+
+    def close():
+        if len(pts) >= 2:
+            P = np.asarray(pts)
+            n = float(np.hypot(*np.diff(P, axis=0).T).sum())
+            # (R104) a dash under 2 mm of a top line that is under half a layer thick (where a line runs along the
+            # edge of the skin's top): next to no plastic, a retraction and a lift each: left out. (R106) Under 5 mm:
+            # two 2.4 mm dashes a third of a layer thick stood alone on a round cap's rim.
+            if n < 5.0 and float(np.mean(bs)) < 2.0 * tol:
+                return
+            if n >= min_len and cur >= 1:
+                pieces.setdefault(cur, []).append((k, hanging, np.column_stack([P, zs]), np.asarray(bs)))
+
+    for i in range(1, len(xy)):
+        lo_, hi_ = (tops[cur - 1] if cur >= 1 else -np.inf) - tol, tops[min(cur, len(tops) - 1)] + tol
+        if lo_ < z[i] <= hi_:
+            pts.append(xy[i]), zs.append(z[i]), bs.append(bead[i])
+            continue
+        edge = hi_ if z[i] > hi_ else lo_  # cut where it leaves the widened band
+        t = float(np.clip((edge - zs[-1]) / (z[i] - zs[-1]), 0.0, 1.0)) if z[i] != zs[-1] else 0.0
+        q = pts[-1] + t * (xy[i] - pts[-1])
+        qb = bs[-1] + t * (bead[i] - bs[-1])
+        pts.append(q), zs.append(edge), bs.append(qb)
+        close()
+        cur = int(np.searchsorted(tops, edge + (1e-6 if z[i] > hi_ else -1e-6) - 1e-6))
+        pts, zs, bs = [q, xy[i]], [edge, z[i]], [qb, bead[i]]
+        if not ((tops[cur - 1] if cur >= 1 else -np.inf) - tol < z[i] <= tops[min(cur, len(tops) - 1)] + tol):
+            cur = int(host[i])  # a steep jump past a whole band (not on a skin's lines): its own band
+    close()
+
+
+def _chain(sel, at):
+    """``sel`` (pieces of one bent layer and height) nearest first from ``at``, each from its nearer end."""
+    left, out = list(sel), []
+    while left:
+        d = [min(np.hypot(*(pc[2][0, :2] - at)), np.hypot(*(pc[2][-1, :2] - at))) for pc in left]
+        pc = left.pop(int(np.argmin(d)))
+        if np.hypot(*(pc[2][-1, :2] - at)) < np.hypot(*(pc[2][0, :2] - at)):
+            pc = (pc[0], pc[1], pc[2][::-1].copy(), pc[3][::-1].copy())
+        out.append(pc)
+        at = pc[2][-1, :2]
+    return out, at
+
+
+def _shells(plan, pieces, params: CurvedParams, pid: int):
+    """Per layer: the resting lines, then the hanging ones (each bent layer after the one it hangs on)."""
+    g, w = float(params.thickness), float(params.line_width)
+    area = bead_area(w, g)
+    at = np.zeros(2)
+    for host, got in sorted(pieces.items()):
+        for hanging, speed, role in ((False, params.fill_speed, "Bottom surface"), (True, params.speed, "Overhang wall")):
+            sel = [pc for pc in got if pc[1] == hanging]
+            if not sel:
+                continue
+            groups: dict = {}  # lowest first (half-layer steps), each bent layer after the one under it
+            for pc in sel:
+                groups.setdefault((int(math.floor(float(pc[2][:, 2].min()) / (0.5 * g) + 1e-9)), pc[0]), []).append(pc)
+            order = []
+            for key in sorted(groups):
+                got_, at = _chain(groups[key], at)
+                order += got_
+            paths = []
+            for k, _h, P, bead in order:
+                mid = 0.5 * (bead[1:] + bead[:-1])
+                flow = np.array([bead_area(w, float(b)) / area for b in mid])
+                paths.append(ShellPath(points=P, flow=flow, role="perimeter" if hanging else "fill"))
+            plan.shells.append(Shell(component=pid, index=0 if hanging else 1, insert_after_layer=host - 1, width=w,
+                                     thickness=g, mm3_per_mm=area, paths=paths, role=role, speed=speed,
+                                     kind=f"curved overhang: {len(paths)} {'hanging' if hanging else 'resting'} lines"))
+        plan.layers += 1
 '''[1:]
 
 
@@ -2854,13 +4415,25 @@ plate::
      "ax": 0, "ay": 25,           # slope front to back (+ faces the front), left to right (+ faces the right)
      "tilt": 25, "dir": 0,        # the same as tilt and direction (older versions stored only these)
      "split": true,               # each separate piece above it is its own part
+     "shape": "rect", "w": 30, "l": 20,   # optional: a rectangle (w along X, l along Y) or "circle" with "d";
+                                          # without it the plane reaches across the whole object
+     "intersect": true,           # optional: goes through other planes (else it stops where it meets one)
      "parts": [{"at": [x, y, z], "build": "plane" | "vertical" | "lean" | {"tilt": t, "dir": d}}]}
+
+A plane cuts only inside its shape, and where it meets another plane both
+stop at the line they meet on: each keeps the side of the other its centre
+is on (unless it is "intersect"). Past that line a plane is gone: it stops
+no third plane there (R92). Both limits are an XY footprint on its
+segments: everything above the plane over that footprint is the segment,
+except a piece the plane cuts all of (a branch whose whole cross-section is
+inside the shape): that piece is the segment to its tip, past the shape.
 
 Everything above a plane is printed after the material below its cut face,
 in layers perpendicular to its build direction. ``build``:
 
 * ``"plane"``     layers parallel to the cut plane (default)
-* ``"vertical"``  flat layers (the part is only printed later)
+* ``"vertical"``  flat layers: the part is kept flat (unticked in the tool); its layers wait for the plane's
+  cut parts, so it never stands above a tilted branch beside it
 * ``"lean"``      layers perpendicular to the way the part leans
 * ``{"tilt", "dir"}`` any direction
 
@@ -2930,6 +4503,9 @@ class Part:
     base: tuple[float, float, float]  # centre of where it meets the plane
     lean: tuple[float, float]  # (tilt, direction) from base to centroid
     height: float = 0.0
+    #: the plane's footprint cuts all of this piece (its whole cross-section lies inside it): its tilt follows the
+    #: piece past the footprint (R92), and ``footprint`` is the whole piece's outline
+    whole: bool = False
 
 
 def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -2953,8 +4529,58 @@ def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return lab
 
 
+def _whole_pieces(v, edges, s, over, footprint, min_vertices: int) -> np.ndarray:
+    """Vertices of the pieces over the plane that it cuts all of: every place where they cross the plane is inside
+    ``footprint`` (R92). Shells that touch (an L made of two boxes; Orca splits a shared edge into two shells) or a
+    corner of another shell beside it count as one piece; small corners (fewer than ``min_vertices``) never stop
+    a piece being whole."""
+    whole = np.zeros(len(v), dtype=bool)
+    if not over.any():
+        return whole
+    up = over[edges[:, 0]] & over[edges[:, 1]]
+    lab = _components(len(v), edges[up, 0], edges[up, 1])
+    ce = edges[over[edges[:, 0]] != over[edges[:, 1]]]
+    top = np.where(over[ce[:, 0]], ce[:, 0], ce[:, 1])
+    bot = np.where(over[ce[:, 0]], ce[:, 1], ce[:, 0])
+    t = s[top] / np.maximum(s[top] - s[bot], 1e-12)
+    xp = (v[top] + t[:, None] * (v[bot] - v[top]))[:, :2]
+    roots = np.unique(lab[over])
+    if len(roots) > 2000:  # thousands of shells: leave them to the footprint
+        return whole
+    sizes = np.bincount(lab[over], minlength=len(v))
+    hulls = []
+    for r in roots:
+        pts = np.vstack([v[over & (lab == r), :2], xp[lab[top] == r]])
+        hulls.append(shapely.MultiPoint(pts).convex_hull.buffer(0.5))
+    group = list(range(len(roots)))
+
+    def find(a):
+        while group[a] != a:
+            group[a] = group[group[a]]
+            a = group[a]
+        return a
+
+    tree = shapely.STRtree(hulls)
+    for a, b in zip(*tree.query(hulls, predicate="intersects")):
+        ra, rb = find(int(a)), int(find(int(b)))
+        if ra != rb:
+            group[ra] = rb
+    near = footprint.buffer(1e-3)
+    xin = shapely.contains_xy(near, xp[:, 0], xp[:, 1]) if len(xp) else np.zeros(0, dtype=bool)
+    gid = np.array([find(k) for k in range(len(roots))])
+    for g in np.unique(gid):
+        members = roots[gid == g]
+        big = members[sizes[members] >= min_vertices]
+        mine = np.isin(lab[top], big)
+        if mine.any() and xin[mine].all():
+            whole |= over & np.isin(lab, members)
+    return whole
+
+
 def find_parts(mesh: Mesh, origin, normal, footprint=None, eps: float = 1e-6, min_vertices: int = 3) -> list[Part]:
-    """Separate pieces of ``mesh`` above the plane (inside ``footprint``)."""
+    """Separate pieces of ``mesh`` above the plane (inside ``footprint``). A piece whose whole cross-section on the
+    plane lies inside ``footprint`` (a branch the plane cuts through) is taken whole, past the footprint
+    (``Part.whole``): its tilt goes on to its tip (R92)."""
     v, f = mesh.vertices, mesh.faces
     if not len(v):
         return []
@@ -2962,34 +4588,50 @@ def find_parts(mesh: Mesh, origin, normal, footprint=None, eps: float = 1e-6, mi
     n = n / np.linalg.norm(n)
     o = np.asarray(origin, dtype=float)
     s = (v - o) @ n
-    above = s > eps
+    over = s > eps
+    edges = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
+    whole = np.zeros(len(v), dtype=bool)
+    above = over.copy()
     if footprint is not None:
-        above &= shapely.contains_xy(footprint, v[:, 0], v[:, 1])
+        whole = _whole_pieces(v, edges, s, over, footprint, min_vertices)
+        above = over & (shapely.contains_xy(footprint, v[:, 0], v[:, 1]) | whole)
     if not above.any():
         return []
-    edges = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
     up = above[edges[:, 0]] & above[edges[:, 1]]
     lab = _components(len(v), edges[up, 0], edges[up, 1])
-    # where each piece meets the plane: the crossing edges
-    cross = above[edges[:, 0]] != above[edges[:, 1]]
+    # where each piece meets the plane: the edges crossing it (not those that only leave the footprint: their
+    # "crossing" was a point far off, R92)
+    cross = (above[edges[:, 0]] != above[edges[:, 1]]) & (over[edges[:, 0]] != over[edges[:, 1]])
     ce = edges[cross]
     top = np.where(above[ce[:, 0]], ce[:, 0], ce[:, 1])
     bot = np.where(above[ce[:, 0]], ce[:, 1], ce[:, 0])
     t = s[top] / np.maximum(s[top] - s[bot], 1e-12)
     xpts = v[top] + t[:, None] * (v[bot] - v[top])
-    parts = []
+    parts, small = [], []
     for root in np.unique(lab[above]):
         idx = np.nonzero(above & (lab == root))[0]
+        mine = lab[top] == root
         if len(idx) < min_vertices:
+            if mine.any():
+                small.append((idx, shapely.MultiPoint(np.vstack([v[idx, :2], xpts[mine][:, :2]])).convex_hull.buffer(0.5)))
             continue
         pts = v[idx]
-        mine = lab[top] == root
         base_pts = xpts[mine] if mine.any() else pts[np.argsort(s[idx])[:3]]
         hull = shapely.MultiPoint(np.vstack([pts[:, :2], base_pts[:, :2]])).convex_hull.buffer(0.5)
         c = pts.mean(axis=0)
         b = base_pts.mean(axis=0)
         lean = tilt_dir_of(c - b) if np.linalg.norm(c - b) > 1e-6 else (0.0, 0.0)
-        parts.append(Part(idx, hull, tuple(c.tolist()), tuple(b.tolist()), lean, float(s[idx].max())))
+        parts.append(Part(idx, hull, tuple(c.tolist()), tuple(b.tolist()), lean, float(s[idx].max()),
+                          whole=bool(whole[idx].all())))
+    # A corner of another shell over the plane (the Y's trunk under a branch: its top edge, 2 vertices) is too small
+    # for a part, but left out it stays in the flat base beside the part it touches, printed to its top before that
+    # part's tilted layers start right beside it (R84). It joins that part; its lean stays the part's.
+    for idx, hull in small:
+        for k, p in enumerate(parts):
+            if p.footprint.intersection(hull).area > 1e-3:
+                parts[k] = Part(np.concatenate([p.vertices, idx]), p.footprint.union(hull).convex_hull, p.centroid,
+                                p.base, p.lean, max(p.height, float(s[idx].max())), whole=p.whole)
+                break
     return _merge_overlapping(parts, v, n, o)
 
 
@@ -3012,7 +4654,7 @@ def _merge_overlapping(parts: list[Part], v, n, o) -> list[Part]:
                     base = 0.5 * (np.asarray(parts[i].base) + np.asarray(parts[j].base))
                     lean = tilt_dir_of(c - base) if np.linalg.norm(c - base) > 1e-6 else (0.0, 0.0)
                     parts[i] = Part(idx, a.union(b).convex_hull, tuple(c.tolist()), tuple(base.tolist()), lean,
-                                    max(parts[i].height, parts[j].height))
+                                    max(parts[i].height, parts[j].height), whole=parts[i].whole and parts[j].whole)
                     del parts[j]
                     merged = True
                     break
@@ -3055,6 +4697,8 @@ def plan_planes(mesh: Mesh, planes: list[dict], offset=(0.0, 0.0, 0.0), max_tilt
     (relative to the object) into ``mesh`` coordinates."""
     plans, warnings = [], []
     ox, oy, oz = (float(t) for t in offset)
+    reaches = plane_reaches(mesh, planes, offset)
+    solid = None
     for i, p in enumerate(planes or []):
         try:
             nrm = plane_normal(p)
@@ -3067,12 +4711,20 @@ def plan_planes(mesh: Mesh, planes: list[dict], offset=(0.0, 0.0, 0.0), max_tilt
             plan.disabled = True
             plans.append(plan)
             continue
+        reach = reaches[i]
         if len(mesh.vertices):
             side = (mesh.vertices - np.asarray(org)) @ np.asarray(nrm)
             if side.max() <= 1e-6 or side.min() >= -1e-6:
                 plans.append(plan)  # the plane doesn't cut the object: no segments (the caller says so)
                 continue
-        parts = find_parts(mesh, org, nrm) if p.get("split", True) else []
+            if reach is not None:  # a sized plane, or one stopped by another: it has to meet the part where it reaches
+                if solid is None:
+                    from .geometry.mesh import SolidColumns
+                    solid = SolidColumns(mesh)
+                if not _cuts_inside(mesh, solid, np.asarray(nrm), np.asarray(org), reach):
+                    plans.append(plan)
+                    continue
+        parts = find_parts(mesh, org, nrm, footprint=reach) if p.get("split", True) else []
         stored = list(p.get("parts") or [])
         plane_build = p.get("build")  # one build for an unsplit plane
         if len(parts) <= 1:
@@ -3081,11 +4733,15 @@ def plan_planes(mesh: Mesh, planes: list[dict], offset=(0.0, 0.0, 0.0), max_tilt
             build = plane_build if plane_build is not None else (entry["build"] if entry else None)
             plan.parts = [part] if part is not None else []
             plan.builds = [build]
+            fp = part.footprint if reach is not None and part is not None and part.whole else reach  # R92
             try:
-                plan.segments = [Segment(origin=org, normal=nrm, name=f"{name} {i + 1}", build=_build_vector(build, nrm, part, max_tilt))]
+                plan.segments = [Segment(origin=org, normal=nrm, footprint=fp, name=f"{name} {i + 1}",
+                                         build=_build_vector(build, nrm, part, max_tilt))]
             except ValueError as exc:
                 warnings.append(f"cut plane {i + 1}: {exc}")
-                plan.segments = [Segment(origin=org, normal=nrm, name=f"{name} {i + 1}")]
+                plan.segments = [Segment(origin=org, normal=nrm, footprint=fp, name=f"{name} {i + 1}")]
+            plan.segments[0].filament = filament_of(p.get("filament") if p.get("filament") is not None
+                                                    else (entry or {}).get("filament"))
         else:
             plan.parts = parts
             for k, part in enumerate(parts):
@@ -3096,15 +4752,189 @@ def plan_planes(mesh: Mesh, planes: list[dict], offset=(0.0, 0.0, 0.0), max_tilt
                 b = np.asarray(part.base)
                 po = tuple((b - np.dot(b - np.asarray(org), nrm) * np.asarray(nrm)).tolist())
                 label = f"{name} {i + 1}{chr(ord('a') + k) if k < 26 else k}"
+                # no further than the plane, unless it cuts all of the part: then its tilt follows the part (R92)
+                fp = part.footprint if reach is None or part.whole else part.footprint.intersection(reach)
                 try:
-                    seg = Segment(origin=po, normal=nrm, footprint=part.footprint, name=label,
+                    seg = Segment(origin=po, normal=nrm, footprint=fp, name=label,
                                   build=_build_vector(build, nrm, part, max_tilt))
                 except ValueError as exc:
                     warnings.append(f"{label}: {exc}")
-                    seg = Segment(origin=po, normal=nrm, footprint=part.footprint, name=label)
+                    seg = Segment(origin=po, normal=nrm, footprint=fp, name=label)
+                seg.group, seg.waits = f"{name} {i + 1}", build == "vertical"  # unticked in the tool: kept flat
+                seg.filament = filament_of((entry or {}).get("filament"))
                 plan.segments.append(seg)
         plans.append(plan)
     return plans, warnings
+
+
+SHAPES = ("rect", "circle")  # sized planes; without "shape" a plane reaches across the whole object
+SIZE_MIN, SIZE_MAX = 1.0, 2000.0  # mm
+
+
+def plane_axes(nrm) -> tuple[np.ndarray, np.ndarray]:
+    """The plane's two edge directions as the tool draws it: along X and along Y, lifted onto the plane."""
+    n = np.asarray(nrm, dtype=float)
+    nz = max(1e-6, float(n[2]))
+    u, v = np.array([1.0, 0.0, -n[0] / nz]), np.array([0.0, 1.0, -n[1] / nz])
+    return u / np.linalg.norm(u), v / np.linalg.norm(v)
+
+
+def shape_outline(p: dict, nrm, org, points: int = 96) -> np.ndarray | None:
+    """The outline of a sized plane (points on it, around its centre ``org``); None: the whole object."""
+    try:
+        shape = p.get("shape")
+        o = np.asarray(org, dtype=float)
+        if shape == "rect":
+            w, l = float(p.get("w")) / 2.0, float(p.get("l")) / 2.0
+            u, v = plane_axes(nrm)
+            return np.array([o + a * w * u + b * l * v for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1))])
+        if shape == "circle":
+            r = float(p.get("d")) / 2.0
+            u, _ = plane_axes(nrm)
+            w = np.cross(np.asarray(nrm, dtype=float), u)
+            t = np.arange(points) * (2.0 * math.pi / points)
+            return o + r * np.cos(t)[:, None] * u + r * np.sin(t)[:, None] * w
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _line_coefs(ni, oi, nj, oj) -> tuple[float, float, float]:
+    """``A + B x + C y``: how far plane j's side the point of plane i over (x, y) is (times |n_j|; 0 on their line)."""
+    ni, oi, nj, oj = (np.asarray(t, dtype=float) for t in (ni, oi, nj, oj))
+    k = nj[2] / ni[2]
+    B, C = nj[0] - k * ni[0], nj[1] - k * ni[1]
+    A = -nj[0] * oj[0] - nj[1] * oj[1] + nj[2] * (oi[2] - oj[2]) + k * (ni[0] * oi[0] + ni[1] * oi[1])
+    return float(A), float(B), float(C)
+
+
+def _meet(fi, fj, coefs, box) -> bool:
+    """Whether two crossing planes meet: their line crosses both shapes (XY footprints; None: unbounded)."""
+    if fi is None and fj is None:
+        return True
+    A, B, C = coefs
+    L = math.hypot(B, C)
+    if L < 1e-12:
+        return False
+    p0 = np.array([-A * B, -A * C]) / (L * L)
+    d = np.array([-C, B]) / L
+    b = box.bounds
+    reach = math.hypot(b[2] - b[0], b[3] - b[1]) + float(np.hypot(*p0)) + 1.0
+    line = shapely.LineString([p0 - reach * d, p0 + reach * d])
+    on = line
+    for f in (fi, fj):
+        if f is not None:
+            on = on.intersection(f)
+            if on.is_empty:
+                return False
+    return on.length > 1e-6
+
+
+def plane_reaches(mesh: Mesh, planes: list[dict], offset=(0.0, 0.0, 0.0)) -> list:
+    """Per plane, the XY region it cuts (None: everywhere, as before shapes and the meeting rule): its shape, then,
+    unless it is "intersect", the side of each plane it meets that its centre is on. Off or unreadable planes:
+    None (they take no part).
+
+    Two planes meet only where their line crosses both as they are, each already stopped by the others: past the
+    line where a plane stops it is gone, and a third plane crossing where it would have gone on is not stopped
+    there (R92: the owner's "ghost planes"). Found by stopping every pair whose shapes meet, then dropping the
+    meetings that lie where one of the two is gone, until nothing changes."""
+    ox, oy, oz = (float(t) for t in offset)
+    geo = []
+    for p in planes or []:
+        try:
+            nrm = np.asarray(plane_normal(p), dtype=float)
+            org = np.array([float(p.get("x", 0.0)) + ox, float(p.get("y", 0.0)) + oy, float(p.get("z", 0.0)) + oz])
+        except (TypeError, ValueError):
+            geo.append(None)
+            continue
+        if p.get("enabled", True) is False:
+            geo.append(None)
+            continue
+        out = shape_outline(p, nrm, org)
+        fp = shapely.Polygon(out[:, :2]) if out is not None else None
+        geo.append((nrm, org, fp if fp is None or fp.is_valid else fp.buffer(0), bool(p.get("intersect"))))
+    if not any(g is not None and (g[2] is not None or not g[3]) for g in geo):
+        return [None] * len(geo)
+    lo, hi = (mesh.bounds if len(mesh.vertices) else (np.zeros(3), np.zeros(3)))
+    pts = [np.asarray(lo)[:2], np.asarray(hi)[:2]] + [g[1][:2] for g in geo if g is not None]
+    big = float(np.max(np.ptp(np.array(pts), axis=0))) + 50.0
+    c = (np.asarray(lo)[:2] + np.asarray(hi)[:2]) / 2.0
+    box = shapely.box(c[0] - 4 * big, c[1] - 4 * big, c[0] + 4 * big, c[1] + 4 * big)
+    from .planes import _halfplane
+    part_box = shapely.box(float(lo[0]) - 1.0, float(lo[1]) - 1.0, float(hi[0]) + 1.0, float(hi[1]) + 1.0)
+    # every crossing pair whose shapes reach their line, with the side of the other each keeps
+    coefs, half, pairs = {}, {}, []
+    for i, g in enumerate(geo):
+        for j in range(i + 1, len(geo)):
+            h = geo[j]
+            if g is None or h is None or np.linalg.norm(np.cross(g[0], h[0])) <= 1e-4:
+                continue  # parallel: they never meet
+            coefs[(i, j)] = _line_coefs(g[0], g[1], h[0], h[1])
+            if not _meet(g[2], h[2], coefs[(i, j)], box):
+                continue
+            pairs.append((i, j))
+            for a, b in ((i, j), (j, i)):
+                (na, oa, _f, _t), (nb, ob, _f2, _t2) = geo[a], geo[b]
+                cf = _line_coefs(na, oa, nb, ob)
+                keep = 1.0 if float(np.dot(nb, oa - ob)) >= 0 else -1.0  # the side of plane b its centre is on
+                hp = _halfplane(keep * cf[0], keep * cf[1], keep * cf[2], box)
+                half[(a, b)] = hp if hp is not None else shapely.Polygon()
+
+    def reach_of(i, meet, skip=-1):
+        """Plane i stopped by every plane it meets but ``skip``."""
+        _n, _o, r, through = geo[i]
+        if through:
+            return r
+        for a, b in meet:
+            j = b if a == i else a if b == i else -1
+            if j >= 0 and j != skip:
+                r = half[(i, j)] if r is None else r.intersection(half[(i, j)])
+        return r
+
+    meet = set(pairs)
+    for _ in range(2 * len(geo) + 2):
+        now = {(i, j) for i, j in pairs if _meet(reach_of(i, meet, j), reach_of(j, meet, i), coefs[(i, j)], box)}
+        if now == meet:
+            break
+        meet = now
+    out = []
+    for i, g in enumerate(geo):
+        if g is None:
+            out.append(None)
+            continue
+        reach = reach_of(i, meet)
+        if reach is not None and len(mesh.vertices) and reach.covers(part_box):
+            reach = None  # it reaches past the whole part anyway: the plane as before, exactly
+        out.append(reach)
+    return out
+
+
+def _cuts_inside(mesh: Mesh, solid, nrm, org, reach, step: float = 0.5) -> bool:
+    """Whether the plane meets the solid somewhere over ``reach`` (sampled on a grid, at most about 20 000 points)."""
+    if reach is None or reach.is_empty:
+        return reach is None
+    b = reach.bounds
+    step = max(step, math.sqrt(max((b[2] - b[0]) * (b[3] - b[1]), 1e-9) / 20000.0))
+    xs, ys = np.arange(b[0] + step / 2, b[2], step), np.arange(b[1] + step / 2, b[3], step)
+    if not len(xs) or not len(ys):
+        xs, ys = np.array([(b[0] + b[2]) / 2]), np.array([(b[1] + b[3]) / 2])
+    X, Y = (a.ravel() for a in np.meshgrid(xs, ys))
+    keep = shapely.contains_xy(reach, X, Y)
+    X, Y = X[keep], Y[keep]
+    if not len(X):
+        return False
+    Z = org[2] - (nrm[0] * (X - org[0]) + nrm[1] * (Y - org[1])) / nrm[2]
+    return bool(solid.inside(X, Y, Z).any())
+
+
+def filament_of(v) -> int:
+    """A stored part's filament (1-based), or 0: none set (it prints as Orca has it)."""
+    try:
+        f = int(v)
+    except (TypeError, ValueError):
+        return 0
+    return f if 1 <= f <= 64 else 0
 
 
 def _match(stored: list[dict], part: Part, offset=(0.0, 0.0, 0.0)) -> dict | None:
@@ -3259,6 +5089,8 @@ def reframe(entry: dict | None, linear=None, origin=None, vertices=None) -> tupl
             q["ax"], q["ay"] = (round(v, 4) for v in angles_of((c * n[0] - sn * n[1], sn * n[0] + c * n[1], n[2])))
         if "build" in p:
             q["build"] = _turn_build(p["build"], turn)
+        if p.get("shape") == "rect" and round(turn / 90.0) % 2 and abs(turn / 90.0 - round(turn / 90.0)) < 0.01:
+            q["w"], q["l"] = p.get("l"), p.get("w")  # turned a quarter: its sides along X and Y swap
         q["parts"] = [dict(e, at=move(e["at"]), build=_turn_build(e.get("build"), turn))
                       for e in p.get("parts") or [] if isinstance(e, dict) and len(e.get("at") or ()) == 3]
         out.append(q)
@@ -3294,7 +5126,7 @@ Every field here has ``dphi/dz > 0`` (each vertical line crosses each layer
 once) and ``phi <= z`` (the layers fit in the object's own layer stack: stock
 Orca makes layers only up to the part's real height).
 
-This module has the smooth fields (slant, conical, conformal, waves); cut
+This module has the smooth fields (slant, conical, spherical, conformal, waves); cut
 planes are in :mod:`.planes`.
 """
 
@@ -3306,7 +5138,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .geometry.mesh import Mesh, MeshSlicer
-from .geometry.raster import Grid, gaussian_smooth, rasterize, sample
+from .geometry.raster import (Grid, binary_dilate, gaussian_smooth, label_components, max_filter_1d, max_filter_rect,
+                              rasterize, sample)
 from .waves import WavePattern
 
 
@@ -3340,6 +5173,11 @@ class Field:
         whatever the tilt, so a bead keeps its XY width and length and only
         scales by ``1 / phi_z``."""
         return 1.0 / np.maximum(self.grad(x, y, z)[2], 1e-6)
+
+    def slope_deg(self, x, y, z) -> np.ndarray:
+        """Tilt of the layer surface from horizontal, in degrees."""
+        gx, gy, gz = self.grad(x, y, z)
+        return np.degrees(np.arctan2(np.hypot(gx, gy), gz))
 
     def tilt_deg(self) -> float:
         """The steepest tilt of the layers (an upper bound is fine)."""
@@ -3524,6 +5362,82 @@ class ConicalField(RampedField):
         return float(self.angle)
 
 
+
+@dataclass
+class SphericalField(RampedField):
+    """Layers shaped like a sphere cap around a vertical axis at ``center``.
+
+    ``outward`` (dome): the layers are highest on the axis and fall away from it, for overhangs that
+    grow outwards (mushroom caps, bells, lamp shades). Inward (bowl): lowest on the axis, for overhangs
+    growing inwards (the closing top of a hollow dome). Unlike a cone there is no point on the axis:
+    the layers are level there and lean more towards the rim. Where the sphere would get steeper than
+    ``max_slope`` they carry on as its tangent cone, so no layer leans more than that; beyond the
+    part's radius ``r_max`` they stay level. A 3-axis version of spherical slicing (stacked caps of one
+    sphere, not onion shells: those need a tilting nozzle)."""
+
+    start: float = 1.0
+    ramp: float = 0.0
+    radius: float = 60.0  # mm, the sphere's radius (fit() can choose it)
+    max_slope: float = 30.0  # deg
+    center: tuple[float, float] = (0.0, 0.0)
+    outward: bool = True
+    r_max: float = math.inf  # set by fit()
+
+    def _r(self, x, y):
+        return np.hypot(np.asarray(x, dtype=float) - self.center[0], np.asarray(y, dtype=float) - self.center[1])
+
+    @property
+    def r_tangent(self) -> float:
+        """Where the sphere reaches ``max_slope``; a cone beyond."""
+        return self.radius * math.sin(math.radians(min(max(self.max_slope, 0.1), 89.0)))
+
+    def _p(self, r):
+        """Drop of the cap below its top at radius ``r`` (grows with r)."""
+        r = np.asarray(r, dtype=float)
+        R, rt = self.radius, self.r_tangent
+        pt = R - math.sqrt(max(R * R - rt * rt, 0.0))
+        sph = R - np.sqrt(np.maximum(R * R - np.minimum(r, rt) ** 2, 0.0))
+        return np.where(r <= rt, sph, pt + (r - rt) * math.tan(math.radians(self.max_slope)))
+
+    def _dp(self, r):
+        r = np.asarray(r, dtype=float)
+        R, rt = self.radius, self.r_tangent
+        inner = np.minimum(r, rt)
+        return np.where(r <= rt, inner / np.sqrt(np.maximum(R * R - inner ** 2, 1e-12)),
+                        math.tan(math.radians(self.max_slope)))
+
+    def g(self, x, y):
+        r = np.minimum(self._r(x, y), self.r_max)
+        if self.outward:
+            return np.maximum(self._p(self.r_max) - self._p(r), 0.0)
+        return self._p(r)
+
+    def g_grad(self, x, y):
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        r = self._r(x, y)
+        rr = np.maximum(r, 1e-9)
+        d = self._dp(r) * (-1.0 if self.outward else 1.0)
+        live = r < self.r_max
+        return np.where(live, d * (x - self.center[0]) / rr, 0.0), np.where(live, d * (y - self.center[1]) / rr, 0.0)
+
+    def fit(self, mesh: Mesh, max_thickness_ratio: float = 1.6, radius: float | None = None) -> "SphericalField":
+        """``radius`` None or <= 0: the sphere that reaches ``max_slope`` right at the part's edge
+        (the most curve the head allows over the whole part)."""
+        v = mesh.vertices
+        if len(v):
+            self.r_max = float(np.max(self._r(v[:, 0], v[:, 1])))
+        if radius is None or radius <= 0:
+            if math.isfinite(self.r_max) and self.r_max > 0:
+                self.radius = self.r_max / math.sin(math.radians(min(max(self.max_slope, 0.5), 89.0)))
+        else:
+            self.radius = float(radius)
+        self.ensure_monotonic(mesh, max_thickness_ratio)
+        return self
+
+    def tilt_deg(self) -> float:
+        r = min(self.r_max, self.r_tangent) if math.isfinite(self.r_max) else self.r_tangent
+        return float(math.degrees(math.atan(float(self._dp(r)))))
+
 @dataclass
 class WaveField(RampedField):
     """Whole-object waves: ``phi = z - s(z) A (1 + w(x, y))``, flat below ``start``."""
@@ -3565,6 +5479,8 @@ class ConformalField(RampedField):
     foot: np.ndarray | None = None  # grid cells under the part
     top_H: np.ndarray | None = field(default=None, repr=False, compare=False)  # the part's top
     shape: np.ndarray | None = field(default=None, repr=False, compare=False)  # the lift map before the offset
+    rel: np.ndarray | None = field(default=None, repr=False, compare=False)  # the top above its own area's lowest point
+    patch: np.ndarray | None = field(default=None, repr=False, compare=False)  # each top cell's area (see _top_patches)
 
     def _g_samples(self, mesh: Mesh, n: int = 161) -> np.ndarray:
         """g where the part is (a round part's bounding-box corners mean nothing)."""
@@ -3590,9 +5506,25 @@ class ConformalField(RampedField):
     @staticmethod
     def build(mesh: Mesh, start: float | None = None, max_angle: float = 25.0, resolution: float = 0.25,
               max_thickness_ratio: float = 1.6, min_thickness_ratio: float = 0.5, smooth: float = 0.35,
-              top: float | None = None) -> "ConformalField":
+              top: float | None = None, head=None, head_at=None, head_reach: float = 2.5) -> "ConformalField":
         """Fit to a part: the lift map from its top, offset so the morph
-        thickens high areas and thins low ones within the given ratios."""
+        thickens high areas and thins low ones within the given ratios.
+
+        Each top is measured from its own lowest point (R91): tops that walls
+        separate (a step, a boss, pillars) are followed each on its own level,
+        and flat tops are held exactly flat. One lift map for the whole part
+        bent a flat top beside a rounded edge or a step, and a tall top beside
+        a low one, to keep the slope limit.
+
+        With ``head`` (a ``HeadEnvelope``: the head check set to avoid) the
+        layers also keep under what that head clears: a point of a layer may
+        stand at most a head box's clearance over any point printed from which
+        that box reaches over it. Near the nozzle its cone allows the slope
+        limit; further out the heater block and fan duct allow less. With
+        ``head_at`` (x, y points: where the head check found the head in the
+        print) only the nozzle positions within ``head_reach`` mm of them are
+        held so: the rest is followed as before (a low area still in the ramp
+        leans less than its lift map, so the head clears more there)."""
         lo, hi = mesh.bounds
         top = float(hi[2]) if top is None else float(top)
         grid = Grid.around(lo[0], lo[1], hi[0], hi[1], resolution, pad=4 * resolution)
@@ -3600,20 +5532,52 @@ class ConformalField(RampedField):
         foot = np.isfinite(H)
         if not foot.any():
             raise ValueError("conformal layers: the part has no top")
-        hmin = float(H[foot].min())
+        res = grid.res
         tan_a = math.tan(math.radians(max_angle))
-        # outside the part nothing limits the slope (as height 0 it pulled a high rim flat)
-        G = _slope_limit(np.where(foot, H - hmin, np.inf), grid.res, tan_a)
-        if smooth > 0:
-            G = _slope_limit(np.where(foot, gaussian_smooth(G, smooth / grid.res, mask=foot), np.inf), grid.res, tan_a)
-        G = np.maximum(G, 0.0)
+        rel, walls, flat, patch, curved_lows = _top_patches(mesh, grid, H, foot, max_angle)
+        at = foot
+        if head is not None and head_at is not None:  # only where the head was found in the print
+            pts = np.asarray(head_at, dtype=float).reshape(-1, 2)
+            near = np.zeros(foot.shape, dtype=bool)
+            if len(pts):
+                i, j = grid.cell_of(pts[:, 0], pts[:, 1])
+                near[j, i] = True
+                near = binary_dilate(near, max(1, int(round(head_reach / res))))
+            at = foot & near
+        boxes = _head_boxes(head, res, tan_a, float(np.ptp(H[foot]))) if head is not None and at.any() else ()
+        lim = _Limits(res, tan_a, at, boxes)
+        pins, floor = _flat_pins(rel, flat, H, lim)
+        rel0, rel = rel, np.where(flat, pins, rel)  # a flat top lifted as a whole is still followed (no easing)
+        want = np.where(flat, pins, np.maximum(rel, floor))
+        want = np.where(foot & ~walls, want, np.inf)  # outside the part and on walls nothing limits the slope
+        G = lim.below(want)
+        if smooth > 0:  # flat tops stay exact
+            soft = gaussian_smooth(np.where(np.isfinite(G), G, 0.0), smooth / res, mask=foot & ~walls)
+            G = lim.below(np.where(foot & ~walls, np.where(flat, G, np.maximum(soft, floor)), np.inf))
+        if (foot & walls).any():  # a steep side between two tops: as level as the tops beside it allow
+            low = -lim.below(np.where(foot & ~walls, -G, np.inf), mirror=True)
+            G = np.where(foot & walls, np.clip(0.0, low, G), G)
+        # past the edge it carries on from the edge (samples at the edge blend with it): from the walls too, which
+        # the limits above leave free (beside a wall at the edge it came from the far top: 4.9 mm next to 0)
+        G = np.where(foot, G, _slope_limit(np.where(foot & np.isfinite(G), G, np.inf), res, tan_a))
+        G = np.where(np.isfinite(G), G, 0.0)
+        head_eased = None
+        if lim.boxes:  # where the head, not the slope limit, keeps the layers off the top
+            free = _Limits(res, tan_a, foot)
+            p0, f0 = _flat_pins(rel0, flat, H, free)
+            ref = free.below(np.where(foot & ~walls, np.where(flat, p0, np.maximum(rel0, f0)), np.inf))
+            head_eased = foot & ~walls & ~flat & (np.abs(ref - G) > 0.15)
+        g0 = float(G[foot].min())
+        G, rel = G - g0, rel - g0
         gmax = float(G[foot].max())
         a = 1.0 - 1.0 / max(max_thickness_ratio, 1.05)  # thickening per mm of ramp
         b = 1.0 / min(max(min_thickness_ratio, 0.05), 0.95) - 1.0  # thinning per mm of ramp
         f = ConformalField(grid=grid, G=G - gmax * b / (a + b), max_angle=max_angle, foot=foot)  # shortest ramp
-        f.top_H, f.shape = H, G.copy()
+        f.top_H, f.shape, f.rel, f.patch = H, G.copy(), np.where(foot, rel, np.nan), patch
+        f.head_eased, f.head_name = head_eased, (getattr(head, "name", None) if head is not None else None)
         f.ensure_monotonic(mesh, max_thickness_ratio, min_thickness_ratio)
-        f.start = float(max(1.0, hmin - f.ramp) if start is None else start)  # conformal by the top's lowest point
+        low = min(curved_lows) if curved_lows else float(H[foot].min())  # flat tops need no ramp under them
+        f.start = float(max(1.0, low - f.ramp) if start is None else start)  # conformal by the lowest curved top
         v = mesh.subdivided(2.0).vertices
         excess = float(np.max(f.phi(v[:, 0], v[:, 1], v[:, 2]))) - top
         if excess > 1e-6:  # must fit in Orca's layer stack: pull everything down (thickens, never thins)
@@ -3621,6 +5585,109 @@ class ConformalField(RampedField):
             f.ramp = 0.0
             f.ensure_monotonic(mesh, max_thickness_ratio, min_thickness_ratio)
         return f
+
+
+def _flat_pins(rel: np.ndarray, flat: np.ndarray, H: np.ndarray, lim: "_Limits", passes: int = 20):
+    """Each flat top's lift (one value: it stays flat) and the lowest lift around them that leaves them flat.
+
+    A flat top is held at its height above its top's lowest point. Where two flat tops lie too close for the
+    slope limit (the floor of a hole inside a flat ring), the lower one is lifted as a whole to the other's
+    reach: it stays flat, and the upper one isn't bent down to it."""
+    if not flat.any():
+        return np.full(rel.shape, -np.inf), np.full(rel.shape, -np.inf)
+    lab, n = _flat_labels(flat, H)
+    pins = np.where(flat, rel, -np.inf)
+    for _ in range(passes):
+        floor = lim.above(pins)
+        top = np.full(n + 1, -np.inf)
+        np.maximum.at(top, lab[flat], floor[flat])
+        new = np.where(flat, top[lab], -np.inf)
+        if np.allclose(np.where(flat, new, 0.0), np.where(flat, pins, 0.0), atol=1e-6):
+            break
+        pins = new
+    return pins, lim.above(pins)
+
+
+class _Limits:
+    """How steep a lift map may be: the slope limit, and with a head, what its boxes clear (``_head_boxes``)."""
+
+    def __init__(self, res: float, tan_a: float, foot: np.ndarray, boxes=()):
+        self.res, self.tan_a, self.foot, self.boxes = res, tan_a, foot, list(boxes)
+
+    def below(self, G: np.ndarray, mirror: bool = False, rounds: int = 30) -> np.ndarray:
+        """The largest map <= G within the limits (``mirror``: for -G, i.e. the smallest map >= G, negated)."""
+        out = _slope_limit(G, self.res, self.tan_a)
+        if not self.boxes:
+            return out
+        for _ in range(rounds):
+            nxt = _slope_limit(_head_limit(out, self.foot, self.boxes, mirror), self.res, self.tan_a)
+            if np.allclose(nxt, out, atol=1e-6):
+                return nxt
+            out = nxt
+        return out
+
+    def above(self, P: np.ndarray) -> np.ndarray:
+        """The smallest map >= P within the limits."""
+        return -self.below(-P, mirror=True)
+
+
+def _head_boxes(head, res: float, tan_a: float, relief: float) -> list:
+    """The head's boxes that can limit a lift map: ``(kind, cells, clearance)``, as the head check reads them
+    (``collision.ClearanceMap``), leaving out those the slope limit or the part's height keep clear anyway."""
+    out: dict = {}
+    lm = head.lateral_margin
+    for b in head.boxes:
+        lo_x, lo_y, hi_x, hi_y = b.min[0] - lm, b.min[1] - lm, b.max[0] + lm, b.max[1] + lm
+        thr = b.min[2] - (0.0 if b.nozzle else head.margin)
+        corners = [(lo_x, lo_y), (lo_x, hi_y), (hi_x, lo_y), (hi_x, hi_y)]
+        far = max(math.hypot(cx, cy) for cx, cy in corners)
+        if far <= head.allowance_radius + 1e-9:
+            thr = max(thr, head.allowance_height)
+        if thr >= relief + 1e-6:
+            continue  # the whole top rises less than its clearance
+        if b.infinite_x or b.infinite_y:
+            kind = "row" if b.infinite_x and not b.infinite_y else "col" if b.infinite_y and not b.infinite_x else "all"
+            key = (kind, int(math.floor(lo_y / res)), int(math.ceil(hi_y / res)), int(math.floor(lo_x / res)),
+                   int(math.ceil(hi_x / res)))
+        else:
+            if tan_a * far * 1.09 <= thr:  # within the slope limit (8-neighbour steps: up to 8 % longer)
+                continue
+            key = ("box", int(math.floor(lo_x / res)), int(math.ceil(hi_x / res)), int(math.floor(lo_y / res)),
+                   int(math.ceil(hi_y / res)))
+        if key not in out or thr < out[key]:
+            out[key] = thr
+    return sorted(out.items(), key=lambda kv: kv[1])
+
+
+def _head_limit(G: np.ndarray, foot: np.ndarray, boxes: list, mirror: bool = False) -> np.ndarray:
+    """One pass: a point may stand at most a box's clearance over each point printed (``foot``) from which that
+    box reaches over it. ``mirror`` bounds -G the other way: each printed point at most a clearance under every
+    point its boxes reach over (the smallest map over given values)."""
+    out = G.copy()
+    for (kind, a, b, c, d), thr in boxes:
+        if mirror:  # bound the printed points by everything their boxes cover
+            src = out
+            if kind == "box":
+                low = -max_filter_rect(-src, a, b, c, d, fill=-np.inf)
+            elif kind == "row":
+                low = np.broadcast_to(-max_filter_1d(-src.min(axis=1), a, b, axis=0, fill=-np.inf)[:, None], G.shape)
+            elif kind == "col":
+                low = np.broadcast_to(-max_filter_1d(-src.min(axis=0), c, d, axis=0, fill=-np.inf)[None, :], G.shape)
+            else:
+                low = np.full(G.shape, float(src.min()))
+            out = np.where(foot, np.minimum(out, low + thr), out)
+        else:  # bound every point by the printed points whose boxes cover it
+            src = np.where(foot, out, np.inf)
+            if kind == "box":
+                low = -max_filter_rect(-src, -b, -a, -d, -c, fill=-np.inf)
+            elif kind == "row":
+                low = np.broadcast_to(-max_filter_1d(-src.min(axis=1), -b, -a, axis=0, fill=-np.inf)[:, None], G.shape)
+            elif kind == "col":
+                low = np.broadcast_to(-max_filter_1d(-src.min(axis=0), -d, -c, axis=0, fill=-np.inf)[None, :], G.shape)
+            else:
+                low = np.full(G.shape, float(src.min()))
+            out = np.minimum(out, low + thr)
+    return out
 
 
 def _slope_limit(G: np.ndarray, res: float, tan_a: float, iterations: int = 400) -> np.ndarray:
@@ -3636,6 +5703,174 @@ def _slope_limit(G: np.ndarray, res: float, tan_a: float, iterations: int = 400)
         if np.allclose(out, prev):
             break
     return out
+
+
+def _wall_cells(mesh: Mesh, grid: Grid, H: np.ndarray, steep_deg: float = 80.0, tol: float = 0.05) -> np.ndarray:
+    """Cells a wall of the part (faces steeper than ``steep_deg``) crosses where it rises to the top there:
+    a step, the side of a boss, the steep side of a branch. Walls under an overhang don't count."""
+    V, F = np.asarray(mesh.vertices, dtype=float), np.asarray(mesh.faces, dtype=np.int64)
+    walls = np.zeros(H.shape, dtype=bool)
+    if not len(F):
+        return walls
+    T = V[F]
+    n = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    nn = np.linalg.norm(n, axis=1)
+    keep = (nn > 1e-12) & (np.abs(n[:, 2]) < math.cos(math.radians(steep_deg)) * np.maximum(nn, 1e-12))
+    T = T[keep]
+    if not len(T):
+        return walls
+    zmax = T[:, :, 2].max(axis=1)
+    a = T[:, [0, 1, 2], :2].reshape(-1, 2)
+    b = T[:, [1, 2, 0], :2].reshape(-1, 2)
+    ztop = np.repeat(zmax, 3)
+    length = np.hypot(*(b - a).T)
+    k = np.ceil(length / (0.5 * grid.res)).astype(np.int64) + 1
+    k = np.minimum(k, 4000)
+    edge = np.repeat(np.arange(len(a)), k)
+    first = np.cumsum(k) - k
+    t = (np.arange(int(k.sum())) - first[edge]) / np.maximum(k[edge] - 1, 1)
+    p = a[edge] + (b[edge] - a[edge]) * t[:, None]
+    i, j = grid.cell_of(p[:, 0], p[:, 1])
+    h = H[j, i]
+    hit = np.isfinite(h) & (ztop[edge] >= h - tol)
+    walls[j[hit], i[hit]] = True
+    return walls
+
+
+def _nearest_patch(lab: np.ndarray, foot: np.ndarray, H: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each unlabelled cell of the top joins the neighbouring top nearest its own height, growing out one
+    cell at a time. Returns the labels and, per cell, how far it was from that neighbour's height (0 for
+    the cells already labelled)."""
+    out, gap = lab.copy(), np.zeros(H.shape)
+    ny, nx = out.shape
+    for _ in range(2 * max(ny, nx)):
+        todo = foot & (out == 0)
+        if not todo.any():
+            break
+        best, best_lab = np.full(H.shape, np.inf), np.zeros_like(out)
+        for dj in (-1, 0, 1):
+            for di in (-1, 0, 1):
+                if dj == 0 and di == 0:
+                    continue
+                nb_lab, nb_h = np.zeros_like(out), np.full(H.shape, np.nan)
+                ys, yd = slice(max(0, -dj), ny - max(0, dj)), slice(max(0, dj), ny - max(0, -dj))
+                xs, xd = slice(max(0, -di), nx - max(0, di)), slice(max(0, di), nx - max(0, -di))
+                nb_lab[ys, xs], nb_h[ys, xs] = out[yd, xd], H[yd, xd]
+                with np.errstate(invalid="ignore"):
+                    d = np.abs(H - nb_h)
+                take = todo & (nb_lab > 0) & (d < best)
+                best[take], best_lab[take] = d[take], nb_lab[take]
+        grew = todo & (best_lab > 0)
+        if not grew.any():
+            break
+        out[grew], gap[grew] = best_lab[grew], best[grew]
+    return out, gap
+
+def _top_patches(mesh: Mesh, grid: Grid, H: np.ndarray, foot: np.ndarray, max_angle: float = 25.0,
+                 flat_deg: float = 1.0, min_flat: float = 4.0, min_area: float = 1.0, curved: float = 0.05):
+    """The part's tops: the top surface split where walls (steeper than 45 deg, or 15 deg past the layers'
+    limit) rise through it, each top measured from its own lowest point. Gentler slopes don't split it: the
+    layers follow them as far as the limit lets them.
+
+    Returns ``(rel, walls, flat, patch, curved_lows)``: every cell's height above its top's lowest point
+    (a cell on a wall counts from the top beside it nearest its height), the cells on the wall faces
+    themselves (no top: the layers there only keep the slope limit), the cells of flat tops (level within
+    ``flat_deg``, ``min_flat`` mm2 or more, held exactly), each cell's top label and the lowest point of
+    every top that isn't flat."""
+    res = grid.res
+    steep = max(45.0, max_angle + 15.0)
+    walls = foot & _wall_cells(mesh, grid, H, steep_deg=steep)
+    jump = 2.0 * res * math.tan(math.radians(steep))  # the top drops at an edge with no wall under it (an overhang)
+    for ax in (0, 1):
+        d = np.abs(np.diff(np.where(foot, H, np.nan), axis=ax))
+        big = np.nan_to_num(d, nan=0.0) > jump
+        if ax == 0:
+            walls[:-1] |= big
+            walls[1:] |= big
+        else:
+            walls[:, :-1] |= big
+            walls[:, 1:] |= big
+    walls &= foot
+    lab, n = label_components(foot & ~walls)
+    base = np.zeros(n + 1)
+    curved_lows = []
+    for k in range(1, n + 1):
+        sel = lab == k
+        if sel.sum() * res * res < min_area:  # a speck between walls: it counts from its neighbour
+            lab[sel] = 0
+            continue
+        base[k] = float(H[sel].min())
+        if float(H[sel].max()) - base[k] > curved:
+            curved_lows.append(base[k])
+    patch, gap = _nearest_patch(lab, foot, H)
+    on_wall = walls & (gap > 1.5 * res * math.tan(math.radians(max_angle)))  # the wall face itself: not a top
+    ref = np.where(patch > 0, base[patch], float(H[foot].min()))
+    rel = np.where(foot, H - ref, 0.0)
+    Hn = np.where(foot & ~walls, H, np.nan)  # level with its neighbours on the same top (walls and the edge aside)
+    pad = np.pad(Hn, 1, constant_values=np.nan)
+    near = np.stack([pad[1 + dj:pad.shape[0] - 1 + dj, 1 + di:pad.shape[1] - 1 + di]
+                     for dj in (-1, 0, 1) for di in (-1, 0, 1)])
+    with np.errstate(invalid="ignore"):
+        rise = np.fmax.reduce(near, axis=0) - np.fmin.reduce(near, axis=0)
+    level = foot & ~walls & (np.nan_to_num(rise, nan=np.inf) <= 2.0 * res * math.tan(math.radians(flat_deg)))
+    flab, m = label_components(level)
+    flat = np.zeros(H.shape, dtype=bool)
+    for k in range(1, m + 1):
+        sel = flab == k
+        if sel.sum() * res * res >= min_flat and float(np.ptp(H[sel])) < 0.05:
+            flat |= sel
+    flat = _grow_flat(flat, foot, H)
+    return rel, on_wall & ~flat, flat, patch, curved_lows
+
+
+def _flat_labels(flat: np.ndarray, H: np.ndarray, tol: float = 0.05) -> tuple[np.ndarray, int]:
+    """The flat tops one by one: two that touch across a drop (a ring round a hole and the hole's floor) stay
+    apart. A cell beside a drop joins the flat top beside it at its own height."""
+    Hf = np.where(flat, H, np.nan)
+    pad = np.pad(Hf, 1, constant_values=np.nan)
+    steps = ((-1, 0), (1, 0), (0, -1), (0, 1))
+
+    def nb(a, dj, di):
+        return a[1 + dj:a.shape[0] - 1 + dj, 1 + di:a.shape[1] - 1 + di]
+
+    edge = np.zeros(flat.shape, dtype=bool)
+    with np.errstate(invalid="ignore"):
+        for dj, di in steps:
+            edge |= np.abs(Hf - nb(pad, dj, di)) > tol
+    lab, n = label_components(flat & ~edge)
+    for _ in range(2):
+        pl = np.pad(lab, 1)
+        with np.errstate(invalid="ignore"):
+            for dj, di in steps:
+                take = flat & (lab == 0) & (nb(pl, dj, di) > 0) & (np.abs(Hf - nb(pad, dj, di)) <= tol)
+                lab = np.where(take, nb(pl, dj, di), lab)
+    rest = flat & (lab == 0)
+    if rest.any():
+        more, m = label_components(rest)
+        lab, n = np.where(rest, more + n, lab), n + m
+    return lab, n
+
+
+def _grow_flat(flat: np.ndarray, foot: np.ndarray, H: np.ndarray, tol: float = 0.02, rings: int = 2) -> np.ndarray:
+    """Flat tops with their rim: a cell beside a wall, a drop or a slope is part of the flat top when its top is
+    level with it (the test above looks at the neighbours and leaves the rim out)."""
+    for _ in range(rings):
+        lab, m = _flat_labels(flat, H, tol)
+        if not m:
+            break
+        n = np.bincount(lab[flat], minlength=m + 1)
+        level = np.bincount(lab[flat], weights=H[flat], minlength=m + 1) / np.maximum(n, 1)
+        pad = np.pad(lab, 1)
+        out = flat.copy()
+        for dj in (-1, 0, 1):
+            for di in (-1, 0, 1):
+                nb = pad[1 + dj:pad.shape[0] - 1 + dj, 1 + di:pad.shape[1] - 1 + di]
+                with np.errstate(invalid="ignore"):
+                    out |= foot & (nb > 0) & (np.abs(H - level[nb]) < tol)
+        if (out == flat).all():
+            break
+        flat = out
+    return flat
 
 
 class FieldSlicer:
@@ -3665,9 +5900,123 @@ __all__ = ["GcodeRewriter", "MachineSettings", "MatchError", "ObjectTransform", 
 '''[1:]
 
 
+# ===== nonplanar_orca/gcode/above.py ================================================================
+_SOURCES['nonplanar_orca.gcode.above'] = r'''
+"""The layers over the arcs or waves the plugin printed: slower, and with the part fan as set (R98).
+
+An overhang printed as arcs or waves hangs in the air and cools there; the layers on top of it shrink as they cool
+and pull it up, so they warp most in the first one or two layers over it. The arc-overhang authors and the wave
+overhang fork all print those layers slowly with less fan. Here, over the overhang (``ObjectTransform.cool_by_z``:
+layer z -> the area, object frame), the paths of Orca's layers print at ``cool_speed`` of Orca's speed (and no
+faster than ``cool_max`` mm/s), and the
+part fan is ``cool_fan`` % for the whole of those layers.
+
+Speed: Orca writes a path's speed once, in a ``G1 F..`` line of its own before the path (the plugin keeps that
+shape). A path whose extrusions mostly lie in the area gets that line scaled, before anything else reads it. Fan:
+the rewriter puts ``M106`` at the start of such a layer and Orca's own part fan back at the start of the next.
+"""
+
+from __future__ import annotations
+
+import re
+
+import numpy as np
+import shapely
+
+_F = re.compile(r"(?<![A-Za-z])F\s*([-+]?(?:\d+\.?\d*|\.\d+))")
+_MOVE_WORDS = frozenset("XYZE")
+
+
+def slow(rw) -> int:
+    """Scale the speed of the paths over an overhang's arcs or waves (``rw.lines`` and ``rw.mv.words`` in place).
+    Returns how many paths were slowed."""
+    mv, ann = rw.mv, rw.ann
+    if not any(o.cool_by_z and (o.cool_speed < 0.999 or o.cool_max > 0) for o in rw.transforms):
+        return 0
+    n = len(mv.line)
+    xy = np.abs(mv.end[:, :2] - mv.start[:, :2]).max(axis=1) > 1e-9
+    count = 0
+    path = None  # [k of the speed line, object transform, copy, shadow, [(x, y) of each extrusion]]
+
+    def close():
+        nonlocal path, count
+        if path is None:
+            return
+        k, o, copy, area, pts = path
+        path = None
+        if not pts:
+            return
+        off = o.offsets.get(copy)
+        if off is None:
+            return
+        p = np.asarray(pts, dtype=float) - np.asarray(off, dtype=float)
+        if shapely.contains_xy(area, p[:, 0], p[:, 1]).mean() < 0.5:
+            return
+        li = int(mv.line[k])
+        new = mv.words[k]["F"] * o.cool_speed
+        if o.cool_max > 0:
+            new = min(new, o.cool_max * 60.0)
+        if new >= mv.words[k]["F"] - 1e-9:
+            return
+        rw.lines[li] = _F.sub(lambda m: "F" + _fmt(new), rw.lines[li], count=1)
+        mv.words[k]["F"] = new
+        count += 1
+
+    for k in range(n):
+        if mv.relative[k]:
+            close()
+            continue
+        w = mv.words[k]
+        a = ann[int(mv.line[k])]
+        speed_only = "F" in w and not (_MOVE_WORDS & w.keys()) and not xy[k]
+        if speed_only:
+            close()
+            o = rw.tf(a.obj)
+            if o is not None and o.cool_by_z and (o.cool_speed < 0.999 or o.cool_max > 0) and not a.support:
+                area = o.cool_by_z.get(round(a.layer_z, 3))
+                if area is not None:
+                    path = [k, o, a.obj[2], area, []]
+            continue
+        if path is None:
+            continue
+        if mv.de[k] > 0 and xy[k]:
+            path[4].append((float(mv.end[k, 0]), float(mv.end[k, 1])))
+        elif mv.de[k] <= 0 and xy[k] or a.obj != rw.ann[int(mv.line[path[0]])].obj:  # a travel ends the path
+            close()
+    close()
+    return count
+
+
+def _fmt(v: float) -> str:
+    s = f"{v:.1f}"
+    return s[:-2] if s.endswith(".0") else s
+
+
+def fan_layers(rw) -> dict[float, int]:
+    """Layer z -> the part fan %, for the layers over an overhang (only objects that ask for one)."""
+    out: dict[float, int] = {}
+    for o in rw.transforms:
+        if o.cool_by_z and o.cool_fan >= 0:
+            for z in o.cool_by_z:
+                out[z] = int(o.cool_fan)
+    return out
+
+
+def temp_layers(rw) -> dict[float, float]:
+    """Layer z -> how much cooler the nozzle prints (deg C): the layers of the arcs or waves and those over them
+    (R115; the wave-overhang authors print PLA hanging lines at 170-180 C)."""
+    out: dict[float, float] = {}
+    for o in rw.transforms:
+        if o.cool_temp > 0:
+            for z in o.temp_z:
+                out[z] = max(out.get(z, 0.0), float(o.cool_temp))
+    return out
+'''[1:]
+
+
 # ===== nonplanar_orca/gcode/extras.py ===============================================================
 _SOURCES['nonplanar_orca.gcode.extras'] = r'''
-"""Planar objects with extras: curved-bottom clipping, waves, catenary bridges.
+"""Planar objects with extras: curved-bottom clipping, curved support interface, waves, catenary bridges.
 
 Each handler gets one of Orca's moves and returns replacement lines, or None
 to leave the move to the normal handling."""
@@ -3686,6 +6035,14 @@ _NO_CLIP = ("support", "brim", "skirt", "prime", "wipe")
 
 
 def planar_move(rw, k: int, o, a: Ann, line: str) -> list[str] | None:
+    if o.helical is not None:
+        res = helical(rw, k, o, a)
+        if res is not None:
+            return res
+    if o.curved_interface is not None:
+        res = curved_interface(rw, k, o, a)
+        if res is not None:
+            return res
     if o.clip_by_z:
         res = clip(rw, k, o, a)
         if res is not None:
@@ -3707,22 +6064,56 @@ def _xy_extrusion(rw, k: int, level: bool = True) -> bool:
             and not (level and "Z" in mv.words[k] and abs(e[2] - st.cmd_z) > 1e-9))
 
 
-def clip(rw, k: int, o, a: Ann) -> list[str] | None:
-    """Leave out the part of a planar extrusion inside a curved-bottom band."""
-    st, s, mv = rw.st, rw.s, rw.mv
-    area = o.clip_by_z.get(round(a.layer_z, 3))
-    if area is None or mv.arc[k] or any(t in a.feature.lower() for t in _NO_CLIP):
+def _clip_path(rw, k: int, o, a: Ann, travel: bool = False):
+    """The clip area of move ``k``'s layer and the move along its path (object frame), or None where the clip
+    doesn't apply (``travel``: a travel too)."""
+    st, mv = rw.st, rw.mv
+    area = o.clip_by_z.get(round(a.layer_z, 3)) if o.clip_by_z else None
+    if area is None or any(t in a.feature.lower() for t in _NO_CLIP):
         return None
-    if st.real_z is not None or not _xy_extrusion(rw, k, level=False):  # (Z contouring moves too)
-        return None
+    if not _xy_extrusion(rw, k, level=False):  # (Z contouring moves too)
+        e0, e1 = mv.start[k], mv.end[k]
+        if not (travel and mv.de[k] == 0 and "Z" not in mv.words[k] and (e0[0], e0[1]) != (e1[0], e1[1])):
+            return None
     off = o.offsets.get(a.obj[2])
     if off is None:
         return None
+    P = move_points(int(mv.arc[k]), mv.ij[k], (st.x, st.y, st.cmd_z), mv.end[k], 0.25)[:, :2] - np.asarray(off, dtype=float)
+    seg = shapely.LineString([tuple(q) for q in P])
+    return (area, seg, off, P) if seg.length > 1e-9 else None
+
+
+def clip_state(rw, k: int, o, a: Ann) -> str | None:
+    """Move ``k`` (an extrusion or a travel) where its layer is left out: "whole", "part" (an extrusion only) or
+    None. While the nozzle waits after left-out moves it stays there: one travel later, to where Orca prints
+    again."""
+    got = _clip_path(rw, k, o, a, travel=True)
+    if got is None:
+        return None
+    area, seg = got[0], got[1]
+    shapely.prepare(area)
+    if area.contains(seg):
+        return "whole"
+    return "part" if rw.mv.de[k] > 0 and area.intersects(seg) else None
+
+
+def clip(rw, k: int, o, a: Ann) -> list[str] | None:
+    """Leave out the part of a planar extrusion inside a curved-bottom band, or where the part's layers wait for a
+    curved bottom piece (the plugin prints them after it). An arc is followed along its circle; a move left out
+    whole waits for the next one printed (one travel for a run of them)."""
+    st, s, mv = rw.st, rw.s, rw.mv
+    got = _clip_path(rw, k, o, a)
+    if got is None:
+        return None
+    area, seg, off, P = got
     w, tgt, de = mv.words[k], mv.end[k], float(mv.de[k])
-    p0, p1 = np.array([st.x - off[0], st.y - off[1]]), np.array([tgt[0] - off[0], tgt[1] - off[1]])
-    seg = shapely.LineString([tuple(p0), tuple(p1)])
     if not seg.intersects(area):
         return None
+    shapely.prepare(area)
+    if area.contains(seg):
+        out = rw._skip(k, de, "moves_clipped")
+        rw.clip_wait = rw.skip_from
+        return out
     cuts = []
     inter = seg.intersection(area)
     for g in getattr(inter, "geoms", [inter]):
@@ -3736,23 +6127,57 @@ def clip(rw, k: int, o, a: Ann) -> list[str] | None:
         if a0 > cur + 1e-6:
             stops.append(a0)
             kinds.append("out")
-        stops.append(a1)
+        stops.append(max(a1, cur))
         kinds.append("in")
-        cur = a1
+        cur = max(a1, cur)
     if cur < L - 1e-6:
         stops.append(L)
         kinds.append("out")
-    out, feed, d = [], w.get("F"), (p1 - p0) / max(L, 1e-12)
+    cum = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(P[:, 0]), np.diff(P[:, 1])))])
+
+    def along(sa, sb):  # the polyline's corners between two places on it, and where it ends
+        inner = [P[i] for i in np.nonzero((cum > sa + 1e-9) & (cum < sb - 1e-9))[0]]
+        end = np.asarray(seg.interpolate(sb).coords[0])
+        return inner + [end]
+
+    runs = [((sa, sb), kind) for (sa, sb), kind in zip(zip(stops[:-1], stops[1:]), kinds) if sb - sa >= 1e-9]
+    pre = []
+    if rw.skip_from is not None:  # the nozzle waits after moves left out: one travel from there, past this
+        to = None                 # move's own left-out start if it has one
+        if runs and runs[0][1] == "in":
+            (sa, sb), _ = runs.pop(0)
+            q = np.asarray(seg.interpolate(sb).coords[0])
+            to = (float(q[0] + off[0]), float(q[1] + off[1]))
+            st.emit_e(0.0, de * (sb - sa) / max(L, 1e-12))  # Orca's E moves on, ours doesn't
+        pre += rw._resume(to)
+    if st.real_z is not None:  # lifted by a travel of the plugin's: down to the layer first, as Orca's moves
+        pre.append(rw._zmove(st.cmd_z, "restore height"))
+        st.real_z = None
+    out, feed = [], w.get("F")
     can_retract = s.retract_length > 0 or s.firmware_retract
-    for (sa, sb), kind in zip(zip(stops[:-1], stops[1:]), kinds):
-        q = p0 + d * sb
-        gx, gy, share = q[0] + off[0], q[1] + off[1], (sb - sa) / max(L, 1e-12)
+    for i, ((sa, sb), kind) in enumerate(runs):
+        pts = along(sa, sb)
         if kind == "out":
-            out.append(rebuild("G1", gx, gy, None, st.emit_e(de * share, de * share), feed))
+            prev, lens = np.asarray(seg.interpolate(sa).coords[0]), []
+            for q in pts:
+                lens.append(math.hypot(q[0] - prev[0], q[1] - prev[1]))
+                prev = q
+            for q, ln in zip(pts, lens):
+                share = ln / max(L, 1e-12)
+                out.append(rebuild("G1", q[0] + off[0], q[1] + off[1], None, st.emit_e(de * share, de * share), feed))
+                feed = None
             continue
         # no plastic here: a travel, over finished shells if needed
-        ps = p0 + d * sa
+        ps = np.asarray(seg.interpolate(sa).coords[0])
+        gx, gy, share = pts[-1][0] + off[0], pts[-1][1] + off[1], (sb - sa) / max(L, 1e-12)
+        if i == len(runs) - 1 and sb >= L - 1e-6 and i > 0:  # left out to the move's end: the nozzle waits
+            st.emit_e(0.0, de * share)
+            rw.skip_from = rw.clip_wait = (float(ps[0] + off[0]), float(ps[1] + off[1]))
+            continue
         safe = rw.obstacle_height(ps[0] + off[0], ps[1] + off[1], gx, gy, st.cmd_z)
+        need = rw.raised.max_along(ps[0] + off[0], ps[1] + off[1], gx, gy)
+        if need is not None and need > st.cmd_z + 0.05:  # lines of a curved skin, printed higher than this layer
+            safe = max(safe if safe is not None else st.cmd_z, need + s.travel_lift)
         long_gap = (sb - sa) > 1.0 and can_retract
         if long_gap:
             out.append(rw._retract())
@@ -3763,9 +6188,10 @@ def clip(rw, k: int, o, a: Ann) -> list[str] | None:
             out.append(rw._zmove(st.cmd_z))
         if long_gap:
             out.append(rw._unretract())
+        feed = w.get("F")
     st.moved(tgt)
     rw.bump("moves_clipped")
-    return out
+    return pre + out
 
 
 def waves(rw, k: int, o, a: Ann) -> list[str] | None:
@@ -3863,6 +6289,507 @@ def bridges(rw, k: int, o, a: Ann) -> list[str] | None:
     st.moved(tgt)
     rw.bump("bridge_fill_moves")
     return out
+
+
+def curved_interface(rw, k: int, o, a: Ann) -> list[str] | None:
+    """Orca's support under a curved bottom: its top layers bend up to where the plugin's own curved interface
+    layer starts (``S``: that layer's underside, or the underside less the gap when Orca's interface is kept).
+    Orca's flat support steps under the curve, leaving up to a layer of air; the top ``n`` layers share the
+    missing height: at a point where the step leaves ``d`` (0 <= d < layer height), the top layer rises by d,
+    the next by d (n - 1) / n... so each is d / n thicker and the top meets ``S``; plastic follows the thicker
+    bead. Orca's support above ``S`` (its top layer, where the plugin prints the interface) is left out."""
+    from ..geometry.raster import sample
+    from .motion import bead_ratio
+
+    st, s, mv = rw.st, rw.s, rw.mv
+    if "support" not in a.feature.lower() or not _xy_extrusion(rw, k):
+        return None
+    off = o.offsets.get(a.obj[2])
+    if off is None:
+        return None
+    grid, S, n = o.curved_interface
+    w, tgt, de = mv.words[k], mv.end[k], float(mv.de[k])
+    h = max(a.height, 1e-3)
+    pts = move_points(int(mv.arc[k]), mv.ij[k], (st.x, st.y, st.cmd_z), tgt, s.max_segment)
+    top = np.asarray(sample(S, grid, pts[:, 0] - off[0], pts[:, 1] - off[1]), dtype=float) + o.z_shift
+    gap = top - st.cmd_z  # from this layer's top up to where the support should end here
+    over = np.isfinite(gap) & (gap < -1e-4)  # this layer reaches above it: left out
+    rank = np.floor(gap / h + 1e-6)
+    live = np.isfinite(gap) & (gap > 1e-4) & (rank >= 0) & (rank < n)
+    if not live.any() and not over.any():
+        return None
+    seg_xy = np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))
+    if over.all():
+        return rw._skip(k, de, "interface_moves_left_out")
+    d = np.where(live, gap - rank * h, 0.0)
+    dz = np.where(live, d * (n - rank) / n, 0.0)
+    z = st.cmd_z + dz
+    share = seg_xy / max(seg_xy.sum(), 1e-12)
+    thick = np.where(live, d / n, 0.0)
+    fl = np.asarray(bead_ratio(np.clip((h + 0.5 * (thick[1:] + thick[:-1])) / h, 1.0, 2.0), h, a.width), dtype=float)
+    gone = over[1:] | over[:-1]  # a segment touching a left-out point prints nothing
+    fl = np.where(gone, 0.0, fl)
+    des = de * share * fl
+    keep = simplify(np.column_stack([pts[:, 0], pts[:, 1], z]), np.where(gone, -1.0, fl), tol=s.z_tolerance)
+    out, cur = [], st.z
+    z0 = min(hold(cur, float(z[0]), s.z_hold), float(z[0]))
+    if abs(cur - z0) > 1e-9:
+        out.append(rw._zmove(z0))
+    cur, feed = z0, w.get("F")
+    can_retract = s.retract_length > 0 or s.firmware_retract
+    retracted = False  # over a long run of left-out support
+    f_next = feed  # the speed goes on the first printing move (and the first after a run left out)
+    for a_i, b_i in zip(keep[:-1], keep[1:]):
+        empty = bool(gone[a_i:b_i].all())
+        if empty and not retracted and can_retract and seg_xy[a_i:b_i].sum() > 1.0:
+            out.append(rw._retract())
+            retracted = True
+        elif not empty and retracted:
+            out.append(rw._unretract())
+            retracted = False
+        cur = min(hold(cur, float(z[b_i]), s.z_hold), float(z[b_i]))  # held only lower: never into the gap
+        orca = float((de * share)[a_i:b_i].sum())
+        if empty:
+            out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, None if st.relative_e else st.emit_e(0.0, orca), None))
+            f_next = feed
+            continue
+        out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, st.emit_e(float(des[a_i:b_i].sum()), orca), f_next))
+        f_next = None
+    if retracted:
+        out.append(rw._unretract())
+    st.real_z = cur if abs(cur - tgt[2]) > 1e-6 else None
+    st.moved(tgt)
+    printed = ~over
+    rw.raised.add(pts[printed, 0], pts[printed, 1], z[printed])
+    rw.record(a.layer, pts[printed, 0], pts[printed, 1], z[printed], True)
+    rw.bump("interface_moves_curved")
+    if over.any():
+        rw.bump("interface_moves_left_out")
+    return out
+
+
+_WALLS = ("outer wall", "overhang wall")
+
+
+def _move_length(mv, k: int) -> float:
+    pts = move_points(int(mv.arc[k]), mv.ij[k], mv.start[k], mv.end[k], 0.5)
+    return float(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])).sum())
+
+
+def _loop_xy(mv, ks) -> np.ndarray:
+    """A loop's outline, arcs along their circles (Orca writes round walls as a few arcs on Bambu printers:
+    their end points alone make a square inside the circle)."""
+    parts = [move_points(int(mv.arc[k]), mv.ij[k], mv.start[k], mv.end[k], 0.5)[:, :2] for k in ks]
+    return np.vstack([parts[0][:1]] + [q[1:] for q in parts]).astype(float)
+
+
+def _area(p: np.ndarray) -> float:
+    return 0.5 * float(np.dot(p[:-1, 0], p[1:, 1]) - np.dot(p[1:, 0], p[:-1, 1]))
+
+
+def _resample(p: np.ndarray, step: float) -> np.ndarray:
+    L = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 1]))
+    s = np.concatenate([[0.0], np.cumsum(L)])
+    t = np.linspace(0.0, s[-1], max(2, int(s[-1] / step) + 1))
+    return np.column_stack([np.interp(t, s, p[:, 0]), np.interp(t, s, p[:, 1])])
+
+
+def _at_along(p: np.ndarray, q) -> float:
+    """How far along the polyline ``p`` the point nearest ``q`` is."""
+    a, b = p[:-1], p[1:]
+    d = b - a
+    L = np.hypot(d[:, 0], d[:, 1])
+    t = np.clip(((q[0] - a[:, 0]) * d[:, 0] + (q[1] - a[:, 1]) * d[:, 1]) / np.maximum(L * L, 1e-12), 0.0, 1.0)
+    e = np.hypot(a[:, 0] + d[:, 0] * t - q[0], a[:, 1] + d[:, 1] * t - q[1])
+    i = int(np.argmin(e))
+    return float(L[:i].sum() + L[i] * t[i])
+
+
+def _gap(p: np.ndarray, q: np.ndarray) -> float:
+    """The closest two resampled polylines come."""
+    best = math.inf
+    for c in range(0, len(p), 256):
+        blk = p[c:c + 256]
+        best = min(best, float(np.sqrt(((blk[:, None, :] - q[None, :, :]) ** 2).sum(-1)).min()))
+    return best
+
+
+def _helix_runs(rw) -> dict:
+    """move -> (distance along its loop where it starts, where it ends, the loop's length) for every closed
+    wall loop that can rise one layer along its length and meet the next layer's loop at the seam: those
+    whose start is near the start of a loop under it (Orca's seam Aligned). Outer wall: only the outer walls.
+    All walls: the inner ones too, each measured from the seam of the outer wall beside it, so loops side by
+    side are at the same height; a loop running the other way round from a wall beside it stays flat."""
+    cached = rw.__dict__.get("_helix")
+    if cached is not None:
+        return cached
+    mv, ann = rw.mv, rw.ann
+    runs, loops, cur = {}, [], []
+    which: dict = {}
+    inner_at = set()  # (object, layer) with an inner wall or infill: not one wall thick
+
+    def mode(obj):
+        if obj not in which:
+            o = rw.tf(obj) if obj is not None else None
+            hp = o.helical if o is not None else None
+            which[obj] = None if hp is None else (hp[4] if len(hp) > 4 else "outer")
+        return which[obj]
+
+    def flush():
+        if len(cur) >= 2:
+            ks = [k for k, _, _ in cur]
+            p0, p1 = mv.start[ks[0]], mv.end[ks[-1]]
+            a = ann[int(mv.line[ks[0]])]
+            if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) <= max(1.0, 2.5 * a.width):
+                loops.append((a.obj, a.layer, ks, [ln for _, ln, _ in cur], (float(p0[0]), float(p0[1])),
+                              cur[0][2], a.width))
+        cur.clear()
+
+    prev = None
+    for k in range(len(mv.line)):
+        a = ann[int(mv.line[k])]
+        s_, e_ = mv.start[k], mv.end[k]
+        moves_xy = abs(e_[0] - s_[0]) > 1e-9 or abs(e_[1] - s_[1]) > 1e-9
+        if not moves_xy and mv.de[k] == 0:
+            continue  # a feed or a pure E line: not a break in the loop
+        f = a.feature.lower()
+        if mv.de[k] > 0 and (f == "inner wall" or ("infill" in f and "gap" not in f) or "surface" in f):
+            inner_at.add((a.obj, a.layer))
+        every = f == "inner wall" and mode(a.obj) == "all"
+        wall = ((f in _WALLS or every) and mv.de[k] > 0 and moves_xy and "Z" not in mv.words[k]
+                and not mv.relative[k])
+        key = (a.obj, a.layer)
+        kind = "inner" if f == "inner wall" else "outer"
+        if wall and cur and key == prev and (f == "overhang wall" or kind == cur[0][2]):
+            cur.append((k, _move_length(mv, k), kind))
+        else:
+            flush()
+            if wall and f != "overhang wall":
+                cur.append((k, _move_length(mv, k), kind))
+        prev = key
+    flush()
+    by_obj: dict = {}
+    for obj, layer, ks, lens, start, kind, width in loops:
+        by_obj.setdefault(obj, {}).setdefault(layer, []).append((ks, lens, start, kind, width))
+    skipped = reversed_ = one_wall = 0
+    zs = {}
+    for obj, layer, ks, *_ in loops:
+        zs.setdefault((obj, layer), ann[int(mv.line[ks[0]])].layer_z)
+    for obj, per_layer in by_obj.items():
+        spun = set()
+        o = rw.tf(obj) if obj is not None else None
+        jump = o.helical[3] if o is not None and o.helical is not None else 2.0
+        layers = sorted(per_layer)
+        for i, layer in enumerate(layers):
+            below = per_layer[layers[i - 1]] if i > 0 and layers[i - 1] == layer - 1 else []
+            here = per_layer[layer]
+            shift = [0.0] * len(here)
+            flat = [False] * len(here)
+            if mode(obj) == "all" and len(here) > 1:
+                xy = [_loop_xy(mv, ks) for ks, *_ in here]
+                sign = [_area(p) > 0 for p in xy]
+                fine = [_resample(p, 0.25) for p in xy]
+                box = [np.concatenate([p.min(0), p.max(0)]) for p in xy]
+                reach = o.helical[5] if len(o.helical) > 5 else 0.5  # the nozzle's flat tip, radius
+
+                def gap(n, m, within=math.inf):
+                    b, c = box[n], box[m]
+                    if b[0] - c[2] > within or c[0] - b[2] > within or b[1] - c[3] > within or c[1] - b[3] > within:
+                        return math.inf
+                    return _gap(fine[n], fine[m])
+
+                # outer walls first, the largest first: where two walls side by side would climb opposite ways
+                # round (Orca prints the walls around a hole clockwise, the outline's counter-clockwise) the
+                # second stays flat; the tip of a nozzle on one would press into the other
+                spiral = []
+                for n in sorted(range(len(here)), key=lambda n: (here[n][3] != "outer", -abs(_area(xy[n])))):
+                    near = reach + 0.5 * here[n][4]
+                    if any(sign[m] != sign[n] and gap(n, m, near) < near for m in spiral):
+                        flat[n] = True
+                        reversed_ += 1
+                    else:
+                        spiral.append(n)
+                for n, (ks, lens, start, kind, width) in enumerate(here):
+                    if flat[n] or kind != "inner":
+                        continue
+                    outer = [m for m in range(len(here)) if here[m][3] == "outer" and sign[m] == sign[n]]
+                    if not outer:
+                        continue
+                    ref = min(outer, key=lambda m: gap(n, m))  # measured from the seam of the outer wall beside it
+                    total = float(sum(lens))
+                    d = (total - _at_along(xy[n], here[ref][2])) % total  # its start, after the outer seam
+                    shift[n] = d - total if d > 0.5 * total else d
+            for n, (ks, lens, start, kind, width) in enumerate(here):
+                if flat[n]:
+                    continue
+                # the first helical layer has no loop under it to meet; later ones need one nearby
+                if below and min(math.hypot(start[0] - b[2][0], start[1] - b[2][1]) for b in below) > jump:
+                    skipped += 1
+                    continue
+                if abs(shift[n]) > jump:  # its seam is not beside the outer wall's
+                    skipped += 1
+                    continue
+                total, s0 = float(sum(lens)), 0.0
+                if total < 3.0:
+                    continue
+                for k, ln in zip(ks, lens):
+                    runs[k] = (s0, s0 + ln, total, shift[n])
+                    s0 += ln
+                spun.add(layer)
+        # (R110) one wall thick (no inner wall, no infill) where it spirals: what Orca's Spiral vase prints, without
+        # the retraction and lift at each layer change
+        hp = o.helical if o is not None else None
+        spun = [ly for ly in spun if hp is None or hp[0] < zs[(obj, ly)] < hp[1]]
+        clean = sum((obj, ly) not in inner_at for ly in spun)  # a floor or a lid may reach a little way in
+        if clean >= 5 and clean >= 0.9 * len(spun):
+            one_wall += 1
+    rw.__dict__["_helix"] = runs
+    if skipped:
+        rw.bump("helical_loops_skipped", skipped)
+    if reversed_:
+        rw.bump("helical_loops_reversed", reversed_)
+    if one_wall:
+        rw.bump("helical_one_wall", one_wall)
+    return runs
+
+
+def _helix_amp(hp, z: float, h: float) -> float:
+    """How much of a layer's rise a loop at ``z`` takes: 0 below the start and above the stop, 1 between,
+    ramping over the transition layers."""
+    z0, z1, n = hp[0], hp[1], max(int(hp[2]), 1)
+    return float(min(max(min((z - z0) / (n * h), (z1 - z) / (n * h)), 0.0), 1.0))
+
+
+def helical(rw, k: int, o, a: Ann) -> list[str] | None:
+    """A wall rises one layer height along each loop: from half a layer under its layer at the seam to
+    half a layer over it at the loop's end, where the next layer's loop starts. No step at the seam; beside
+    a flat wall it is never more than half a layer off (as Z anti-aliasing), beside a spiralling one level."""
+    from .motion import bead_ratio
+
+    st, s, mv = rw.st, rw.s, rw.mv
+    if a.feature.lower() not in _WALLS and a.feature.lower() != "inner wall":  # inner: only with All walls
+        return None
+    r = _helix_runs(rw).get(k)
+    if r is None:
+        return None
+    h = max(a.height, 1e-3)
+    amp = _helix_amp(o.helical, st.cmd_z, h)
+    if amp <= 0:
+        return None
+    amp_below = _helix_amp(o.helical, st.cmd_z - h, h)
+    s0, s1, total, shift = r
+    w, tgt, de = mv.words[k], mv.end[k], float(mv.de[k])
+    pts = move_points(int(mv.arc[k]), mv.ij[k], (st.x, st.y, st.cmd_z), tgt, s.max_segment)
+    seg_xy = np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))
+    along = s0 + np.concatenate([[0.0], np.cumsum(seg_xy)]) * ((s1 - s0) / max(float(seg_xy.sum()), 1e-12))
+    frac = np.clip((along + shift) / total, -0.5, 1.5)  # an inner wall's seam a little off the outer one's
+    pin = np.ones_like(frac)
+    if a.feature.lower() == "inner wall":
+        # an inner wall (hidden) stays at its layer near its seam: the outer wall starting half a layer down beside
+        # its end would put the nozzle's flat tip a whole layer into it; this way half a layer, as beside a flat one
+        reach = (o.helical[5] if len(o.helical) > 5 else 0.5) + a.width + abs(shift)
+        pin = np.clip(np.minimum(along, total - along) / max(reach, 1e-6) - 1.0, 0.0, 1.0)  # level, then easing in
+    z = st.cmd_z + amp * h * (frac - 0.5) * pin
+    share = seg_xy / max(seg_xy.sum(), 1e-12)
+    fm = 0.5 * (frac[1:] + frac[:-1])
+    pm = 0.5 * (pin[1:] + pin[:-1])
+    thick = h + (amp - amp_below) * h * (fm - 0.5) * pm  # the loop under it rose less while the rise fades in
+    fl = np.asarray(bead_ratio(np.clip(thick / h, 0.3, 2.0), h, a.width), dtype=float)
+    des = de * share * fl
+    keep = simplify(np.column_stack([pts[:, 0], pts[:, 1], z]), fl, tol=s.z_tolerance)
+    out, cur = [], st.z
+    if abs(cur - float(z[0])) > 1e-9:
+        out.append(rw._zmove(float(z[0])))
+    cur, feed = float(z[0]), w.get("F")
+    for a_i, b_i in zip(keep[:-1], keep[1:]):
+        e_word = st.emit_e(float(des[a_i:b_i].sum()), float((de * share)[a_i:b_i].sum()))
+        cur = float(z[b_i])  # no holding: the rise is the point
+        out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, e_word, feed if a_i == keep[0] else None))
+    st.real_z = cur if abs(cur - tgt[2]) > 1e-6 else None
+    st.moved(tgt)
+    rw.raised.add(pts[:, 0], pts[:, 1], z)
+    rw.record(a.layer, pts[:, 0], pts[:, 1], z, False)
+    rw.bump("helical_wall_moves")
+    return out
+'''[1:]
+
+
+# ===== nonplanar_orca/gcode/floor.py ================================================================
+_SOURCES['nonplanar_orca.gcode.floor'] = r'''
+"""The first layer over a cut plane rests on steps (R77).
+
+Under a tilted cut the flat base ends in steps one flat layer high: a layer's last strip reaches up to half a layer
+over the cut plane, the next one's edge up to half a layer under it. The first tilted layer sits a layer over the
+cut, so the gap under its nozzle runs from almost nothing over a step's tip to one and a half layers over its corner.
+At one plastic per mm the bead was squeezed and ploughed at the tips and ran thin in the corners (real OrcaSlicer
+2.5.3, test-kit bracket: 18 % of the first tilted layer had 0.05-0.15 mm under the nozzle at a nominal 0.32 mm).
+
+:class:`FloorMap` keeps a fine height map of what earlier layers printed (0.1 mm cells, a bead counted ``radius``
+wide, only around the parts with cut planes and only between the lowest and highest cut). :func:`follow` cuts a
+path of a first layer over a cut into short pieces, keeps the nozzle :data:`CLEAR` of the material under it and gives
+each piece the plastic for the gap under its bead. The second layer does the same over what the first left (where
+the first was lifted off a step's tip it stands higher).
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+from .scan import per_point
+
+#: the least gap kept between the nozzle and the material under it, as a share of the layer's own thickness
+CLEAR = 0.25
+#: never less than this (mm)
+CLEAR_MIN = 0.05
+#: pieces of a first layer over a cut are at most this long (mm): a step of the base is about a layer / tan(tilt)
+STEP = 0.25
+#: plastic between these shares of the layer's own
+LOW, HIGH = 0.3, 2.0
+#: the nozzle is lifted off a step's tip only within this distance of its centre (mm), and only over cuts up to
+#: 45 deg: on a steeper cut the material that close is the slope beside the bead, not a tip under it
+TIP_R = 0.1
+LIFT_SLOPE = 1.0
+#: a gap past this many layers is over air (an overhang): the layer keeps its own plastic
+AIR = 2.5
+
+
+class FloorMap:
+    """The highest material printed in earlier layers per cell, inside a box (G-code XY), between two heights."""
+
+    def __init__(self, x0: float, y0: float, x1: float, y1: float, z_lo: float, z_hi: float, res: float = 0.1,
+                 radius: float = 0.2, max_cells: int = 4000):
+        span = max(x1 - x0, y1 - y0, res)
+        self.res = max(res, span / max_cells)
+        self.x0, self.y0 = x0, y0
+        self.nx = int(math.ceil((x1 - x0) / self.res)) + 1
+        self.ny = int(math.ceil((y1 - y0) / self.res)) + 1
+        self.h = np.full((self.nx, self.ny), -np.inf, dtype=np.float32)
+        self.z_lo, self.z_hi = z_lo, z_hi
+        R = int(math.ceil(radius / self.res))
+        di, dj = np.mgrid[-R:R + 1, -R:R + 1]
+        inside = (di * di + dj * dj) * self.res * self.res <= radius * radius + 1e-12
+        self._di, self._dj = di[inside], dj[inside]
+        self._pending: list = []
+        self._disk: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+
+    def add(self, x, y, z) -> None:
+        """A printed polyline (``z`` one height or one per point): part of the floor from the next layer on."""
+        x = np.asarray(x, dtype=float).ravel()
+        if not len(x):
+            return
+        z = per_point(z, x.shape)
+        if float(z.max()) < self.z_lo or float(z.min()) > self.z_hi:
+            return
+        self._pending.append((x, np.asarray(y, dtype=float).ravel(), z))  # stacked in commit, all at once
+
+    def commit(self) -> None:
+        """A new layer starts: what the last one printed is floor now."""
+        if not self._pending:
+            return
+        pend, self._pending = self._pending, []
+        # every path cut into pieces at most a cell long, all paths at once (one path at a time was a tenth of
+        # the whole G-code rewrite: numpy's cost per call on short paths)
+        P = np.column_stack([np.concatenate([q[k] for q in pend]) for k in range(3)])
+        ends = np.cumsum([len(q[0]) for q in pend]) - 1
+        a = np.ones(len(P), dtype=bool)
+        a[ends] = False  # every point but a path's last starts a segment
+        a = np.nonzero(a)[0]
+        if len(a):
+            d = P[a + 1] - P[a]
+            L = np.hypot(d[:, 0], d[:, 1])
+            k = np.maximum(1, np.ceil(L / self.res).astype(np.int64))
+            seg = np.repeat(np.arange(len(k)), k)
+            t = ((np.arange(int(k.sum())) - np.repeat(np.cumsum(k) - k, k)) / k[seg])[:, None]
+            p = np.vstack([P[a][seg] + d[seg] * t, P[ends]])
+        else:
+            p = P
+        p = p[(p[:, 2] >= self.z_lo) & (p[:, 2] <= self.z_hi)]
+        if not len(p):
+            return
+        i = np.floor((p[:, 0] - self.x0) / self.res).astype(np.int64)
+        j = np.floor((p[:, 1] - self.y0) / self.res).astype(np.int64)
+        z = p[:, 2].astype(np.float32)
+        for a, b in zip(self._di, self._dj):
+            I, J = i + a, j + b
+            ok = (I >= 0) & (I < self.nx) & (J >= 0) & (J < self.ny)
+            np.maximum.at(self.h, (I[ok], J[ok]), z[ok])
+
+    def under(self, x, y, r: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Under a bead of radius ``r`` at each point: the mean and the highest top of the material there, and the
+        share of the bead over material (0: nothing; the mean and top are then -inf)."""
+        if r not in self._disk:
+            R = int(math.ceil(r / self.res))
+            di, dj = np.mgrid[-R:R + 1, -R:R + 1]
+            inside = (di * di + dj * dj) * self.res * self.res <= r * r + 1e-12
+            self._disk[r] = (di[inside], dj[inside])
+        di, dj = self._disk[r]
+        i = np.floor((np.asarray(x, dtype=float) - self.x0) / self.res).astype(np.int64)
+        j = np.floor((np.asarray(y, dtype=float) - self.y0) / self.res).astype(np.int64)
+        I, J = i[:, None] + di[None, :], j[:, None] + dj[None, :]
+        ok = (I >= 0) & (I < self.nx) & (J >= 0) & (J < self.ny)
+        cells = np.where(ok, self.h[np.clip(I, 0, self.nx - 1), np.clip(J, 0, self.ny - 1)], -np.inf)
+        fin = np.isfinite(cells)
+        n = fin.sum(axis=1)
+        mean = np.where(n > 0, np.where(fin, cells, 0.0).sum(axis=1) / np.maximum(n, 1), -np.inf)
+        return mean, cells.max(axis=1), n / cells.shape[1]
+
+
+def follow(m: FloorMap, pts, z, fl, first, h: float, w: float):
+    """A path of a layer (G-code XY ``pts``, heights ``z``, plastic share per segment ``fl`` of a layer ``h`` thick,
+    bead ``w`` wide) whose points lie in a first layer over a cut where ``first`` (per point, the tan of the cut's
+    tilt; NaN elsewhere) is a number. Those segments are cut into pieces at most :data:`STEP` long; each piece's
+    plastic follows the gap to the mean top of the material under its bead, and over cuts up to
+    :data:`LIFT_SLOPE` its nozzle stays :data:`CLEAR` of the material just under it. Returns
+    ``(pts, z, fl, raised)``: the new path and how many points were lifted off the material."""
+    pts, z, fl = np.asarray(pts, dtype=float), np.asarray(z, dtype=float), np.asarray(fl, dtype=float)
+    slope = np.asarray(first, dtype=float)
+    first = np.isfinite(slope)
+    on = first[:-1] | first[1:]
+    lift_ok = np.fmin(slope[:-1], slope[1:]) <= LIFT_SLOPE
+    L = np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))
+    k = np.where(on, np.maximum(1, np.ceil(L / STEP).astype(np.int64)), 1)
+    seg = np.repeat(np.arange(len(k)), k)
+    t = (np.arange(int(k.sum())) - np.repeat(np.cumsum(k) - k, k)) / k[seg]
+    P = np.vstack([pts[:-1][seg] + np.diff(pts, axis=0)[seg] * t[:, None], pts[-1:]])
+    Z = np.concatenate([z[:-1][seg] + np.diff(z)[seg] * t, z[-1:]])
+    F = fl[seg].copy()
+    on_s = on[seg]
+    lift_s = on_s & lift_ok[seg]
+    # which points are in a first layer themselves: one put in between, only when both ends are
+    pt = np.concatenate([np.where(t == 0, first[:-1][seg], first[:-1][seg] & first[1:][seg]), first[-1:]])
+    pt &= np.concatenate([np.fmin(slope[:-1], slope[1:])[seg] <= LIFT_SLOPE, [bool(slope[-1] <= LIFT_SLOPE)]])
+    own = F * h  # the gap the layer itself stands for
+    r = 0.5 * w
+    raised = 0
+    if not on_s.any():
+        return P, Z, F, raised
+    idx = np.nonzero(on_s)[0]
+    li = np.nonzero(lift_s)[0]
+    if len(li):  # the nozzle stays clear of a step's tip just under it, at each point and halfway to the next
+        clear = np.maximum(CLEAR_MIN, CLEAR * own[li])
+        _m, top_m, _s = m.under(0.5 * (P[li, 0] + P[li + 1, 0]), 0.5 * (P[li, 1] + P[li + 1, 1]), TIP_R)
+        pi = np.unique(np.concatenate([li, li + 1]))
+        _m, top_p, _s = m.under(P[pi, 0], P[pi, 1], TIP_R)
+        need = np.full(len(P), -np.inf)
+        need[pi] = top_p
+        np.maximum.at(need, li, top_m)
+        np.maximum.at(need, li + 1, top_m)
+        cl = np.zeros(len(P))
+        np.maximum.at(cl, li, clear)
+        np.maximum.at(cl, li + 1, clear)
+        need = np.where(pt, need + cl, -np.inf)  # only points of a first layer move
+        up = need > Z + 1e-4
+        raised = int(np.count_nonzero(up))
+        Z = np.where(up, need, Z)
+    mean, _top, share = m.under(0.5 * (P[idx, 0] + P[idx + 1, 0]), 0.5 * (P[idx, 1] + P[idx + 1, 1]), r)
+    # plastic for the gap between the nozzle and the mean top under the bead
+    gap = 0.5 * (Z[idx] + Z[idx + 1]) - mean
+    ok = (share >= 0.5) & (gap < AIR * own[idx]) & (h > 0)
+    new = np.clip(gap / max(h, 1e-9), LOW * F[idx], HIGH * F[idx])
+    F[idx] = np.where(ok, new, F[idx])
+    return P, Z, F, raised
 '''[1:]
 
 
@@ -3891,12 +6818,17 @@ import re
 import numpy as np
 
 _W = re.compile(r"([XYZEF])\s*([-+]?(?:\d+\.?\d*|\.\d+))")
+_HOMING = re.compile(r"G(28|29|39|380)\b")  # the printer moves the nozzle itself
+_MOVES = frozenset(("G0", "G1", "G2", "G3"))
 TOL = 0.2  # mm a travel may pass "into" the map (beads overlap, cells span a slope)
 #: around the nozzle (the cells beside the one under its centre, 0.2-0.3 mm away) a straight step down may
 #: be this much under printed plastic: on a tilted layer the bead just printed uphill is that much higher
 TIP_TOL = 0.5
 PLATE_CLEAR = 0.15  # mm: a travel lower than this would drag the nozzle on the plate (the first layer is 0.2 up)
+PLATE_SHARE = 0.75  # ... or lower than this share of a thinner first layer (0.1 mm on a 0.2 mm nozzle)
 PLATE_LIFT = 0.6  # mm: how high such a travel goes instead
+#: travels sampled at up to this many points are checked in plain Python
+_SHORT = 80
 
 
 def _fmt(v: float) -> str:
@@ -3932,13 +6864,14 @@ class _Map:
         np.maximum.at(self._h, (ix, iy), zs.astype(np.float32))
 
     def _idx(self, x, y):
-        ix = np.clip(np.floor((np.asarray(x) - self.lo) / self.res).astype(np.int64), 0, self.n - 1)
-        iy = np.clip(np.floor((np.asarray(y) - self.lo) / self.res).astype(np.int64), 0, self.n - 1)
+        top = self.n - 1  # np.minimum / np.maximum: np.clip's numbers, quicker
+        ix = np.minimum(np.maximum(np.floor((np.asarray(x) - self.lo) / self.res).astype(np.int64), 0), top)
+        iy = np.minimum(np.maximum(np.floor((np.asarray(y) - self.lo) / self.res).astype(np.int64), 0), top)
         return ix, iy
 
     def path(self, x0, y0, z0, x1, y1, z1):
         L = math.hypot(x1 - x0, y1 - y0)
-        k = max(2, int(L / (0.5 * self.res)) + 1)
+        k = max(2, int(L / (0.25 * self.res)) + 1)
         t = np.linspace(0.0, 1.0, k)
         return x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, z0 + (z1 - z0) * t
 
@@ -3947,6 +6880,9 @@ class _Map:
 
     def worst(self, x0, y0, z0, x1, y1, z1) -> tuple[float, float]:
         """(how far the path dips under plastic at worst, the highest plastic on it)."""
+        k = max(2, int(math.hypot(x1 - x0, y1 - y0) / (0.25 * self.res)) + 1)
+        if k <= _SHORT:
+            return self._worst_short(x0, y0, z0, x1, y1, z1, k)
         xs, ys, zs = self.path(x0, y0, z0, x1, y1, z1)
         ix, iy = self._idx(xs, ys)
         h = self.h[ix, iy]
@@ -3954,19 +6890,68 @@ class _Map:
             return -math.inf, -math.inf
         return float(np.max(h - zs)), float(np.max(h))
 
+    def _worst_short(self, x0, y0, z0, x1, y1, z1, k: int) -> tuple[float, float]:
+        """:meth:`worst` in plain Python for a short path: the same samples and cells (np.linspace(0, 1, k): i times
+        its step, the last exactly 1), without numpy's cost per call."""
+        item, lo, res, top_i = self.h.item, self.lo, self.res, self.n - 1
+        dx, dy, dz, step = x1 - x0, y1 - y0, z1 - z0, 1.0 / (k - 1)
+        dip = top = -math.inf
+        found = False
+        for i in range(k):
+            t = 1.0 if i == k - 1 else i * step
+            ix = math.floor((x0 + dx * t - lo) / res)
+            iy = math.floor((y0 + dy * t - lo) / res)
+            v = item(0 if ix < 0 else (top_i if ix > top_i else ix), 0 if iy < 0 else (top_i if iy > top_i else iy))
+            if v == -math.inf:
+                continue
+            found = True
+            d = v - (z0 + dz * t)
+            if d > dip:
+                dip = d
+            if v > top:
+                top = v
+        return (dip, top) if found else (-math.inf, -math.inf)
+
+    def _cell(self, x: float, y: float) -> tuple[int, int]:
+        """:meth:`_idx` of one point, in plain Python."""
+        top = self.n - 1
+        return (min(max(math.floor((x - self.lo) / self.res), 0), top),
+                min(max(math.floor((y - self.lo) / self.res), 0), top))
+
     def at(self, x, y) -> float:
-        ix, iy = self._idx(x, y)
+        ix, iy = self._cell(x, y)
         return float(self.h[ix, iy])
 
     def under_tip(self, x, y) -> float:
         """The highest plastic beside the cell under the nozzle's centre, under its flat tip (about 0.3 mm)."""
-        ix, iy = self._idx(x, y)
+        ix, iy = self._cell(x, y)
         return float(self.h[max(ix - 1, 0):ix + 2, max(iy - 1, 0):iy + 2].max())
+
+
+def _first_layer_z(lines: list[str], start_at: int) -> float | None:
+    """The height of the first plastic laid down from ``start_at`` on: the first layer's."""
+    z, absolute = None, True
+    for ln in lines[start_at:]:
+        code = ln.split(";", 1)[0].strip()
+        if not code:
+            continue
+        head = code.split(None, 1)[0].upper()
+        if head in ("G90", "G91"):
+            absolute = head == "G90"
+        elif head in ("G0", "G1") and absolute:
+            w = dict(_W.findall(code[2:]))
+            if "Z" in w:
+                z = float(w["Z"])
+            if z is not None and float(w.get("E", 0.0)) > 0 and ("X" in w or "Y" in w):
+                return z
+    return None
 
 
 def guard(lines: list[str], travel_lift: float, z_feed: str, start_at: int = 0) -> tuple[list[str], int]:
     """``lines`` with travels into printed plastic mended; how many were."""
     hm = _Map()
+    first = _first_layer_z(lines, start_at)
+    plate = PLATE_CLEAR if first is None or first <= 0 else min(PLATE_CLEAR, PLATE_SHARE * first)
     out: list[str] = []
     x = y = z = 0.0
     absolute, fixes = True, 0
@@ -3986,21 +6971,14 @@ def guard(lines: list[str], travel_lift: float, z_feed: str, start_at: int = 0) 
             cond -= 1
             if cond == 0:
                 pending_z, held = held, None
-        if head in ("G90", "G91"):
-            absolute = head == "G90"
-            out.append(ln)
-            continue
-        if head == "G92":
-            w = {k: float(v) for k, v in _W.findall(code[3:])}
-            x, y, z = w.get("X", x), w.get("Y", y), w.get("Z", z)
-            out.append(ln)
-            continue
-        if re.match(r"G(28|29|39|380)\b", head):
-            if "." not in head:  # G39.3 & co. check the nozzle where it is
+        if head not in _MOVES:
+            if head in ("G90", "G91"):
+                absolute = head == "G90"
+            elif head == "G92":
+                w = {k: float(v) for k, v in _W.findall(code[3:])}
+                x, y, z = w.get("X", x), w.get("Y", y), w.get("Z", z)
+            elif _HOMING.match(head) and "." not in head:  # G39.3 & co. check the nozzle where it is
                 z = 0.0  # the printer moved the nozzle itself (Bambu's clumping check presses it onto the plate)
-            out.append(ln)
-            continue
-        if head not in ("G0", "G1", "G2", "G3"):
             out.append(ln)
             continue
         w = {k: float(v) for k, v in _W.findall(code[2:])}
@@ -4042,7 +7020,7 @@ def guard(lines: list[str], travel_lift: float, z_feed: str, start_at: int = 0) 
         zt = pending_z if pending_z is not None and "Z" not in w else nz
         z_from = z
         dip, top = hm.worst(x, y, z_from, nx, ny, zt)
-        if dip > TOL or (e <= 0 and min(z_from, zt) < PLATE_CLEAR):  # into plastic, or along the plate itself
+        if dip > TOL or (e <= 0 and min(z_from, zt) < plate):  # into plastic, or along the plate itself
             safe = max(z_from, zt, top + travel_lift, PLATE_LIFT)
             fixes += 1
             if safe > z_from + 1e-9:
@@ -4225,11 +7203,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .scan import NUM, fmt, parse_words
+from .scan import NUM, fmt, parse_words, per_point
 
 #: the cell and its 8 neighbours (row 4 is the cell itself)
 NB_X = np.array([-1, -1, -1, 0, 0, 0, 1, 1, 1])
 NB_Y = np.array([-1, 0, 1, -1, 0, 1, -1, 0, 1])
+#: paths sampled at up to this many points are looked up in plain Python
+_SHORT = 48
 
 
 class RaisedMap:
@@ -4246,14 +7226,16 @@ class RaisedMap:
         self.h = None
         self._lazy: list = []
         self._lazy_n = 0
+        self.also: list = []  # finer maps fed with the same (the nozzle-tip check, the floor of first layers)
 
     def add(self, x, y, z) -> None:
         """A printed polyline (G-code XY; ``z`` one height or one per point)."""
         x = np.asarray(x, dtype=float).ravel()
         if not len(x):
             return
-        z = np.asarray(z, dtype=float)
-        self._lazy.append((x, np.asarray(y, dtype=float).ravel(), z if z.shape == x.shape else np.broadcast_to(z, x.shape)))
+        for m in self.also:
+            m.add(x, y, z)
+        self._lazy.append((x, np.asarray(y, dtype=float).ravel(), per_point(z, x.shape)))
         self._lazy_n += len(x)
         if self._lazy_n > 200000:
             self._flush()
@@ -4295,6 +7277,8 @@ class RaisedMap:
         if self.h is None:
             return None, None
         n = max(2, int(math.ceil(math.hypot(x1 - x0, y1 - y0) / (0.5 * self.res))) + 1)
+        if n <= _SHORT:
+            return self._max_along_short(x0, y0, x1, y1, n)
         t = np.linspace(0.0, 1.0, n)
         ix = np.floor((x0 + (x1 - x0) * t - self.lo) / self.res).astype(np.int64)
         iy = np.floor((y0 + (y1 - y0) * t - self.lo) / self.res).astype(np.int64)
@@ -4306,8 +7290,49 @@ class RaisedMap:
         wide, centre = float(v.max()), float(v[4].max())
         return (wide if np.isfinite(wide) else None), (centre if np.isfinite(centre) else None)
 
+    def _max_along_short(self, x0: float, y0: float, x1: float, y1: float, n: int):
+        """:meth:`max_along_both` for a short path, in plain Python (the same samples and cells, without numpy's
+        cost per call: most travels are a few millimetres)."""
+        lo, res, N, h = self.lo, self.res, self.n, self.h
+        dx, dy, step = x1 - x0, y1 - y0, 1.0 / (n - 1)  # np.linspace(0, 1, n): i * step, the last exactly 1
+        cells = {}
+        for i in range(n):
+            t = 1.0 if i == n - 1 else i * step
+            cells[(math.floor((x0 + dx * t - lo) / res), math.floor((y0 + dy * t - lo) / res))] = None
+        ixs = [c[0] for c in cells]
+        iys = [c[1] for c in cells]
+        if max(ixs) + 2 <= 0 or max(iys) + 2 <= 0 or min(ixs) - 1 >= N or min(iys) - 1 >= N:
+            return None, None
+        item, wide, centre, seen = h.item, -math.inf, -math.inf, set()
+        for ix, iy in cells:
+            if 0 <= ix < N and 0 <= iy < N:
+                v = item(ix, iy)
+                if v > centre:
+                    centre = v
+            for jx in (ix - 1, ix, ix + 1):
+                if not 0 <= jx < N:
+                    continue
+                for jy in (iy - 1, iy, iy + 1):
+                    if 0 <= jy < N and (jx, jy) not in seen:
+                        seen.add((jx, jy))
+                        v = item(jx, jy)
+                        if v > wide:
+                            wide = v
+        return (wide if math.isfinite(wide) else None), (centre if math.isfinite(centre) else None)
+
     def max_along(self, x0: float, y0: float, x1: float, y1: float) -> float | None:
         return self.max_along_both(x0, y0, x1, y1)[0]
+
+    def max_near(self, x, y) -> np.ndarray:
+        """The highest material within a cell of each point, as :meth:`max_along` (-inf: none)."""
+        self._flush()
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        if self.h is None:
+            return np.full(x.shape, -np.inf)
+        jx = np.floor((x - self.lo) / self.res).astype(np.int64)[:, None] + NB_X[None, :]
+        jy = np.floor((y - self.lo) / self.res).astype(np.int64)[:, None] + NB_Y[None, :]
+        ok = (jx >= 0) & (jx < self.n) & (jy >= 0) & (jy < self.n)
+        return np.where(ok, self.h[np.clip(jx, 0, self.n - 1), np.clip(jy, 0, self.n - 1)], -np.inf).max(axis=1)
 
 
 @dataclass
@@ -4342,8 +7367,13 @@ class State:
                 self.cmd_z, self.real_z = w["Z"], None
 
     def moved(self, end, w: dict | None = None) -> None:
-        """Orca's move to ``end`` is done (its own E, when ``w`` is given)."""
-        self.x, self.y, self.cmd_z = float(end[0]), float(end[1]), float(end[2])
+        """Orca's move to ``end`` is done (its own E, when ``w`` is given). With ``w`` only the axes the line
+        names move: after a printer block Orca's idea of X, Y (the park spot) is not where the nozzle is (R73)."""
+        if w is None or "X" in w:
+            self.x = float(end[0])
+        if w is None or "Y" in w:
+            self.y = float(end[1])
+        self.cmd_z = float(end[2])
         if w is not None and "E" in w:
             self.e = self.e + w["E"] if self.relative_e else w["E"]
 
@@ -4379,6 +7409,8 @@ def simplify(P: np.ndarray, fl: np.ndarray, tol: float = 0.02, ftol: float = 0.0
     n = len(P)
     if n <= 2:
         return list(range(n))
+    if n <= _SIMPLIFY_PY:
+        return _simplify_py(P, fl, tol, ftol)
     keep = np.zeros(n, dtype=bool)
     keep[0] = keep[-1] = True
     fl = np.asarray(fl, dtype=float).tolist()  # plain floats: the same numbers, far quicker one by one
@@ -4407,6 +7439,57 @@ def simplify(P: np.ndarray, fl: np.ndarray, tol: float = 0.02, ftol: float = 0.0
             keep[a + 1 + k] = True
             stack += [(a, a + 1 + k), (a + 1 + k, b)]
     return np.nonzero(keep)[0].tolist()
+
+
+#: paths up to this many points are simplified in plain Python: the same arithmetic, the same points kept, without
+#: numpy's cost per call (most paths are short; checked against the numpy version on every path of a real print)
+_SIMPLIFY_PY = 200
+
+
+def _simplify_py(P, fl, tol: float, ftol: float) -> list[int]:
+    n = len(P)
+    pts = P.tolist() if isinstance(P, np.ndarray) else [list(p) for p in P]
+    keep = [False] * n
+    keep[0] = keep[-1] = True
+    fl = np.asarray(fl, dtype=float).tolist()
+    if len(fl) >= n - 1:
+        ref = fl[0]
+        for k in range(1, n - 1):
+            if abs(fl[k] - ref) > ftol * max(abs(ref), 1e-9):
+                keep[k], ref = True, fl[k]
+    marks = [i for i in range(n) if keep[i]]
+    stack = list(zip(marks[:-1], marks[1:]))
+    sqrt = math.sqrt
+    while stack:
+        a, b = stack.pop()
+        if b - a < 2:
+            continue
+        ax, ay, az = pts[a]
+        dx, dy, dz = pts[b][0] - ax, pts[b][1] - ay, pts[b][2] - az
+        L = sqrt(dx * dx + dy * dy + dz * dz)
+        best, bk = -1.0, a + 1
+        if L < 1e-12:
+            for i in range(a + 1, b):
+                p = pts[i]
+                qx, qy, qz = p[0] - ax, p[1] - ay, p[2] - az
+                d = sqrt(qx * qx + qy * qy + qz * qz)
+                if d > best:
+                    best, bk = d, i
+        else:
+            ux, uy, uz = dx / L, dy / L, dz / L
+            for i in range(a + 1, b):
+                p = pts[i]
+                qx, qy, qz = p[0] - ax, p[1] - ay, p[2] - az
+                t = qx * ux + qy * uy + qz * uz
+                t = 0.0 if t < 0.0 else (L if t > L else t)  # np.clip(t, 0, L)
+                rx, ry, rz = qx - t * ux, qy - t * uy, qz - t * uz
+                d = sqrt(rx * rx + ry * ry + rz * rz)
+                if d > best:  # the first of equal distances, as np.argmax
+                    best, bk = d, i
+        if best > tol:
+            keep[bk] = True
+            stack += [(a, bk), (bk, b)]
+    return [i for i in range(n) if keep[i]]
 
 
 _BEAD_K = 1.0 - math.pi / 4.0  # Orca's bead: a rectangle with rounded sides, width - height * K across
@@ -4482,6 +7565,151 @@ def _feed_only(code: str) -> str | None:
 '''[1:]
 
 
+# ===== nonplanar_orca/gcode/orca_zaa.py =============================================================
+_SOURCES['nonplanar_orca.gcode.orca_zaa'] = r'''
+"""Orca's own Z contouring (``zaa_enabled``) in the plugin's layers.
+
+Orca moves points of top surfaces and walls up or down inside a layer (``G1 X.. Y.. Z.. E..``), by what a ray
+from its flat layer finds on the model, and cuts or adds plastic to match. In the plugin's tilted, conical,
+conformal and spherical layers that measure is wrong: the layer isn't flat, and the plugin reads a move's Z as a
+height in its own layer space. Real Orca 2.5.3 on the test-kit dome (conformal): one top surface came out 0.03 mm
+over the layer below, with a third of its plastic (R63).
+
+So, where the plugin bends the layer, such moves go back to their layer, with Orca's plastic from before its
+shift; the plugin's own Z contouring (``contouring.plugin_layers``) follows the real top there. Where the field
+leaves the layer flat (below a cut plane, Flat + extras) Orca's shifts are right and kept.
+
+Orca's plastic rule for a contoured move is not documented; on the dome it follows the thickness at the move's
+end (``t / h``) except on the first and last move of a contoured stretch. So a stretch gets the plastic per mm of
+the plain moves beside it in the same path, and only a stretch with none falls back to ``h / t``.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+from .scan import cumlen, moves_points
+
+#: Orca's shifts: up by at most its thinnest layer (``zaa_min_z``, + 0.03 it allows), down by less than a
+#: layer; ironing up to a layer and down to a layer + 0.1 mm. Lifts are higher than a layer.
+_DOWN_EXTRA, _EPS = 0.1, 5e-4
+
+
+def level(rw) -> dict[int, float]:
+    """Put Orca's contoured moves in the plugin's bent layers back on their layer (``rw.mv`` start / end Z, in
+    place). Returns the plastic factor per move index for the extrusions among them."""
+    mv, ann, s = rw.mv, rw.ann, rw.s
+    n = len(mv.line)
+    if not n:
+        return {}
+    xy = np.abs(mv.end[:, :2] - mv.start[:, :2]).max(axis=1) > 1e-9
+    # a chain: from a shifted move with its own Z to the first move that sets another Z (its end kept): the moves
+    # between have no Z, so they are at the shifted height too (a wipe, an unlifted hop)
+    chains: list[dict] = []
+    cur = None
+    for k in range(n):
+        if mv.relative[k]:
+            cur = None
+            continue
+        w = mv.words[k]
+        if "Z" not in w:
+            if cur is not None:
+                cur["ks"].append(k)
+                cur["end"].append(True)
+            continue
+        a = ann[int(mv.line[k])]
+        o = rw.tf(a.obj)
+        lz = a.layer_z + s.z_offset
+        dz = float(mv.end[k, 2]) - lz
+        h = max(a.height, 1e-3)
+        shifted = (o is not None and o.z_of is not None and not a.support and xy[k] and mv.de[k] != 0
+                   and _EPS < abs(dz) and -(h + _DOWN_EXTRA) - 1e-3 <= dz <= h + 1e-3)
+        if shifted and (cur is None or cur["lz"] != lz or cur["obj"] != a.obj):
+            cur = {"ks": [], "end": [], "lz": lz, "h": h, "obj": a.obj, "o": o, "a": a}
+            chains.append(cur)
+        if cur is not None:
+            cur["ks"].append(k)
+            cur["end"].append(shifted)
+        if not shifted:
+            cur = None
+    if not chains:
+        return {}
+    olds = {k: float(mv.end[k, 2]) for c in chains for k, e in zip(c["ks"], c["end"]) if e}
+    factors: dict[int, float] = {}
+    for c in chains:
+        if _flat_here(c["o"], c["a"], mv, c["ks"], c["lz"], c["h"]):
+            continue  # Orca's measure is right here: as it wrote it
+        ks, lz = c["ks"], c["lz"]
+        for i, k in enumerate(ks):
+            if i:
+                mv.start[k, 2] = lz
+            if c["end"][i]:
+                mv.end[k, 2] = lz
+        run: list[int] = []  # one path's contoured extrusions in a row
+        for k in ks + [-1]:
+            ext = k >= 0 and bool(xy[k]) and mv.de[k] > 0
+            if (ext and run and k == run[-1] + 1
+                    and ann[int(mv.line[k])].feature == ann[int(mv.line[run[0]])].feature):
+                run.append(k)
+                continue
+            if run:
+                factors.update(_plastic(rw, run, olds, xy, lz, c["h"]))
+            run = [k] if ext else []
+    return factors
+
+
+def _length(mv, ks) -> np.ndarray:
+    K = np.asarray(ks, dtype=np.int64)
+    P, cnt = moves_points(mv.arc[K], mv.ij[K], mv.start[K], mv.end[K], 1e9)
+    out, i = np.empty(len(K)), 0
+    for j, c in enumerate(cnt.tolist()):
+        out[j] = float(cumlen(P[i:i + c])[-1])
+        i += c
+    return out
+
+
+def _plastic(rw, run, olds, xy, lz, h) -> dict[int, float]:
+    """The plastic factor of a contoured stretch of one path: the plain moves' beside it, per mm."""
+    mv, ann = rw.mv, rw.ann
+    a = ann[int(mv.line[run[0]])]
+    L = _length(mv, run)
+    per_mm = []
+    for k in (run[0] - 1, run[-1] + 1):
+        if not (0 <= k < len(mv.line)) or k in olds or not xy[k] or mv.de[k] <= 0 or mv.relative[k]:
+            continue
+        b = ann[int(mv.line[k])]
+        if b.obj != a.obj or b.feature != a.feature or b.layer != a.layer or abs(mv.start[k, 2] - mv.end[k, 2]) > _EPS:
+            continue
+        lk = float(_length(mv, [k])[0])
+        if lk > 0.05:
+            per_mm.append(float(mv.de[k]) / lk)
+    out = {}
+    if per_mm:
+        epm = float(np.mean(per_mm))
+        for k, lk in zip(run, L.tolist()):
+            out[k] = epm * lk / float(mv.de[k])
+    else:
+        for k in run:
+            out[k] = h / max(h + olds.get(k, lz) - lz, 0.2 * h)
+    rw.bump("orca_contours_leveled", len(run))
+    return out
+
+
+def _flat_here(o, a, mv, ks, lz, h) -> bool:
+    """Whether the plugin's field leaves these moves' layer flat (its layer space is the real one there)."""
+    off = o.offsets.get(a.obj[2], (0.0, 0.0)) if o.offsets else (0.0, 0.0)
+    K = np.asarray(ks, dtype=np.int64)
+    x = np.concatenate([mv.start[K, 0], mv.end[K, 0]]) - off[0]
+    y = np.concatenate([mv.start[K, 1], mv.end[K, 1]]) - off[1]
+    try:
+        top = np.asarray(o.z_of(x, y, np.full_like(x, lz)), dtype=float)
+        low = np.asarray(o.z_of(x, y, np.full_like(x, lz - h)), dtype=float)
+    except Exception:
+        return False
+    return bool(np.all(np.abs(top - lz) < 1e-3) and np.all(np.abs(low - (lz - h)) < 1e-3))
+'''[1:]
+
+
 # ===== nonplanar_orca/gcode/rewrite.py ==============================================================
 _SOURCES['nonplanar_orca.gcode.rewrite'] = r'''
 """Rewrite Orca's G-code into non-planar G-code.
@@ -4512,11 +7740,11 @@ import shapely
 import shapely.affinity
 
 from ..notify import trace
-from . import extras, guard, supports
+from . import above, extras, floor, guard, orca_zaa, supports, tip
 from .match import first_layer_boxes, match_labels, place
 from .motion import RaisedMap, State, bead_ratio, drop_idle_primes, hold, simplify
-from .scan import (Ann, NUM, annotate, cumlen, fmt, is_stop, move_points, moves_points, parse_words, rebuild,
-                   scan_moves, strip_z)
+from .scan import (Ann, NUM, annotate, cumlen, fmt, is_stop, move_points, moves_points, parse_words, per_point,
+                   rebuild, scan_moves, strip_z)
 from .settings import MachineSettings, ObjectTransform
 
 #: the first line of every file we wrote (Orca can post-process a Bambu file twice)
@@ -4540,13 +7768,14 @@ class Mapped:
     """A field move mapped to real space: points (G-code XY), real Z per point,
     plastic factor per segment, Orca's layer value at its start."""
 
-    __slots__ = ("pts", "z", "fl", "phi0", "ins", "idle", "bad", "zc", "seg")
+    __slots__ = ("pts", "z", "fl", "phi0", "ins", "idle", "bad", "zc", "seg", "first")
 
     def __init__(self, pts, z, fl, phi0, seg=None):
         self.pts, self.z, self.fl, self.phi0 = pts, z, fl, phi0
         self.seg = seg  # XY length of each segment
         self.ins = self.idle = self.bad = None  # support moves: inside the part, holding nothing up, in a gap
         self.zc = None  # support moves: the heights Orca planned them at
+        self.first = None  # points in a first layer over a cut plane: tan of the cut's tilt, NaN elsewhere (R77)
 
 
 class GcodeRewriter:
@@ -4562,9 +7791,13 @@ class GcodeRewriter:
         self.label_tf: dict[tuple[str, int], ObjectTransform] = {}
         self.warnings: list[str] = []
         self.stats: dict[str, float] = {"moves_remapped": 0, "shells_inserted": 0, "travels_lifted": 0}
+        self.zaa_flow: dict[int, float] = {}  # Orca's contoured moves put back on the layer: their plastic factor
         self.max_z_written = -math.inf
         self.min_z_written = math.inf
         self.worst_dip = 0.0
+        self.fan_over: dict[float, int] = {}  # layer z -> part fan %, over printed arcs or waves
+        self.temp_over: dict[float, float] = {}  # layer z -> degrees cooler, over printed arcs or waves
+        self._nozzle_temp = 0.0  # Orca's last nozzle temperature (M104/M109 S), deg C
 
     def bump(self, key: str, n: float = 1) -> None:
         self.stats[key] = self.stats.get(key, 0) + n
@@ -4586,12 +7819,20 @@ class GcodeRewriter:
     def rewrite(self, text: str) -> str:
         self.calibrate(text.splitlines())
         mv = self.mv
+        self.zaa_flow = orca_zaa.level(self)  # Orca's Z contouring: back on the layer where the plugin bends it
+        n_slow = above.slow(self)  # the paths over printed arcs or waves: slower (R98)
+        if n_slow:
+            self.bump("paths_slowed_over_overhangs", n_slow)
+        self.fan_over = above.fan_layers(self)
+        self.temp_over = above.temp_layers(self)  # layer z -> degrees cooler (the overhang's layers and those above)
         self._snap_insertions()
         self.extrusions = np.nonzero((mv.de > 0) & (np.abs(mv.end[:, :2] - mv.start[:, :2]).max(axis=1) > 1e-9))[0]
         self._tools_of_lines()
         self._collect_changes()
         self._fan = None
+        self._fan_now = None  # the part fan line in force in the output (Orca's or the plugin's; None: none yet)
         self.tower_top = -math.inf  # the prime tower's top, as printed so far
+        self.floor = self._floor_map()
         self.pre = self._map_moves()
         has_support = any(a.support for a in self.ann)
         self.sup_idle: set[int] = supports.idle_structures(self) if has_support else set()
@@ -4951,7 +8192,8 @@ class GcodeRewriter:
         """A travel the plugin lifts or makes on its own (after support it left out): retracted as Orca
         does for one that long, when the filament isn't already pulled back (it strings otherwise)."""
         s = self.s
-        if self.st.retracted or run <= s.retract_min_travel or not (s.retract_length > 0 or s.firmware_retract):
+        if self.st.retracted or self.held_prime > 0 or run <= s.retract_min_travel \
+                or not (s.retract_length > 0 or s.firmware_retract):  # (held: Orca's retraction is still on)
             return moves
         self.bump("travels_retracted")
         return [self._retract()] + moves + [self._unretract()]
@@ -5023,10 +8265,19 @@ class GcodeRewriter:
             OFF, HALF, SUP, FLAT = ([it[j] for it in items] for j in (1, 2, 3, 4))
             OFF = np.repeat(np.asarray(OFF, dtype=float), n, axis=0)
             XO, YO = P[:, 0] - OFF[:, 0], P[:, 1] - OFF[:, 1]
+            BEAD = np.repeat(np.asarray(HALF, dtype=float), n)  # half of each move's own thickness
+            HALF = BEAD  # how far under the move its outline was sliced
+            if o.layer_h_at is not None:  # a bridge as thick as the nozzle was sliced at its layer's middle (R80)
+                HALF = np.minimum(BEAD, 0.5 * np.asarray(o.layer_h_at(PHI), dtype=float))
             if o.z_of_owned is not None:
-                Z = np.asarray(o.z_of_owned(XO, YO, PHI, PHI - np.repeat(HALF, n)), dtype=float)
+                Z = np.asarray(o.z_of_owned(XO, YO, PHI, PHI - HALF), dtype=float)
             else:
                 Z = np.asarray(o.z_of(XO, YO, PHI), dtype=float)
+            FIRST = None
+            if o.first_over is not None and self.floor is not None:
+                FIRST = np.asarray(o.first_over(XO, YO, PHI, PHI - HALF), dtype=float)
+                if not np.isfinite(FIRST).any():
+                    FIRST = None
             flat = np.repeat(np.asarray(FLAT, dtype=bool), n)
             ZC = Z  # the heights the support checks use
             if flat.any() and o.support_z_of is not None:  # flat supports: the flat base layers
@@ -5056,7 +8307,7 @@ class GcodeRewriter:
                     # has its top on the part's underside and is not in the part
                     # (only where Orca planned it on the real part, at its own heights: elsewhere the heights are
                     # mapped and the nozzle's own height is the one that must stay out)
-                    zmid = zo - np.repeat(np.asarray(HALF, dtype=float), n)[idx] if o.support_reslice else zo
+                    zmid = zo - BEAD[idx] if o.support_reslice else zo
                     ins[idx] = np.asarray(o.inside(XO[idx], YO[idx], zmid), dtype=bool)
                 if o.support_needed is not None:
                     idle[idx] = ~np.asarray(o.support_needed(XO[idx], YO[idx], zo), dtype=bool)
@@ -5071,6 +8322,8 @@ class GcodeRewriter:
                 m = Mapped(P[s0:e0], Z[s0:e0], FL[seg_off:seg_off + (e0 - s0 - 1)], float(PHI[s0]),
                            SEG[seg_off:seg_off + (e0 - s0 - 1)])
                 seg_off += e0 - s0 - 1
+                if FIRST is not None and not s_ and np.isfinite(FIRST[s0:e0]).any():
+                    m.first = FIRST[s0:e0]
                 if s_:
                     m.ins, m.idle, m.bad = ins[s0:e0], idle[s0:e0], bad[s0:e0]
                     m.zc = ZC[s0:e0]  # Orca's planned height (re-sliced trees: the real height it planned for)
@@ -5104,13 +8357,21 @@ class GcodeRewriter:
         self.st = st = State(relative_e=self.s.relative_e)
         self.obstacles: list = []
         self.raised = RaisedMap()
+        self.tip = self._tip_map()
+        self.raised.also = [m for m in (self.tip, self.floor) if m is not None]
+        floor_layer = None
         self.printed: list | None = [] if any(a.support for a in ann) else None
+        self._steps: dict = {}  # per Orca layer: [step, height] of the flat support pieces printed in it so far
         self.want_f = self.out_f = None
         self.skip_from: tuple | None = None  # where the nozzle really is while Orca's left-out support is skipped
+        self.clip_wait: tuple | None = None  # skip_from, when it is the clip's (moves left out where the part waits)
+        self.held_prime = 0.0  # Orca's push-back after a retraction, held while the nozzle waits there
         self.started = False  # past the printer's start G-code (the first object label)
         self.z_unknown = False  # the printer moved the nozzle itself (G39...): the next Z line runs as written
         self.z_floor = None  # ... but not below this
         self.cond_depth, self.cond_from = 0, None  # inside a block the printer runs only if a flag is set
+        temp_layer, temp_drop = None, 0.0  # the layer whose nozzle temperature was last set; how much cooler
+        fan_layer, fan_on = None, False  # the layer (z) whose fan was last set; the fan is set over an overhang's layers
         # flat material matters only to travels planned over it
         need_raised = any(o.z_of is not None or o.shells_after_z or o.wave is not None or o.obstacles_after_z
                           for o in self.transforms)
@@ -5122,10 +8383,42 @@ class GcodeRewriter:
                 trace(f"G-code rewrite {100.0 * li / len(lines):.0f} % ({li} of {len(lines)} lines, "
                       f"{time.monotonic() - t0:.0f} s)")
             self.li, a = li, ann[li]
+            if self.floor is not None and a.layer != floor_layer:  # what the last layer printed is floor now
+                self.floor.commit()
+                floor_layer = a.layer
             if not self.started and raw.startswith("; printing object"):
                 self.started = True
+            if self.fan_over and self.started and round(a.layer_z, 3) != fan_layer:  # (at the layer's Z tag)
+                fan_layer = round(a.layer_z, 3)
+                pct = self.fan_over.get(fan_layer)
+                if pct is not None:  # the layers over an overhang printed as arcs or waves: the fan as set for them
+                    out.append(f"M106 S{int(round(pct * 2.55))} ; non-planar: part fan over the overhang's arcs or waves"
+                               if pct else "M107 ; non-planar: no part fan over the overhang's arcs or waves")
+                    self._fan_now = out[-1].split(";", 1)[0].strip()
+                    fan_on = True
+                elif fan_on:
+                    out.append(self._fan or "M107")  # Orca's fan again
+                    self._fan_now = self._fan or "M107"
+                    fan_on = False
+            if self.temp_over and self.started and round(a.layer_z, 3) != temp_layer:
+                temp_layer = round(a.layer_z, 3)
+                d = self.temp_over.get(temp_layer, 0.0) if self._nozzle_temp > 0 else 0.0
+                if d != temp_drop:  # the overhang's layers and those over it: a cooler nozzle (R115)
+                    out.append(f"M104 S{self._nozzle_temp - d:.0f} ; non-planar: "
+                               + (f"nozzle {d:g} C cooler over the overhang's arcs or waves" if d else
+                                  "Orca's nozzle temperature again"))
+                    temp_drop = d
             k = self.k_of_line.get(li)
             if k is None:
+                if temp_drop or self.temp_over:
+                    tc = raw.split(";", 1)[0].strip()
+                    tm = re.match(r"M10[49]\b(?!.*\bT[1-9])(.*?)\bS\s*(\d+\.?\d*)", tc, re.I) if tc[:3].upper() == "M10" else None
+                    if tm is not None and float(tm.group(2)) > 0:
+                        self._nozzle_temp = float(tm.group(2))
+                        if temp_drop:  # Orca sets its temperature in a cooled layer: keep it that much cooler
+                            out.append(f"{tc[:tm.start(2)]}{self._nozzle_temp - temp_drop:.0f}{tc[tm.end(2):]}"
+                                       " ; non-planar: cooler over the overhang")
+                            continue
                 if li in all_stops:  # a section of an object ends: what goes in it (its filament), or all that's left
                     self._insert_after(out, a, last=li in last_stop, tool=self._tool_line[li])
                     out.append(raw)
@@ -5136,6 +8429,10 @@ class GcodeRewriter:
                     if head == "M107" or head == "M106" and not re.search(r"\bP[1-9]", code, re.I):
                         if self.cond_depth == 0:
                             self._fan = code  # the part fan: set back after a filament change the plugin adds
+                            if fan_on:
+                                out.append("; " + raw.lstrip("; ") + " ; non-planar: Orca's fan, held over the overhang")
+                                continue
+                            self._fan_now = code
                     if head == "M622" and re.match(r"M622\s+J", code, re.I):
                         if self.cond_depth == 0:  # the printer may skip what follows (timelapse off...)
                             self.cond_from = (st.x, st.y, st.cmd_z, st.real_z)
@@ -5201,11 +8498,35 @@ class GcodeRewriter:
                 self.tower_top = max(self.tower_top, float(mv.end[k][2]))
             if need_raised and not field and de > 0:
                 self._record_planar(k, a)
+            if (de < 0 and not field and self.held_prime > 0 and self.clip_wait is not None
+                    and self.clip_wait == self.skip_from and not self._moves_xy(k) and "Z" not in w):
+                # Orca retracts again, still where moves are left out: the push-back held for it was never given
+                rest = self._cancel_retraction(de)
+                if rest < -1e-9:
+                    self._emit(out, [rebuild("G1", e_word=st.emit_e(rest, de), feed=self.s.retract_speed * 60.0)])
+                else:
+                    st.emit_e(0.0, de)
+                continue
+            if (de > 0 and not field and self.clip_wait is not None and self.clip_wait == self.skip_from
+                    and not self._moves_xy(k) and "Z" not in w):
+                # Orca pushes the filament back after its travel, but the nozzle still waits where moves were left
+                # out: held until the one travel from there is done (one retraction for the stretch, not two)
+                st.emit_e(0.0, de)
+                self.held_prime += de
+                st.retracted = True
+                continue
             if self.skip_from is not None and not field and self._moves_xy(k):
                 if de < 0:  # the wipe after the left-out support: its retraction only
                     self._emit(out, self._skip(k, de))
                     continue
-                self._emit(out, self._resume())
+                left = extras.clip_state(self, k, o, a) if o is not None and o.clip_by_z else None
+                if left == "whole" or (de == 0 and self.clip_wait is not None and self.clip_wait == self.skip_from):
+                    # still left out, or Orca's travel on from there: the nozzle waits; one travel later
+                    self._emit(out, self._skip(k, de, "moves_clipped"))
+                    self.clip_wait = self.skip_from
+                    continue
+                if left != "part" or o.helical is not None:  # (a part left out: the clip travels from the wait)
+                    self._emit(out, self._resume())
             if o is not None and not field:
                 handled = extras.planar_move(self, k, o, a, raw)
                 if handled is not None:
@@ -5348,12 +8669,18 @@ class GcodeRewriter:
         if self.printed is not None:
             self.record(a.layer, ap[:, 0], ap[:, 1], e[2], False)
 
-    def record(self, layer: int, x, y, z, support: bool) -> None:
-        """What was printed, per layer (for support printed in the air)."""
+    def record(self, layer: int, x, y, z, support: bool, flat: bool = False) -> None:
+        """What was printed, per layer (for support printed in the air). ``flat``: a piece of support the plugin
+        prints flat itself; several go into one Orca layer one above the other (above a cut, before the tilted
+        layers reach them), so each new height is a step of its own in that layer: a piece stands on the ones
+        printed before it (R78). Whatever the layer prints after it belongs to that step too."""
         if self.printed is not None:
             x = np.asarray(x, dtype=float).ravel()
-            self.printed.append((layer, x, np.asarray(y, dtype=float).ravel(),
-                                 np.broadcast_to(np.asarray(z, dtype=float), x.shape), support))
+            z = per_point(z, x.shape)
+            step = self._steps.setdefault(layer, [0, None])
+            if flat and len(z) and (step[1] is None or abs(float(z[0]) - step[1]) > 0.05):
+                step[0], step[1] = min(step[0] + 1, 9999), float(z[0])
+            self.printed.append((layer + 1e-4 * step[0], x, np.asarray(y, dtype=float).ravel(), z, support))
 
     def _emit(self, out: list[str], lines: list[str], fix: bool = True, track: bool = True,
               original: str | None = None) -> None:
@@ -5447,6 +8774,10 @@ class GcodeRewriter:
         # only a line that names X or Y moves sideways (after a block the printer may have skipped,
         # Orca's idea of where the nozzle is and ours differ: a Z-only line is still Z only)
         has_xy = ("X" in w or "Y" in w) and (abs(tgt[0] - st.x) > 1e-9 or abs(tgt[1] - st.y) > 1e-9)
+        if mv.arc[k] and not has_xy and de <= 0 and "Z" in w and tgt[2] > st.z + 1e-6:
+            straight = self._spiral_lift(k, tgt, w)
+            if straight is not None:
+                return straight
         if st.real_z is None:
             lifted = self._over_obstacles(tgt, w, line, has_xy, de) or self._over_raised(tgt, w, line, has_xy, de)
             if lifted is not None:
@@ -5510,6 +8841,27 @@ class GcodeRewriter:
             if ztop + lift > z_now + 1e-6 and foot.intersects(seg):
                 need = ztop + lift if need is None else max(need, ztop + lift)
         return need
+
+    def _spiral_lift(self, k: int, tgt, w: dict) -> list[str] | None:
+        """Bambu's spiral lift (Orca's z_hop_types Spiral Lift: a turn of about 1.2 mm round the nozzle while it
+        rises): straight up instead where the turn would pass through material printed higher than it (curved
+        bottoms, raised neighbours; R68)."""
+        st, mv = self.st, self.mv
+        ij = mv.ij[k]
+        if self.raised.h is None and not self.raised._lazy or not (math.isfinite(ij[0]) or math.isfinite(ij[1])):
+            return None
+        p = move_points(int(mv.arc[k]), ij, (st.x, st.y), (st.x, st.y), 0.25)
+        along = cumlen(p)
+        if along[-1] <= 1e-9:
+            return None
+        z = st.z + (float(tgt[2]) - st.z) * along / along[-1]
+        if not np.any(self.raised.max_near(p[:, 0], p[:, 1]) > z + 0.05):
+            return None
+        st.moved(tgt, w)
+        st.real_z = None  # up to Orca's height, over where the nozzle was
+        self.bump("spiral_lifts_straight")
+        return [self._zmove(float(tgt[2]), "straight up: the printer's spiral lift would pass through material "
+                                           "printed higher")]
 
     def _over_raised(self, tgt, w, line, has_xy, de) -> list[str] | None:
         """A planar travel or wipe crossing material printed higher: over it."""
@@ -5612,30 +8964,54 @@ class GcodeRewriter:
         if de > 0:
             st.emit_e(0.0, de)  # Orca's E moves on, ours doesn't
             self.bump(key)
-        elif de < 0:  # a wipe: keep the retraction it does
-            out.append(rebuild("G1", e_word=st.emit_e(de, de), feed=1800.0))
+        elif de < 0:  # a wipe: keep the retraction it does (less a push-back held for it)
+            rest = self._cancel_retraction(de)
+            if rest < -1e-9:
+                out.append(rebuild("G1", e_word=st.emit_e(rest, de), feed=1800.0))
+            else:
+                st.emit_e(0.0, de)
         if self.skip_from is None:
             self.skip_from = (st.x, st.y)
         st.moved(self.mv.end[k])
         return out
 
-    def _resume(self) -> list[str]:
-        """After skipped support: one straight travel, over everything printed,
-        to where Orca's next move starts (not along the support's lines)."""
+    def _resume(self, to: tuple | None = None) -> list[str]:
+        """After skipped support (or moves left out where the part waits): one straight travel, over everything
+        printed, to where Orca's next move starts (not along the support's lines), or to ``to``."""
         sk, self.skip_from = self.skip_from, None
         st, s = self.st, self.s
-        if sk is None or math.hypot(st.x - sk[0], st.y - sk[1]) < 1e-6:
-            return []
+        tx, ty = to if to is not None else (st.x, st.y)
+        if sk is None or math.hypot(tx - sk[0], ty - sk[1]) < 1e-6:
+            return self._release_prime()
         cur = st.real_z if st.real_z is not None else st.cmd_z
         safe = cur
-        need = self.raised.max_along(sk[0], sk[1], st.x, st.y)
+        need = self.raised.max_along(sk[0], sk[1], tx, ty)
         if need is not None:
             safe = max(safe, need + s.travel_lift)
         out = [self._zmove(safe)] if safe > cur + 1e-6 else []
         st.real_z = safe if st.real_z is not None or safe > st.cmd_z + 1e-6 else None
-        out.append(rebuild("G1", st.x, st.y, feed=s.travel_speed * 60.0))
+        out.append(rebuild("G1", tx, ty, feed=s.travel_speed * 60.0))
         self.bump("support_travels_skipped")
-        return self._retracted_travel(out, math.hypot(st.x - sk[0], st.y - sk[1]))
+        return self._retracted_travel(out, math.hypot(tx - sk[0], ty - sk[1])) + self._release_prime()
+
+    def _cancel_retraction(self, de: float) -> float:
+        """Orca's retraction ``de`` while a push-back is held (see ``held_prime``): the two cancel, as the
+        filament was never pushed back. What is left of the retraction to write (0 or less)."""
+        take = min(self.held_prime, -de)
+        self.held_prime -= take
+        if self.held_prime < 1e-9:
+            self.held_prime = 0.0
+        self.st.retracted = True
+        return de + take
+
+    def _release_prime(self) -> list[str]:
+        """Orca's push-back held while the nozzle waited (see ``held_prime``), now it is where Orca prints."""
+        if self.held_prime <= 0:
+            return []
+        q, self.held_prime = self.held_prime, 0.0
+        self.st.retracted = False
+        return [f"G1 {self.st.emit_e(q, 0.0)} F{fmt(self.s.deretract_speed * 60, 0)} ; non-planar: push-back held "
+                "while the nozzle waited"]
 
     def _field(self, k: int, o: ObjectTransform, off, line: str, a: Ann) -> list[str]:
         st, mv = self.st, self.mv
@@ -5650,6 +9026,8 @@ class GcodeRewriter:
         if m is not None and self.skip_from is not None:
             if de == 0:  # a travel: straight from where the nozzle really is
                 start, self.skip_from = self.skip_from, None
+                if self.held_prime > 0:
+                    return self._field_travel(k, o, off, m, a, start=start) + self._release_prime()
                 return self._field_travel(k, o, off, m, a, start=start)
             return self._resume() + self._field(k, o, off, line, a)
         if m is None:  # no XY change
@@ -5666,8 +9044,12 @@ class GcodeRewriter:
                         out.append(self._zmove(z0))
                         st.real_z = z0
                 e_word = st.emit_e(de, de)
-                st.moved(tgt)
+                st.moved(tgt, {a: v for a, v in w.items() if a != "E"})  # E counted above
                 return out + [rebuild("G1", e_word=e_word, feed=w.get("F"))]
+            if de <= 0 and ("X" in w or "Y" in w):
+                # a move sideways Orca thinks goes nowhere (it ends where Orca's printer block parked the
+                # nozzle, which went back): a plain travel from where the nozzle is, over the print (R73)
+                return self._plain(k, line)
             st.moved(tgt, w)
             return [line]
         if de > 0:
@@ -5675,6 +9057,82 @@ class GcodeRewriter:
         if de < 0:
             return self._field_wipe(k, o, m)
         return self._field_travel(k, o, off, m, a)
+
+    def _floor_map(self) -> floor.FloorMap | None:
+        """A fine map of what earlier layers printed around the parts with cut planes, between the lowest and
+        highest cut: the floor of each first layer over a cut (R77)."""
+        boxes, zs = [], []
+        for o in self.transforms:
+            if o.first_over is None or o.floor_box is None or o.floor_z is None:
+                continue
+            x0, y0, x1, y1 = o.floor_box
+            for off in (o.offsets or {0: (0.0, 0.0)}).values():
+                boxes.append((x0 + off[0], y0 + off[1], x1 + off[0], y1 + off[1]))
+            zs.append(o.floor_z)
+        if not boxes:
+            return None
+        b, z = np.asarray(boxes), np.asarray(zs)
+        pad = 2.0
+        return floor.FloorMap(b[:, 0].min() - pad, b[:, 1].min() - pad, b[:, 2].max() + pad, b[:, 3].max() + pad,
+                              float(z[:, 0].min()), float(z[:, 1].max()))
+
+    def _tip_map(self) -> tip.TipMap | None:
+        """A fine map of what is printed around the parts whose contouring checks the nozzle's tip."""
+        boxes, r = [], 0.0
+        for o in self.transforms:
+            ct = o.contour
+            if ct is None or len(ct) < 6 or ct[4] == "off":
+                continue
+            grid = ct[0]
+            r = max(r, 0.5 * ct[5])
+            for off in (o.offsets or {0: (0.0, 0.0)}).values():
+                boxes.append((grid.x0 + off[0], grid.y0 + off[1], grid.x0 + grid.nx * grid.res + off[0],
+                              grid.y0 + grid.ny * grid.res + off[1]))
+        if not boxes:
+            return None
+        b = np.asarray(boxes)
+        pad = r + 1.0
+        return tip.TipMap(b[:, 0].min() - pad, b[:, 1].min() - pad, b[:, 2].max() + pad, b[:, 3].max() + pad,
+                          trail=r + 0.2)
+
+    def _contour_top(self, o, off, pts, z, fl, a: Ann, walls: bool = False):
+        """A top-surface path of a field layer moved towards the part's real top (Z anti-aliasing for the
+        plugin's own layers): each point by at most a share of its real layer thickness, never leaving a
+        layer thinner than the set share; the plastic follows the new thickness. Walls only go down."""
+        from ..geometry.raster import sample
+
+        grid, H, share, thinnest = o.contour[:4]
+        top = np.asarray(sample(H, grid, pts[:, 0] - off[0], pts[:, 1] - off[1]), dtype=float) + o.z_shift
+        fl = np.asarray(fl, dtype=float)
+        h = max(a.height, 1e-3)
+        tp = h * np.concatenate([fl[:1], 0.5 * (fl[1:] + fl[:-1]), fl[-1:]])  # real thickness per point
+        lim = share * tp
+        dz = np.where(np.isfinite(top), np.clip(top - z, -lim, lim), 0.0)
+        dz = np.maximum(dz, -(1.0 - thinnest) * tp)
+        if walls:  # as Orca's walls: on a slope steeper than the setting the outer edge of the bead follows the
+            # real top too (half a line width x sin(slope) lower); then down to it only, never up (an edge would show)
+            if o.contour[6] > 0 and a.width > 0:
+                slope = np.asarray(sample(o.contour[7], grid, pts[:, 0] - off[0], pts[:, 1] - off[1]), dtype=float)
+                steep = np.isfinite(slope) & (slope > o.contour[6]) & np.isfinite(top)
+                low = np.maximum(-lim, -(1.0 - thinnest) * tp)
+                edge = dz - 0.5 * a.width * np.sin(np.radians(np.where(steep, slope, 0.0)))
+                dz = np.where(steep & (dz > low), np.maximum(edge, low), dz)
+            dz = np.minimum(dz, 0.0)
+        mode = o.contour[4] if len(o.contour) > 4 else "off"
+        if mode != "off" and self.tip is not None:  # the flat tip: no further into the beads beside than without
+            kept, over = tip.limit(z, dz, tip.floors(self.tip, pts, z, 0.5 * o.contour[5]), lim)
+            n = int(np.count_nonzero(over > 1e-3))
+            if n:
+                self.bump("tip_points_raised" if mode == "fix" else "tip_points_pressing", n)
+                if mode == "fix":
+                    dz = kept
+            self.tip.next_z0 = None if len(z) != len(pts) else np.asarray(z, dtype=float).copy()
+        if not np.any(np.abs(dz) > 1e-4):
+            return z, fl
+        dm = 0.5 * (dz[1:] + dz[:-1])
+        tm = h * fl
+        self.bump("walls_lowered" if walls else "contoured_moves")
+        return z + dz, fl * np.maximum(tm + dm, 1e-6) / np.maximum(tm, 1e-6)
 
     def _field_extrusion(self, k, o, off, m: Mapped, a: Ann) -> list[str]:
         st, s, mv = self.st, self.s, self.mv
@@ -5689,6 +9147,19 @@ class GcodeRewriter:
                 key = "support_moves_resliced"  # above a cut plane: printed again in the tilted layers
             if drop is not None and drop.all():  # left out whole: the nozzle doesn't go along it
                 return self._skip(k, de, key)
+        feat = a.feature.lower()
+        walls = feat in ("outer wall", "inner wall") and o.contour is not None and len(o.contour) > 7
+        if o.contour is not None and m.ins is None and (feat == "top surface" or walls) and len(z) > 1:
+            z, fl_c = self._contour_top(o, off, pts, z, m.fl, a, walls)
+            m = Mapped(pts, z, fl_c, m.phi0, m.seg)
+        if m.first is not None and m.ins is None and self.floor is not None and a.height > 0 and len(z) > 1:
+            # the first layer over a cut plane rests on the flat base's steps: plastic for the gap under it (R77)
+            first = m.first if len(m.first) == len(z) else np.full(len(z), np.nanmax(m.first))
+            pts, z, fl_f, up = floor.follow(self.floor, pts, z, m.fl, first, a.height, a.width if a.width > 0 else 0.45)
+            m = Mapped(pts, z, fl_f, m.phi0)
+            self.bump("first_layer_moves_on_steps")
+            if up:
+                self.bump("first_layer_points_lifted", up)
         out: list[str] = []
         if drop is not None:
             z_safe = float(np.max(below_top(z, o))) + s.travel_lift
@@ -5714,7 +9185,7 @@ class GcodeRewriter:
             fl = bead_ratio(fl, a.height, a.width)  # a thicker bead holds less than pro rata
         # volume per XY area is what a layer-space bead stands for: E follows the XY length
         share = seg_xy / max(seg_xy.sum(), 1e-12)
-        des, orca_des = de * share * fl, de * share
+        des, orca_des = de * self.zaa_flow.get(k, 1.0) * share * fl, de * share
         keep = [0, 1] if len(z) == 2 else simplify(np.column_stack([pts[:, 0], pts[:, 1], z]), fl, tol=s.z_tolerance)
         if drop is not None:  # split where the line enters or leaves a left-out stretch
             edges = np.nonzero(drop[1:] != drop[:-1])[0]
@@ -5788,13 +9259,18 @@ class GcodeRewriter:
         the layer surface in one move."""
         st, s, mv = self.st, self.s, self.mv
         w = mv.words[k] if w is None else w
+        if start is None and math.hypot(st.x - mv.start[k][0], st.y - mv.start[k][1]) > 1e-3:
+            # the nozzle is not where Orca thinks: back from a printer block (Bambu's timelapse parks it at X0
+            # Y128 and Orca goes on from there): the way to check is the one the nozzle takes (R67)
+            start = (st.x, st.y)
         skipped = start is not None  # from where the nozzle really is (support left out before it): no skimming
         start, tgt = (mv.start[k] if start is None else (float(start[0]), float(start[1]))), mv.end[k]
         feed = w.get("F")
         zc = below_top(m.z, o)
         safe = float(np.max(zc)) + s.travel_lift
         need, under = self.raised.max_along_both(start[0], start[1], tgt[0], tgt[1])
-        cur = st.real_z if st.real_z is not None else float(start[2])
+        # from where the nozzle really is (an X, Y pair) at Orca's height, the height last written (R70)
+        cur = st.real_z if st.real_z is not None else float(start[2]) if len(start) > 2 else st.cmd_z
         # the map is read 3 x 3 cells around the path: on a tilted layer that takes in lines of this
         # layer printed uphill, higher by up to that much x the slope but not in the nozzle's way
         tol = s.skim_tol + min(1.25 * o.layer_slope, 1.0)
@@ -5870,6 +9346,7 @@ class GcodeRewriter:
         if self.skip_from is not None:  # Orca's support was skipped: the nozzle is still where it was
             st.x, st.y = self.skip_from
             self.skip_from = None
+            out.extend(self._release_prime())
         runs: list = []
         for sh in shells:
             t = sh.tool if sh.tool is not None and tool is not None and sh.tool != tool else None
@@ -5909,6 +9386,7 @@ class GcodeRewriter:
                 self.bump("filament_purged_mm", round(self._purge_of(t, tool) + self._purge_of(tool, t)))
             if self._fan is not None:
                 out.append(self._fan + " ; non-planar: the fan as before the change")
+                self._fan_now = self._fan
         if pulled > 0 or runs and runs[-1][0] is not None and self._change(runs[-1][0], tool) is not None:
             # after a change: over everything to where Orca's next move starts, the filament as Orca left it
             ex, ey = expected
@@ -5952,14 +9430,26 @@ class GcodeRewriter:
         (a filament change's own retraction), pushed back at the first path."""
         st, s = self.st, self.s
         sup_only = all(sh.is_support for sh in shells)
+        oh_only = all(sh.is_overhang for sh in shells)
+        curved = all(sh.is_curved_overhang for sh in shells)
         out = ["; non-planar: support the plugin prints itself (re-sliced trees or a column)" if sup_only else
+               "; non-planar: the skin under curved overhangs, the lines in this layer's band" if curved else
+               f"; non-planar: {len(shells)} overhang(s) printed as arcs or waves" if oh_only else
                f"; non-planar: {sum(1 for sh in shells if not sh.is_support)} curved top shell(s)"]
         x0, y0 = st.x, st.y
         cur_z = st.z
         txy = f"F{fmt(s.travel_speed * 60, 0)}"
         can_retract = s.retract_length > 0 or s.firmware_retract
+        fan = max((sh.fan for sh in shells), default=-1) if oh_only else -1
+        slow = min((sh.travel_speed for sh in shells if sh.travel_speed > 0), default=0.0) if oh_only else 0.0
+        if 0 < slow < s.travel_speed:  # beside lines still soft: a fast travel drags them (arc and wave forks: 30-40)
+            txy = f"F{fmt(slow * 60, 0)}"
+        if fan >= 0:  # the hanging lines with the part fan asked for (arc-overhang: at full); Orca's after them
+            out.append(f"M106 S{int(round(fan * 2.55))} ; non-planar: part fan for the hanging lines"
+                       if fan else "M107 ; non-planar: no part fan for the hanging lines")
         for shell in shells:
-            if not shell.is_support and shell.index != 0 and any(len(p.points) > 1 for p in shell.paths):
+            if not shell.is_support and not shell.is_overhang and shell.index != 0 \
+                    and any(len(p.points) > 1 for p in shell.paths):
                 # its own layer in Orca's preview: Orca starts a layer only at its layer-change tag, so
                 # stacked shells filed under one layer vanished together on one slider step (ironing
                 # stays with its top shell; a tag is never left without moves after it)
@@ -5985,12 +9475,23 @@ class GcodeRewriter:
                 d = math.hypot(p[0, 0] - st.x, p[0, 1] - st.y)
                 moved = d > 0.05 or abs(cur_z - p[0, 2]) > 0.05
                 direct = False
-                if shell.is_support and not first_path and 0.05 < d <= 3.0 and abs(cur_z - p[0, 2]) <= 0.05:
-                    # line to line inside a support column: straight across, as Orca does in its supports
+                step = 2.0 * shell.thickness if shell.is_curved_overhang else 0.05
+                if (shell.is_support or shell.inside or shell.is_overhang) and not first_path and 0.05 < d <= 3.0 \
+                        and abs(cur_z - p[0, 2]) <= step:
+                    # line to line inside a support column, inside the part, or from one overhang line to the
+                    # next in its layer (or a curved overhang's band): straight across, as Orca does
                     need = self.raised.max_along(st.x, st.y, float(p[0, 0]), float(p[0, 1]))
-                    direct = need is None or need <= cur_z + 0.05
+                    direct = need is None or need <= max(cur_z, float(p[0, 2])) + 0.05
                 first_path = False
-                if direct:
+                if direct and abs(cur_z - p[0, 2]) > 1e-4:  # across at the higher end: up first, or down after
+                    up = float(p[0, 2]) > cur_z
+                    if up:
+                        out.append(self._zmove(float(p[0, 2])))
+                    out.append(f"G1 X{fmt(p[0, 0])} Y{fmt(p[0, 1])} {txy}")
+                    if not up:
+                        out.append(self._zmove(float(p[0, 2])))
+                    cur_z = float(p[0, 2])
+                elif direct:
                     out.append(f"G1 X{fmt(p[0, 0])} Y{fmt(p[0, 1])} {txy}")
                 elif moved:  # over what is between here and the path's start, not the whole shell's top
                     safe = self._safe_to(float(p[0, 0]), float(p[0, 1]), max(cur_z, float(p[0, 2])) + s.travel_lift)
@@ -6004,19 +9505,26 @@ class GcodeRewriter:
                     out.append(f"G1 {st.emit_e(pulled, 0.0)} F{fmt(s.deretract_speed * 60, 0)}")
                     pulled = 0.0
                 # shells are vertical offsets of a surface: volume per XY area, E follows the XY length
-                seg = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 1]))
+                d = p[1:, :2] - p[:-1, :2]  # np.diff's numbers
+                seg = np.hypot(d[:, 0], d[:, 1])
                 des = shell.mm3_per_mm * seg * path.flow * s.flow_ratio / s.filament_area
                 keep = simplify(p, np.asarray(path.flow, dtype=float), tol=s.z_tolerance)
                 zw = cur_z if direct or not moved else float(p[0, 2])
+                pspeed = min(speed, path.speed * 60.0) if path.speed else speed  # (a short hanging line: slower)
                 for a_i, b_i in zip(keep[:-1], keep[1:]):
                     zw = hold(zw, float(p[b_i, 2]), s.z_hold)
                     out.append(rebuild("G1", p[b_i, 0], p[b_i, 1], zw, st.emit_e(float(des[a_i:b_i].sum()), 0.0),
-                                       speed if a_i == 0 else None))
+                                       pspeed if a_i == 0 else None))
                 self.raised.add(p[:, 0], p[:, 1], p[:, 2])
-                self.record(layer, p[:, 0], p[:, 1], p[:, 2], shell.is_support)
+                self.record(layer, p[:, 0], p[:, 1], p[:, 2], shell.is_support,
+                            flat=shell.is_support and float(p[:, 2].max() - p[:, 2].min()) < 1e-6)
                 st.x, st.y = float(p[-1, 0]), float(p[-1, 1])
                 cur_z = zw
-            if not shell.is_support:
+            if shell.is_curved_overhang:
+                self.bump("overhang_lines_curved", len(shell.paths))
+            elif shell.is_overhang:
+                self.bump("overhangs_printed")
+            elif not shell.is_support:
                 self.bump("shells_inserted")
         if pulled > 0:  # nothing printed: the filament as it was
             out.append(f"G1 {st.emit_e(pulled, 0.0)} F{fmt(s.deretract_speed * 60, 0)}")
@@ -6026,6 +9534,8 @@ class GcodeRewriter:
             safe = max(cur_z, layer_z, st.cmd_z) + s.travel_lift
             out.append(self._zmove(safe))
             st.real_z = safe
+            if fan >= 0:
+                out.append((self._fan_now or "M107") + " ; non-planar: the part fan as before the hanging lines")
             out.append("; non-planar: end of support")
             return out
         # back above the starting point; the next travel restores Orca's height
@@ -6036,7 +9546,10 @@ class GcodeRewriter:
         if can_retract:
             out.append(self._unretract())
         st.x, st.y, st.real_z = x0, y0, safe
-        out.append("; non-planar: end of support" if sup_only else "; non-planar: end of curved top shells")
+        if fan >= 0:
+            out.append((self._fan_now or "M107") + " ; non-planar: the part fan as before the hanging lines")
+        out.append("; non-planar: end of support" if sup_only else "; non-planar: end of overhangs" if oh_only else
+                   "; non-planar: end of curved top shells")
         return out
 
     # ================================================================ guards
@@ -6065,7 +9578,8 @@ class GcodeRewriter:
                 self.stats["support_in_air_mm"] = mm
                 self.warnings.append(f"about {mm:.0f} mm of support prints with nothing under it (the lowest at Z "
                                      f"{z_air:.1f} mm): look at the supports in the preview")
-        if self.stats.get("support_moves_dropped") or self.stats.get("support_moves_unneeded"):
+        if (self.stats.get("support_moves_dropped") or self.stats.get("support_moves_unneeded")
+                or self.stats.get("moves_clipped")):
             out, n = drop_idle_primes(out, self.s.relative_e)
             if n:
                 self.stats["idle_primes_removed"] = n
@@ -6298,6 +9812,15 @@ def moves_points(arc, ij, start, end, max_seg: float) -> tuple[np.ndarray, np.nd
     return P, counts
 
 
+def per_point(z, shape) -> np.ndarray:
+    """``z`` (one number or one per point) as an array of ``shape``: np.broadcast_to's numbers, without its cost
+    per call for one number."""
+    z = np.asarray(z, dtype=float)
+    if z.shape == shape:
+        return z
+    return np.full(shape, float(z)) if z.ndim == 0 else np.broadcast_to(z, shape)
+
+
 def cumlen(pts: np.ndarray) -> np.ndarray:
     return np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])))])
 '''[1:]
@@ -6357,6 +9880,9 @@ class MachineSettings:
     #: pushes more plastic per mm at the same speed
     max_volumetric: float = 0.0
     support_columns: bool = True  # print columns under support that would start in the air
+    #: Orca's support and support interface filaments (1 on; 0: Default, the one loaded; None: not known)
+    support_filament: int | None = None
+    support_interface_filament: int | None = None
     #: per-filament values from Orca's lists (index = tool); ``use_tool`` copies them in
     per_tool: dict = field(default_factory=dict)
 
@@ -6387,10 +9913,20 @@ class ObjectTransform:
     z_of: Callable | None = None
     #: (x, y, phi, phi_own) -> real z: who owns a point is decided at the height its outline was sliced
     z_of_owned: Callable | None = None
+    #: G-code z (a layer's top) -> that layer's thickness: a move thicker than its layer (Orca's bridges, as thick as
+    #: the nozzle) was still sliced at the layer's middle (R80)
+    layer_h_at: Callable | None = None
     #: (x, y, real z) -> phi: where a cut plane leaves a gap in layer space the round trip fails
     phi_of: Callable | None = None
     #: (x, y, real z) -> plastic multiplier (1 / dphi/dz)
     flow_of: Callable | None = None
+    #: (x, y, phi, phi_own) -> where the point is in the first layer of a part above a cut plane, resting on
+    #: another part's layers (the flat base's steps), the tan of the cut's tilt (NaN elsewhere): its plastic
+    #: follows the gap to them (R77)
+    first_over: Callable | None = None
+    #: where that floor can be: (x0, y0, x1, y1) slicing frame and (z low, z high) G-code Z
+    floor_box: tuple[float, float, float, float] | None = None
+    floor_z: tuple[float, float] | None = None
     #: tan of the steepest layer tilt
     layer_slope: float = 0.0
     #: the part's top in G-code Z: travels never climb a layer surface above it
@@ -6403,6 +9939,14 @@ class ObjectTransform:
     seq: int = 0  # the newer slice wins a tie
     #: filled by calibration: copy -> G-code XY of the slicing frame's origin
     offsets: dict[int, tuple[float, float]] = field(default_factory=dict)
+    #: curved support interface: (grid, S, layers that bend) with S the height the support's top follows
+    #: under a curved underside (object frame, nan elsewhere)
+    curved_interface: object | None = None
+    #: helical (seamless) walls: (z_start, z_stop, transition layers, largest seam jump mm, outer / all, tip radius mm), G-code Z
+    helical: object | None = None
+    #: Z contouring of field layers: (grid, H real top object frame, max shift share, thinnest share,
+    #: tip check fix / report / off, tip diameter mm, wall edges lowered on slopes over (deg, 0: off), slope raster)
+    contour: object | None = None
     #: layer z (rounded, object labels' Z) -> toolpaths printed after the object's last block in that layer
     shells_after_z: dict[float, list] = field(default_factory=dict)
     # ---- supports (field modes)
@@ -6420,6 +9964,14 @@ class ObjectTransform:
     # ---- extras (planar objects)
     clip_by_z: dict[float, object] = field(default_factory=dict)  # curved bottoms: area whose planar moves go
     obstacles_after_z: dict[float, list] = field(default_factory=dict)  # curved bottoms: (footprint, z top)
+    #: the layers over arcs or waves the plugin printed (R98): layer z -> where they lie over them (object frame);
+    #: paths there print at ``cool_speed`` of Orca's speed, and the part fan is ``cool_fan`` % (-1: as Orca's)
+    cool_by_z: dict[float, object] = field(default_factory=dict)
+    cool_speed: float = 1.0
+    cool_fan: int = -1
+    cool_max: float = 0.0  # mm/s: and no faster than this (0: no cap)
+    cool_temp: float = 0.0  # deg C cooler in ``temp_z``: the layers of the arcs or waves and those over them (R115)
+    temp_z: set = field(default_factory=set)
     wave_mode: str = "off"  # "top" | "infill"
     wave: object | None = None
     bridge_air: dict[float, object] = field(default_factory=dict)
@@ -6428,7 +9980,7 @@ class ObjectTransform:
     @property
     def has_work(self) -> bool:
         return bool(self.z_of is not None or self.shells_after_z or self.obstacles_after_z or self.wave is not None
-                    or self.clip_by_z or self.bridge_params is not None)
+                    or self.clip_by_z or self.bridge_params is not None or self.cool_by_z)
 
 
 def settings_from_config(get: Callable[[str], str | None]) -> MachineSettings:
@@ -6473,6 +10025,10 @@ def settings_from_config(get: Callable[[str], str | None]) -> MachineSettings:
     s.printable_height = num("printable_height", 0.0)
     s.firmware_retract = bool(flag("use_firmware_retraction"))
     s.max_volumetric = num("filament_max_volumetric_speed", 0.0)
+    for key in ("support_filament", "support_interface_filament"):
+        v = values(key)
+        if v:
+            setattr(s, key, int(v[0]))
     flow = values("filament_flow_ratio") or values("extrusion_multiplier")
     deret = [d or r for d, r in zip(values("deretraction_speed"), values("retraction_speed"))]
     for key, vals in (("filament_diameter", values("filament_diameter")), ("flow_ratio", flow),
@@ -6521,14 +10077,16 @@ import numpy as np
 import shapely
 
 from ..geometry.mesh import as_multipolygon
-from ..geometry.paths import flow_mm3_per_mm, mask_to_polygons, rectilinear_fill, resample
+from ..geometry.paths import flow_mm3_per_mm, mask_to_polygons, rectilinear_fill, resample, resample_each, resample_points
 from ..geometry.raster import Grid, binary_dilate, binary_erode, label_components, uf_find
 from ..toolpaths import Shell, ShellPath
 from .motion import NB_X, NB_Y
-from .scan import cumlen
+from .scan import cumlen, per_point
 
 MIN_PIECE = 1.0  # support pieces shorter than this (mm) between left-out stretches go too
 AIR_WARN = 5.0  # warn when this much support (mm) prints with nothing under it
+BRIDGE_MAX = 8.0  # mm: support held on both sides this close bridges (Orca's interface over its base lines)
+OVERHANG_MAX = 2.0  # mm: a support line's free end this long past what holds it is held too
 COLUMN_GAP = 0.2  # a column on the part keeps this gap (Orca's default bottom distance)
 COLUMN_SPACING = 1.5  # fill spacing in a column
 COLUMN_MAX_SPEED = 150.0  # mm/s
@@ -6539,6 +10097,8 @@ SECTION_SPREAD = 3.0  # the tilted surface rises at most this much across one se
 FLAT_SLOPE = 0.02  # a layer flatter than this keeps Orca's support lines; steeper ones slice the volume
 VOLUME_RES = 0.25  # cell size (mm) of the re-sliced tree volume
 VOLUME_MAX_CELLS = 250_000  # per flat layer (the cells grow on a large plate)
+CARRIED_CELLS = 256  # flat support: cells handed down from the support a piece holds up (where the layers come first)
+CHANGE_AHEAD = 3  # flat support in its own filament goes at most this many layers early, into a section of it
 
 
 def drop_short_runs(drop: np.ndarray, pts: np.ndarray, min_len: float) -> np.ndarray:
@@ -6864,7 +10424,10 @@ def _interleave_for(rw, o) -> int:
     keys = [q[0] for q in layers]
     pgs = np.array([q[1] for q in layers])
     all_keys = sorted(layer_g)
-    runs = []  # (flat height, annotation, points (object frame XY))
+    # Orca's support (interface) filament: 0 is Default, the filament loaded; then the plugin prints each piece
+    # with the filament loaded where it goes (None), not the one Orca had loaded where it planned it
+    default = (getattr(rw.s, "support_filament", None) == 0, getattr(rw.s, "support_interface_filament", None) == 0)
+    runs = []  # (flat height, annotation, points (object frame XY), filament or None)
     for k, a, m, sup in moves:
         if not sup or k in rw.sup_idle or m.ins is None:
             continue
@@ -6874,9 +10437,10 @@ def _interleave_for(rw, o) -> int:
         P = m.pts - np.asarray(off)
         zc = round(float(_zc(m)[0]), 4)
         d = np.diff(np.r_[0, keep.astype(np.int8), 0])
+        t = None if default["interface" in a.feature.lower()] else rw.tool_at(k)
         for r0, r1 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
             if r1 - r0 >= 2 and float(np.hypot(*np.diff(P[r0:r1], axis=0).T).sum()) >= MIN_RESLICED:
-                runs.append((zc, a, P[r0:r1], rw.tool_at(k)))
+                runs.append((zc, a, P[r0:r1], t))
     if not runs:
         return 0
     allp = np.vstack([r[2] for r in runs])
@@ -6936,19 +10500,20 @@ def _interleave_for(rw, o) -> int:
     isl = np.zeros(len(runs), dtype=np.int64)
     lab_of: dict[float, np.ndarray] = {}
     first: list[int] = []  # per island: the first layer reaching its height over it
+    solo: list[bool] = []  # per island: tilted part under it (it waits for that, whatever it holds up)
+    lvl: dict[float, tuple] = {}  # height -> the islands' cells there (rows, columns), their island, J there
     base = 0
     for z in zs:
         idx = by_z[z]
         m = np.zeros(grid.shape, dtype=bool)
-        pts = [resample(runs[i][2], 0.5 * res) for i in idx]
-        for q in pts:
-            ci, cj = grid.cell_of(q[:, 0], q[:, 1])
-            m[cj, ci] = True
+        q = resample_points([runs[i][2] for i in idx], 0.5 * res)  # all of this height's support at once
+        ci, cj = grid.cell_of(q[:, 0], q[:, 1])
+        m[cj, ci] = True
         lab, n = label_components(binary_dilate(m, max(1, int(round(1.0 / res)))))
         lab_of[z] = np.where(lab > 0, lab + base, 0)
-        for i, q in zip(idx, pts):
-            ci, cj = grid.cell_of(q[:1, 0], q[:1, 1])
-            isl[i] = base + int(lab[cj[0], ci[0]])
+        q0 = np.array([runs[i][2][0] for i in idx], dtype=float)  # each run's island: the one at its start
+        ci, cj = grid.cell_of(q0[:, 0], q0[:, 1])
+        isl[idx] = base + lab[cj, ci].astype(np.int64)
         # the layer passing through (x, y, z) has the value phi(x, y, z): the first of ours at or above it
         cells = np.nonzero(lab)
         ph = np.asarray(o.phi_of(Xc[cells], Yc[cells], np.full(len(cells[0]), z)), dtype=float)
@@ -6956,28 +10521,61 @@ def _interleave_for(rw, o) -> int:
         lj = lab[cells]
         fj = np.full(n + 1, len(pgs), dtype=np.int64)
         np.minimum.at(fj, lj, jj)
+        waits = np.zeros(n + 1, dtype=bool)  # tilted part under it: it waits for that
+        np.logical_or.at(waits, lj, lowest_tilted[cells] < z)
         f = np.searchsorted(flat_h, z - 0.01)  # the first flat layer at or above this height
         if f < len(flat_idx) and z <= z_low:
-            waits = np.zeros(n + 1, dtype=bool)  # tilted part under it: it waits for that
-            np.logical_or.at(waits, lj, lowest_tilted[cells] < z)
             fj = np.where(waits, fj, np.minimum(fj, flat_idx[f]))
         first.extend(fj[1:].tolist())
+        solo.extend(waits[1:].tolist())
+        lvl[z] = (cells[0], cells[1], lab_of[z][cells], jj)
         base += n
     first = np.array([0] + first, dtype=np.int64)  # island ids start at 1
-    # no piece after the support resting on it: pull pieces earlier, top down
-    for z_lo, z_hi in zip(zs[-2::-1], zs[:0:-1]):
-        lo, hi = lab_of[z_lo], binary_dilate(lab_of[z_hi] > 0, 1)
-        hi_lab = lab_of[z_hi]
-        both = (lo > 0) & hi
-        if not both.any():
-            continue
-        # every island above that touches it, through the dilated cells
-        near = np.where(hi_lab > 0, hi_lab, 0)
-        for dj, di in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
-            sh = np.roll(np.roll(near, dj, axis=0), di, axis=1)
-            c = (lo > 0) & (sh > 0)
-            if c.any():
-                np.minimum.at(first, lo[c], first[sh[c]])
+    solo = np.array([False] + solo, dtype=bool)
+    # top down: no piece after the support resting on it, and none later than the plugin's layers reach its
+    # height over the support it holds up. Trees merging under a wide top out where a plane passes low: each
+    # far trunk waited for the layers to reach it over itself, the top only for them to reach it near the
+    # part, and it pulled every lower height of the far trunks into the layer before it, a dozen at once
+    # (R86); now the trunks go up together. Each island hands down the cells of its own and of what it holds
+    # up where the layers come first; through a part's flat layers only up to the slope's bottom (R32)
+    carried: dict[int, tuple] = {}
+    for zi in range(len(zs) - 1, -1, -1):
+        z = zs[zi]
+        cj, ci, cl, cJ = lvl[z]
+        parts = [(cj, ci, cl, cJ)]
+        if zi + 1 < len(zs):
+            lo, up = lab_of[z], lab_of[zs[zi + 1]]
+            pairs = []
+            for dj, di in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):  # every island above touching it
+                sh = np.roll(np.roll(up, dj, axis=0), di, axis=1)
+                c = (lo > 0) & (sh > 0)
+                if c.any():
+                    pairs.append(np.column_stack([lo[c], sh[c]]))
+            if pairs:
+                pr = np.vstack(pairs)
+                span = int(pr[:, 1].max()) + 1  # unique (island, island above) pairs, sorted as np.unique(axis=0)
+                key = np.unique(pr[:, 0].astype(np.int64) * span + pr[:, 1])
+                pr = np.column_stack([key // span, key % span])
+                np.minimum.at(first, pr[:, 0], first[pr[:, 1]])
+                got = [(carried[h], lo_i) for lo_i, h in pr.tolist() if not solo[lo_i] and h in carried]
+                if got:
+                    gj = np.concatenate([q[0] for q, _ in got])
+                    gi = np.concatenate([q[1] for q, _ in got])
+                    gl = np.concatenate([np.full(len(q[0]), L, dtype=np.int64) for q, L in got])
+                    gJ = np.searchsorted(pgs, np.asarray(o.phi_of(Xc[gj, gi], Yc[gj, gi], np.full(len(gj), z)),
+                                                         dtype=float) - 0.02)
+                    if z > z_low:
+                        gJ = np.where(flat_j[np.minimum(gJ, len(pgs) - 1)], len(pgs), gJ)
+                    np.minimum.at(first, gl, gJ)
+                    parts.append((gj, gi, gl, gJ))
+        aj, ai, al, aJ = (np.concatenate([q[k] for q in parts]) for k in range(4))
+        order = np.lexsort((aJ, al))  # by island, then where the layers come first
+        sl = al[order]
+        rank = np.arange(len(sl)) - np.searchsorted(sl, sl, side="left")
+        order = order[rank < CARRIED_CELLS]
+        ids, at = np.unique(al[order], return_index=True)
+        carried = {int(L): (aj[order[a0:a1]], ai[order[a0:a1]])
+                   for L, a0, a1 in zip(ids.tolist(), at.tolist(), at[1:].tolist() + [len(order)])}
     def slot_for(j: int, z: float) -> float:
         """The layer it goes after: of the layers before the one that reaches it (back to the part layer
         before that), the last whose own height is not above the support's (Orca's support-only layer at
@@ -6991,7 +10589,8 @@ def _interleave_for(rw, o) -> int:
         return fit[-1] if fit else cands[0]
 
     # the filament: Orca prints one filament per section of a layer (a PETG interface in its own section);
-    # a piece goes into a section of its filament, the latest one in time and not before the support under it
+    # a piece goes into a section of its filament, the latest one in time and not before the support under it,
+    # at most CHANGE_AHEAD layers early (the base's last section got every piece due after it, R86)
     tool_keys = rw.tool_layers(o)
     pos = {k: i for i, k in enumerate(all_keys)}
     isl_tool: dict[int, int | None] = {}
@@ -7011,24 +10610,26 @@ def _interleave_for(rw, o) -> int:
                 lo_i = max((pos[slot_of[int(u)]] for u in under.tolist() if int(u) in slot_of), default=-1)
             pick = due
             if len(tool_keys) > 1 and t is not None and due not in tool_keys.get(t, ()):
-                ok = [k for k in all_keys[max(lo_i, 0):pos[due] + 1] if k in tool_keys.get(t, ())]
+                lo_k = max(lo_i, pos[due] - CHANGE_AHEAD, 0)
+                ok = [k for k in all_keys[lo_k:pos[due] + 1] if k in tool_keys.get(t, ())]
                 if ok:
                     pick = ok[-1]
                 else:  # no section of its filament in time: a filament change of the plugin's (never late);
                     # with the other pieces of that change where they can be, so there are few changes
-                    near = [k for k in changes.get(t, ()) if max(lo_i, 0) <= pos[k] <= pos[due]]
+                    near = [k for k in changes.get(t, ()) if lo_k <= pos[k] <= pos[due]]
                     pick = max(near, key=pos.get) if near else due
                     changes.setdefault(t, set()).add(pick)
             slot_of[I] = pick
 
     out: dict[tuple, list] = {}
+    # every run resampled in one pass, with its height (the same numbers as one run at a time)
+    qs = resample_each([np.column_stack([r[2], np.full(len(r[2]), r[0] - o.z_shift)]) for r in runs], 0.5)
     for i, (z, a, P, t) in enumerate(runs):
         slot = slot_of.get(int(isl[i])) or slot_for(int(first[isl[i]]), z)
         role = "Support interface" if "interface" in a.feature.lower() else "Support"
         key = (slot, z, role, round(float(a.width or w), 3), round(float(a.height or lh), 3), t)
-        q = resample(P, 0.5)
-        out.setdefault(key, []).append(ShellPath(np.column_stack([q, np.full(len(q), z - o.z_shift)]),
-                                                 np.ones(len(q) - 1), "fill", False))
+        q = qs[i]
+        out.setdefault(key, []).append(ShellPath(q, np.ones(len(q) - 1), "fill", False))
     for (slot, z, role, ww, hh, t) in sorted(out, key=lambda q: q[:5]):
         o.shells_after_z.setdefault(slot, []).append(
             Shell(-1, 0, -1, ww, hh, flow_mm3_per_mm(ww, hh), out[(slot, z, role, ww, hh, t)], role=role,
@@ -7377,10 +10978,10 @@ def fill_holes(mask: np.ndarray) -> np.ndarray:
 
 # ------------------------------------------------------------------ in air
 def _stack(rows):
-    L = np.concatenate([np.full(len(r[1]), r[0], dtype=np.int64) for r in rows])
+    L = np.concatenate([np.full(len(r[1]), r[0], dtype=float) for r in rows])  # Orca layer (+ a step, R78)
     X = np.concatenate([r[1] for r in rows])
     Y = np.concatenate([r[2] for r in rows])
-    Z = np.concatenate([np.broadcast_to(np.asarray(r[3], dtype=float), np.shape(r[1])) for r in rows])
+    Z = np.concatenate([per_point(r[3], np.shape(r[1])) for r in rows])
     S = np.concatenate([np.full(len(r[1]), bool(r[4])) for r in rows])
     return L, X, Y, Z, S
 
@@ -7406,13 +11007,1611 @@ def air_mask(L, X, Y, Z, S, floor_z: float, res: float = 0.5, window: float = 1.
     return air
 
 
+def bridges(rows: list, air: np.ndarray) -> np.ndarray:
+    """Which ``air`` points bridge: on a support line (rows printed one after the other that join up), a stretch
+    with something under both its ends at most BRIDGE_MAX apart, or a free end at most OVERHANG_MAX past the last
+    point with something under it. Orca prints its interface across its base lines, 2.5 mm apart (R71)."""
+    out = np.zeros(len(air), dtype=bool)
+    starts = np.r_[0, np.cumsum([len(r[1]) for r in rows])]
+    i = 0
+    while i < len(rows):
+        j = i + 1
+        while (j < len(rows) and rows[j][0] == rows[i][0] and bool(rows[j][4]) == bool(rows[i][4])
+               and len(rows[j][1]) and len(rows[j - 1][1])
+               and abs(float(rows[j][1][0]) - float(rows[j - 1][1][-1])) < 0.05
+               and abs(float(rows[j][2][0]) - float(rows[j - 1][2][-1])) < 0.05):
+            j += 1
+        a, b = int(starts[i]), int(starts[j])
+        ra = air[a:b]
+        if ra.any() and not ra.all():
+            x = np.concatenate([np.asarray(r[1], dtype=float) for r in rows[i:j]])
+            y = np.concatenate([np.asarray(r[2], dtype=float) for r in rows[i:j]])
+            along = np.r_[0.0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+            d = np.diff(np.r_[0, ra.astype(np.int8), 0])
+            for r0, r1 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
+                lo, hi = r0 > 0, r1 < len(ra)  # held just before / just after
+                span = along[r1 if hi else r1 - 1] - along[r0 - 1 if lo else r0]
+                if (lo and hi and span <= BRIDGE_MAX) or (lo != hi and span <= OVERHANG_MAX):
+                    out[a + r0:a + r1] = True
+        i = j
+    return out
+
+
 def in_air(printed: list, floor_z: float) -> tuple[int, float | None]:
-    """(support points printed with nothing under them, the lowest one's height)."""
+    """(support points printed with nothing under them, the lowest one's height); bridges between support
+    lines are held."""
     L, X, Y, Z, S = _stack(printed)
     air = air_mask(L, X, Y, Z, S, floor_z)
+    if air.any():
+        air &= ~bridges(printed, air)
     if not air.any():
         return 0, None
     return int(air.sum()), float(Z[air].min())
+'''[1:]
+
+
+# ===== nonplanar_orca/gcode/tip.py ==================================================================
+_SOURCES['nonplanar_orca.gcode.tip'] = r'''
+"""The nozzle's flat tip on contoured paths.
+
+Z contouring moves points of a top surface up or down by up to half a layer. Where the line printed just before,
+beside it, is left higher (it went up, or this one went down), the flat face of the nozzle (about 1 mm across on a
+Bambu nozzle, 2.5 x the bore by default) presses into that bead. Real OrcaSlicer 2.5.3, the test-kit dome with the
+plugin's own contouring: on tilted layers the worst push went from 0.05 mm to 0.14 mm, on conical ones from 0.12
+to 0.18 (R64).
+
+:class:`TipMap` keeps two fine height maps of what is printed (0.1 mm cells, around the contoured parts only): as
+printed, and as it would be without contouring. :func:`limit` raises each contoured point just enough that the tip
+presses no further into the beads beside it than it would with no contouring at all (or :data:`ALLOW`), within the
+contouring's largest shift; ``report`` only counts.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+
+#: how far the flat tip may press into a bead beside it: beads squash that much anyway
+ALLOW = 0.05
+
+
+class TipMap:
+    """The highest material printed so far per cell, inside a box (G-code XY): as printed (``h``) and as it would
+    be without contouring (``h0``)."""
+
+    def __init__(self, x0: float, y0: float, x1: float, y1: float, trail: float, res: float = 0.1,
+                 max_cells: int = 4000):
+        span = max(x1 - x0, y1 - y0, res)
+        self.res = max(res, span / max_cells)
+        self.x0, self.y0 = x0, y0
+        self.nx = int(math.ceil((x1 - x0) / self.res)) + 1
+        self.ny = int(math.ceil((y1 - y0) / self.res)) + 1
+        self.h = np.full((self.nx, self.ny), -np.inf, dtype=np.float32)
+        self.h0 = np.full((self.nx, self.ny), -np.inf, dtype=np.float32)
+        self.trail = trail
+        #: the heights without contouring of the next polyline added (the rewrite sets it for a contoured move)
+        self.next_z0: np.ndarray | None = None
+        self._lazy: list = []
+        self._tail: np.ndarray | None = None  # the last ``trail`` mm of the path being printed (n, 4)
+        self._disk: dict[float, tuple[np.ndarray, np.ndarray]] = {}
+
+    def add(self, x, y, z) -> None:
+        """A printed polyline (``z`` one height or one per point), in the order printed. The last ``trail`` mm of
+        a path stay out of the map until the path goes on: the nozzle's own bead just behind it is no neighbour."""
+        x = np.asarray(x, dtype=float).ravel()
+        z0, self.next_z0 = self.next_z0, None
+        if not len(x):
+            return
+        z = np.broadcast_to(np.asarray(z, dtype=float), x.shape)
+        z0 = z if z0 is None or np.shape(z0) != x.shape else np.asarray(z0, dtype=float)
+        p = np.column_stack([x, np.asarray(y, dtype=float).ravel(), z, z0])
+        t = self._tail
+        if t is not None and np.hypot(*(p[0, :2] - t[-1, :2])) < 1e-3:
+            p = np.vstack([t, p[1:]])  # the path goes on
+        elif t is not None:
+            self._lazy.append(t)
+        L = np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(p[:, 0]), np.diff(p[:, 1])))])
+        cut = L[-1] - self.trail
+        if cut <= 0:
+            self._tail = p
+            return
+        i = int(np.searchsorted(L, cut))  # L[i - 1] < cut <= L[i]
+        f = (cut - L[i - 1]) / max(L[i] - L[i - 1], 1e-12)
+        q = p[i - 1] + (p[i] - p[i - 1]) * f
+        self._lazy.append(np.vstack([p[:i], q]))
+        self._tail = np.vstack([q, p[i:]])
+
+    def begin(self, x: float, y: float) -> None:
+        """A path starts at (x, y): unless it goes on from the last one, all of that is behind the nozzle now."""
+        t = self._tail
+        if t is not None and math.hypot(x - t[-1, 0], y - t[-1, 1]) >= 1e-3:
+            self._lazy.append(t)
+            self._tail = None
+
+    def _flush(self) -> None:
+        if not self._lazy:
+            return
+        lazy, self._lazy = self._lazy, []
+        for p in lazy:
+            if len(p) > 1:
+                L = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 1]))
+                k = np.maximum(1, np.ceil(L / (0.5 * self.res)).astype(np.int64))
+                seg = np.repeat(np.arange(len(k)), k)
+                t = ((np.arange(int(k.sum())) - np.repeat(np.cumsum(k) - k, k)) / k[seg])[:, None]
+                p = np.vstack([p[:-1][seg] + np.diff(p, axis=0)[seg] * t, p[-1:]])
+            i = np.floor((p[:, 0] - self.x0) / self.res).astype(np.int64)
+            j = np.floor((p[:, 1] - self.y0) / self.res).astype(np.int64)
+            ok = (i >= 0) & (i < self.nx) & (j >= 0) & (j < self.ny)
+            if ok.any():
+                np.maximum.at(self.h, (i[ok], j[ok]), p[ok, 2].astype(np.float32))
+                np.maximum.at(self.h0, (i[ok], j[ok]), p[ok, 3].astype(np.float32))
+
+    def highest_near(self, x, y, r: float) -> tuple[np.ndarray, np.ndarray]:
+        """The highest material within ``r`` of each point, as printed and without contouring (-inf: none)."""
+        self._flush()
+        if r not in self._disk:
+            R = int(math.ceil(r / self.res))
+            di, dj = np.mgrid[-R:R + 1, -R:R + 1]
+            inside = (di * di + dj * dj) * self.res * self.res <= r * r
+            self._disk[r] = (di[inside], dj[inside])
+        di, dj = self._disk[r]
+        i = np.floor((np.asarray(x, dtype=float) - self.x0) / self.res).astype(np.int64)
+        j = np.floor((np.asarray(y, dtype=float) - self.y0) / self.res).astype(np.int64)
+        I, J = i[:, None] + di[None, :], j[:, None] + dj[None, :]
+        ok = (I >= 0) & (I < self.nx) & (J >= 0) & (J < self.ny)
+        Ic, Jc = np.clip(I, 0, self.nx - 1), np.clip(J, 0, self.ny - 1)
+        return (np.where(ok, self.h[Ic, Jc], -np.inf).max(axis=1),
+                np.where(ok, self.h0[Ic, Jc], -np.inf).max(axis=1))
+
+
+def floors(m: TipMap, pts, z0, r: float, step: float = 0.1) -> np.ndarray:
+    """For each point of a path at heights ``z0`` (without contouring), the lowest it may go so that the flat tip
+    (radius ``r``) presses no further into the beads beside the path than with no contouring anywhere, or
+    :data:`ALLOW`. Checked every ``step`` mm along the path; a point takes the worst of both segments beside it,
+    so the straight line between two points keeps clear too (-inf: nothing beside)."""
+    pts, z0 = np.asarray(pts, dtype=float), np.asarray(z0, dtype=float)
+    m.begin(float(pts[0, 0]), float(pts[0, 1]))
+    L = np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1]))
+    k = np.maximum(1, np.ceil(L / step).astype(np.int64)) + 1  # samples per segment, both ends included
+    seg = np.repeat(np.arange(len(L)), k)
+    t = np.arange(int(k.sum())) - np.repeat(np.cumsum(k) - k, k)
+    t = t / (k[seg] - 1)
+    x = pts[seg, 0] + (pts[seg + 1, 0] - pts[seg, 0]) * t
+    y = pts[seg, 1] + (pts[seg + 1, 1] - pts[seg, 1]) * t
+    zs = z0[seg] + (z0[seg + 1] - z0[seg]) * t
+    near, near0 = m.highest_near(x, y, r + 0.5 * m.res)  # a cell partly under the tip counts
+    allowed = np.maximum(ALLOW, np.where(np.isfinite(near0), near0 - zs, 0.0))
+    fl = np.where(np.isfinite(near), near - allowed, -np.inf)
+    per_seg = np.full(len(L), -np.inf)
+    np.maximum.at(per_seg, seg, fl)
+    out = np.full(len(pts), -np.inf)
+    out[:-1] = per_seg
+    out[1:] = np.maximum(out[1:], per_seg)
+    return out
+
+
+def limit(z0, dz, floor, up) -> tuple[np.ndarray, np.ndarray]:
+    """``dz`` (a contouring's shift of points at ``z0``) raised to keep each point over its ``floor``
+    (:func:`floors`), at most ``up`` over ``z0``. Also how far each point was under its floor (0 where it wasn't)."""
+    z0, dz, floor, up = (np.asarray(a, dtype=float) for a in (z0, dz, floor, up))
+    over = np.maximum(floor - (z0 + dz), 0.0)
+    raised = np.minimum(z0 + dz + over, np.maximum(z0 + up, z0 + dz))  # never past the largest shift
+    return raised - z0, over
+'''[1:]
+
+
+# ===== nonplanar_orca/gcode/vase.py =================================================================
+_SOURCES['nonplanar_orca.gcode.vase'] = r'''
+"""Single wall, as Orca's Spiral vase, with Orca's settings left as they are (Helical: Single wall).
+
+Orca's Spiral vase (Others > Special mode) prints every layer above the bottom shells as one loop, the outline's
+outer wall, rising one layer height along its length: no seam, and no retraction, wipe or lift at the layer
+changes. The owner asked for the same without switching Orca's setting (which also changes wall loops, top shells,
+infill and the timelapse). This pass does to the G-code what Orca does in vase mode, after OrcaSlicer 2.5.3
+(AGPL-3.0; read, not copied):
+
+- SpiralVase.cpp: each layer's extrusions rise from the layer below's top to the layer's own top in proportion to
+  the length printed; travels, retractions and moves shorter than twice the resolution go; the first spiral layer's
+  plastic ramps up from ``spiral_starting_flow_ratio``; the last one is followed by a flat loop at the top whose
+  plastic ramps down to ``spiral_finishing_flow_ratio``; Smooth spiral (``spiral_mode_smooth``) blends each point
+  towards the layer below by the share of the loop printed;
+- GCode.cpp / PrintObjectSlice.cpp: only the largest outline is printed (no holes, no other islands), its loop not
+  clipped at the seam, all loops one way round (``wall_direction``), each started at its point nearest to where the
+  last one ended; the layer change has no timelapse and no clumping check;
+- CoolingBuffer.cpp: a vase layer is one loop, so it is slowed to ``slow_down_layer_time`` (not below
+  ``slow_down_min_speed``) and the part fan follows its layer time, as Orca would for that loop alone.
+
+The bottom shells print as Orca sliced them. The pass runs on the plugin's finished G-code; the object must print
+alone in its spiral layers (one object, or Print sequence: By object), as with Orca's own vase mode.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from .scan import annotate, fmt, move_points, parse_words, scan_moves
+
+_WALL = ("outer wall", "overhang wall")
+_PART_FAN = re.compile(r"^\s*(M107\b|M106\b(?![^;]*\bP[1-9]))", re.I)
+_TOOL = re.compile(r"^\s*T(\d{1,2})\b")
+
+
+@dataclass
+class VaseParams:
+    """Orca's numbers for one object; per-filament lists are picked by the filament printing the wall."""
+
+    name: str
+    z_first: float  # G-code Z (a layer's top) of the first spiral layer
+    start_flow: float = 0.0  # spiral_starting_flow_ratio
+    finish_flow: float = 0.0  # spiral_finishing_flow_ratio
+    smooth: bool = False  # spiral_mode_smooth
+    smooth_reach: float = 0.8  # spiral_mode_max_xy_smoothing, mm
+    min_segment: float = 0.024  # 2 x resolution
+    clockwise: bool = False  # wall_direction cw: Orca's vase mode turns every loop this way round
+    outer_speed: float = 200.0  # mm/s, before the slowdown for layer time
+    filament_area: float = math.pi * 0.875 ** 2
+    travel_feed: float = 12000.0  # mm/min
+    z_feed: float = 720.0
+    retract: float = 0.8  # mm, for the one travel onto the spiral when Orca's lines before it did not retract
+    retract_feed: float = 1800.0
+    deretract_feed: float = 1800.0
+    max_segment: float = 0.5  # arcs are written as lines this long at most (Orca's vase mode writes no arcs)
+    fan_min_pwm: int = 0
+    width: float = 0.0  # the wall's width, mm (0: Orca's outer wall width); wider walls grow inward
+    per: dict = field(default_factory=dict)  # key -> per-filament list
+
+    def at(self, key: str, tool: int, default):
+        v = self.per.get(key)
+        if not v:
+            return default
+        return v[min(max(int(tool), 0), len(v) - 1)]
+
+
+@dataclass
+class _Loop:
+    pts: np.ndarray  # (m, 2) corners, closed (the last joins the first)
+    e_mm: np.ndarray  # (m,) filament mm per mm of segment j (pts[j] -> pts[j+1])
+    feed: np.ndarray  # (m,) mm/s, nominal
+    outer: np.ndarray  # (m,) True: outer wall (else overhang wall)
+    first_line: int
+    width: float
+
+
+@dataclass
+class _Layer:
+    layer: int  # Orca's layer number (0: the first)
+    z: float  # its top, G-code Z
+    loop: _Loop
+    first_line: int  # first line of the object's first block in the layer
+    change_line: int | None  # its layer change comment
+    last_ext: int  # the object's last extrusion in the layer
+
+
+def _feeds(mv) -> np.ndarray:
+    """The feed (mm/min) each move runs at: Orca writes it once per path."""
+    out = np.zeros(len(mv.line))
+    f = 0.0
+    for k, w in enumerate(mv.words):
+        if "F" in w:
+            f = w["F"]
+        out[k] = f
+    return out
+
+
+def _closed_runs(ann, mv, ks):
+    """Runs of outer-wall extrusions (in order, no travel between) that close on themselves."""
+    runs, cur = [], []
+
+    def flush():
+        if len(cur) >= 2:
+            k0, k1 = cur[0], cur[-1]
+            w = ann[int(mv.line[k0])].width
+            if math.hypot(mv.end[k1][0] - mv.start[k0][0], mv.end[k1][1] - mv.start[k0][1]) <= max(1.0, 2.5 * w):
+                runs.append(list(cur))
+        cur.clear()
+
+    for k in ks:
+        a = ann[int(mv.line[k])]
+        xy = abs(mv.end[k][0] - mv.start[k][0]) > 1e-9 or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9
+        if not xy and mv.de[k] >= 0:
+            continue  # a feed, Z-only or standing extrusion: no break in the loop
+        if mv.de[k] > 0 and xy and a.feature.lower() in _WALL:
+            cur.append(k)
+        else:
+            flush()
+    flush()
+    return runs
+
+
+def _loop_of(run, ann, mv, feeds, max_seg) -> _Loop:
+    pts, e_mm, feed, outer = [], [], [], []
+    for k in run:
+        a = ann[int(mv.line[k])]
+        if mv.arc[k]:
+            # an arc as lines that stray at most 0.0125 mm from it (Orca's arc fitting), not every max_seg mm: a
+            # spiral needs no short lines (Z rises evenly along a straight move); 0.5 mm made the file 8x Orca's
+            r = float(np.hypot(*[v if np.isfinite(v) else 0.0 for v in mv.ij[k][:2]]))
+            p = move_points(int(mv.arc[k]), mv.ij[k], mv.start[k], mv.end[k],
+                            max(max_seg, min(math.sqrt(8.0 * r * 0.0125), 3.0)))
+        else:
+            p = np.array([mv.start[k][:2], mv.end[k][:2]], dtype=float)
+        seg = np.hypot(np.diff(p[:, 0]), np.diff(p[:, 1]))
+        tot = float(seg.sum())
+        if tot <= 1e-9:
+            continue
+        for j in range(len(seg)):
+            pts.append(p[j])
+            e_mm.append(float(mv.de[k]) / tot)
+            feed.append(feeds[k] / 60.0)
+            outer.append(a.feature.lower() == "outer wall")
+    P = np.asarray(pts, dtype=float)
+    e_mm, feed, outer = np.asarray(e_mm), np.asarray(feed), np.asarray(outer, dtype=bool)
+    # a scarf seam or Orca's Z contouring change the plastic per mm along the loop: the loop's own is its median
+    usual = float(np.median(e_mm[outer])) if outer.any() else float(np.median(e_mm))
+    if any("Z" in mv.words[k] for k in run):
+        e_mm[:] = np.where(outer, usual, e_mm)
+    # the loop joins itself: Orca clips it at the seam (seam gap), vase mode does not
+    end = np.asarray(mv.end[run[-1]][:2], dtype=float)
+    if np.hypot(*(end - P[0])) > 1e-6:
+        # the end point is a corner of its own: segment end -> first corner closes the loop
+        P = np.vstack([P, end])
+        e_mm, feed, outer = np.append(e_mm, e_mm[-1]), np.append(feed, feed[-1]), np.append(outer, outer[-1])
+    w = ann[int(mv.line[run[0]])].width
+    return _Loop(P, e_mm, feed, outer, int(mv.line[run[0]]), w)
+
+
+def _bead(w: float, h: float) -> float:
+    """Cross-section of a bead ``w`` wide and ``h`` high (Orca's flow model)."""
+    return h * (w - h * (1.0 - math.pi / 4.0))
+
+
+def _inset(P: np.ndarray, d: float) -> np.ndarray:
+    """The closed polygon ``P`` moved ``d`` mm inward (negative: outward), corner by corner (mitred, at most 3 d)."""
+    if abs(d) < 1e-9 or len(P) < 3:
+        return P
+    keep = np.r_[True, np.hypot(*np.diff(P, axis=0).T) > 1e-9]
+    Q = P[keep]
+    if np.hypot(*(Q[-1] - Q[0])) <= 1e-9:
+        Q = Q[:-1]
+    if len(Q) < 3:
+        return P
+    E = np.roll(Q, -1, axis=0) - Q  # edge j: Q[j] -> Q[j+1]
+    L = np.hypot(E[:, 0], E[:, 1])
+    n = np.column_stack([-E[:, 1], E[:, 0]]) / L[:, None]  # left of each edge
+    if _area(Q) < 0:
+        n = -n  # inside is on the right of a clockwise loop
+    a, b = np.roll(n, 1, axis=0), n  # the edges before and after each corner
+    m = (a + b) / np.maximum(1.0 + (a * b).sum(1), 1e-9)[:, None]
+    ln = np.hypot(m[:, 0], m[:, 1])
+    m = np.where((ln > 3.0)[:, None], m * (3.0 / np.maximum(ln, 1e-9))[:, None], m)
+    R = Q + d * m
+    # an edge shorter than the inset turns round at a sharp corner: drop the corner it leaves behind
+    for _ in range(3):
+        F = np.roll(R, -1, axis=0) - R
+        G = np.roll(Q, -1, axis=0) - Q
+        bad = (F * G).sum(1) < 0
+        if not bad.any() or len(R) - bad.sum() < 3:
+            break
+        R, Q = R[~bad], Q[~bad]
+    return R
+
+
+def _widen(lp: _Loop, w: float, h: float) -> _Loop:
+    """The loop as a bead ``w`` wide: its outside where Orca's was, the plastic for the wider bead."""
+    P = _inset(lp.pts, 0.5 * (w - lp.width))
+    if len(P) != len(lp.pts):  # corners dropped: plastic, speed and feature by the nearest old segment
+        idx = np.array([_nearest_on(lp.pts, q)[0] for q in P])
+    else:
+        idx = np.arange(len(P))
+    k = _bead(w, h) / max(_bead(lp.width, h), 1e-9)
+    return _Loop(P, lp.e_mm[idx] * k, lp.feed[idx], lp.outer[idx], lp.first_line, w)
+
+
+def _area(P) -> float:
+    x, y = P[:, 0], P[:, 1]
+    return 0.5 * float(np.dot(x, np.roll(y, -1)) - np.dot(np.roll(x, -1), y))
+
+
+def _nearest_on(P, q):
+    """(segment j, point) of the closed polygon ``P`` nearest to ``q``."""
+    A, B = P, np.roll(P, -1, axis=0)
+    d = B - A
+    L2 = (d * d).sum(1)
+    t = np.clip(((q - A) * d).sum(1) / np.where(L2 > 0, L2, 1.0), 0.0, 1.0)
+    C = A + d * t[:, None]
+    j = int(np.argmin(((C - q) ** 2).sum(1)))
+    return j, C[j]
+
+
+def _nearest_on_lines(P, q):
+    """Nearest point to ``q`` on the open polyline ``P`` and how far (Orca's smooth spiral)."""
+    if len(P) < 2:
+        return None, math.inf
+    A, B = P[:-1], P[1:]
+    d = B - A
+    L2 = (d * d).sum(1)
+    t = np.clip(((q - A) * d).sum(1) / np.where(L2 > 0, L2, 1.0), 0.0, 1.0)
+    C = A + d * t[:, None]
+    dd = ((C - q) ** 2).sum(1)
+    j = int(np.argmin(dd))
+    return C[j], float(math.sqrt(dd[j]))
+
+
+def _slow_down(lengths, feeds, adjustable, slow_time, min_speed) -> np.ndarray:
+    """Orca's slowdown for layer time on one layer (CoolingBuffer: the fastest moves first, to one cap, not below
+    the minimum speed)."""
+    feeds = feeds.copy()
+    t = float((lengths / feeds).sum())
+    target = slow_time * 1.001
+    if t >= target or not adjustable.any():
+        return feeds
+    fixed = float((lengths[~adjustable] / feeds[~adjustable]).sum())
+    la, fa = lengths[adjustable], feeds[adjustable]
+    if min_speed <= 0:  # all slowed in proportion
+        feeds[adjustable] = fa * float((la / fa).sum()) / max(target - fixed, 1e-9)
+        return feeds
+    slowest = float((la / np.minimum(fa, min_speed)).sum()) + fixed
+    if slowest <= target:
+        feeds[adjustable] = np.minimum(fa, min_speed)
+        return feeds
+    lo, hi = min_speed, float(fa.max())
+    for _ in range(60):
+        mid = 0.5 * (lo + hi)
+        if float((la / np.minimum(fa, mid)).sum()) + fixed > target:
+            lo = mid
+        else:
+            hi = mid
+    feeds[adjustable] = np.minimum(fa, hi)
+    return feeds
+
+
+def _fan(p: VaseParams, tool: int, layer: int, layer_time: float) -> int:
+    """Orca's part fan for a layer printed in ``layer_time`` (CoolingBuffer), percent."""
+    fan_min = float(p.at("fan_min_speed", tool, 60.0))
+    fan_max = float(p.at("fan_max_speed", tool, 100.0))
+    slow = float(p.at("slow_down_layer_time", tool, 6.0))
+    cool = float(p.at("fan_cooling_layer_time", tool, 60.0))
+    off = int(p.at("close_fan_the_first_x_layers", tool, 1))
+    full = int(p.at("full_fan_speed_layer", tool, 0))
+    fan = fan_min if p.at("reduce_fan_stop_start_freq", tool, 0) else 0.0
+    if layer < off:
+        return 0
+    if layer_time < slow:
+        fan = fan_max
+    elif layer_time < cool:
+        t = (layer_time - slow) / (cool - slow)
+        fan = int(math.floor(t * fan_min + (1.0 - t) * fan_max) + 0.5)
+    if layer + 1 < full:
+        fan = min(max(int(float(fan) * float(layer + 1 - off) / float(full - off) + 0.5), 0), 255)
+    return int(fan)
+
+
+def _fan_line(p: VaseParams, pct: int) -> str:
+    if pct <= 0:
+        return "M106 S0"
+    s = int(255.5 * pct / 100.0)
+    if 0 < s < p.fan_min_pwm:
+        s = p.fan_min_pwm
+    return f"M106 S{s}"
+
+
+class _Out:
+    """The output and where the nozzle is in it."""
+
+    def __init__(self, relative_e: bool):
+        self.lines: list[str] = []
+        self.x = self.y = self.z = 0.0
+        self.e = 0.0
+        self.abs_xyz, self.rel_e = True, relative_e
+        self.retracted = 0.0
+        self.fan: str | None = None
+        self.accel: str | None = None
+
+    def add(self, line: str) -> None:
+        self.lines.append(line)
+        code = line.split(";", 1)[0].strip()
+        if not code:
+            return
+        head = code.split(None, 1)[0].upper()
+        if head == "G90":
+            self.abs_xyz = True
+        elif head == "G91":
+            self.abs_xyz = False
+        elif head in ("M82", "M83"):
+            self.rel_e = head == "M83"
+        elif head == "G92":
+            w = parse_words(code[3:])
+            self.e = w.get("E", self.e)
+        elif head in ("G0", "G1", "G2", "G3"):
+            w = parse_words(code[len(head):])
+            nx, ny, nz = self.x, self.y, self.z
+            if self.abs_xyz:
+                nx, ny, nz = w.get("X", nx), w.get("Y", ny), w.get("Z", nz)
+            else:
+                nx, ny, nz = nx + w.get("X", 0.0), ny + w.get("Y", 0.0), nz + w.get("Z", 0.0)
+            if "E" in w:
+                de = w["E"] if self.rel_e else w["E"] - self.e
+                self.e = self.e + w["E"] if self.rel_e else w["E"]
+                if de > 0 and (nx != self.x or ny != self.y):
+                    self.retracted = 0.0
+                else:
+                    self.retracted = max(self.retracted - de, 0.0)
+            self.x, self.y, self.z = nx, ny, nz
+        elif _PART_FAN.match(code):
+            self.fan = code
+        elif head == "M204":
+            self.accel = code
+
+    def e_word(self, de: float) -> str:
+        if self.rel_e:
+            return f"E{fmt(de, 5)}"
+        return f"E{fmt(self.e + de, 5)}"
+
+
+def _layers_of(lines, ann, mv, feeds, key, p: VaseParams):
+    """The object's spiral layers, or why there are none."""
+    by_layer: dict[int, list[int]] = {}
+    for k in range(len(mv.line)):
+        a = ann[int(mv.line[k])]
+        if a.obj == key and not mv.relative[k]:
+            by_layer.setdefault(a.layer, []).append(k)
+    layers = sorted(by_layer)
+    ext = {L: [k for k in by_layer[L] if mv.de[k] > 0 and (abs(mv.end[k][0] - mv.start[k][0]) > 1e-9
+                                                            or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9)]
+           for L in layers}
+    out, prev_last = [], None
+    for L in layers:
+        if not ext[L]:
+            continue
+        zs = [round(float(mv.end[k][2]), 3) for k in ext[L] if ann[int(mv.line[k])].feature.lower() in _WALL]
+        z = max(set(zs), key=zs.count) if zs else round(float(mv.end[ext[L][0]][2]), 3)
+        if z < p.z_first - 1e-4:
+            prev_last = int(mv.line[ext[L][-1]])
+            continue
+        runs = _closed_runs(ann, mv, by_layer[L])
+        if not runs:
+            break  # the spiral ends under a layer with no closed outline
+        loops = [_loop_of(r, ann, mv, feeds, p.max_segment) for r in runs]
+        loop = max(loops, key=lambda lp: abs(_area(lp.pts)))
+        if p.width > 0 and abs(p.width - loop.width) > 1e-6:
+            loop = _widen(loop, p.width, ann[loop.first_line].height or 0.2)
+        first = min(int(mv.line[k]) for k in by_layer[L])
+        while first > 0 and ann[first - 1].obj == key:
+            first -= 1  # back to its label
+        change = next((i for i in range(first, -1, -1) if ann[i].layer < L), None)
+        out.append(_Layer(L, z, loop, first, None if change is None else change + 1, int(mv.line[ext[L][-1]])))
+    return out, prev_last
+
+
+def blocked(text_or_lines, name: str, z_first: float, relative_e: bool = True) -> str | None:
+    """Why the object can't print as one spiralling wall (something else prints in its spiral layers), or None."""
+    lines = text_or_lines.splitlines() if isinstance(text_or_lines, str) else text_or_lines
+    ann = annotate(lines)
+    mv = scan_moves(lines, relative_e)
+    feeds = _feeds(mv)
+    keys = sorted({a.obj for a in ann if a.obj is not None and a.obj[0] == name})
+    if not keys:
+        return None
+    if len(keys) > 1:
+        spans = []
+        for key in keys:
+            lys, _ = _layers_of(lines, ann, mv, feeds, key, VaseParams(name, z_first))
+            if lys:
+                spans.append((lys[0].first_line, lys[-1].last_ext))
+        spans.sort()
+        if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
+            return "its copies print layer by layer, side by side"
+    for key in keys:
+        lys, _ = _layers_of(lines, ann, mv, feeds, key, VaseParams(name, z_first))
+        if len(lys) < 2:
+            continue
+        a0, a1 = lys[0].first_line, lys[-1].last_ext
+        for k in np.nonzero((mv.line >= a0) & (mv.line <= a1) & (mv.de > 0))[0]:
+            a = ann[int(mv.line[k])]
+            if a.obj == key or mv.relative[k]:
+                continue
+            if abs(mv.end[k][0] - mv.start[k][0]) < 1e-9 and abs(mv.end[k][1] - mv.start[k][1]) < 1e-9:
+                continue
+            if a.obj is not None:
+                return f"{a.obj[0]!r} prints in the same layers"
+            if "tower" in a.feature.lower():
+                return "the prime tower prints in the same layers"
+            return f"{a.feature or 'other plastic'} prints in the same layers"
+    return None
+
+
+
+
+def _plan_zones(lines, ann, mv, plans, k_of):
+    """Which lines go and what is written where: (drop mask, events before a line, events at a dropped line)."""
+    drop = np.zeros(len(lines), dtype=bool)
+    before: dict[int, list] = {}
+    at_line: dict[int, list] = {}
+    support: dict = {}
+    for p, key, lys, prev_last in plans:
+        for i, ly in enumerate(lys):
+            z0 = ly.first_line if i == 0 else lys[i - 1].last_ext + 1
+            fan_from = (prev_last + 1 if prev_last is not None else ly.first_line) if i == 0 else z0
+            skipping = False
+            for li in range(z0, ly.last_ext + 1):
+                s = lines[li].strip()
+                up = s.upper()
+                code = s.split(";", 1)[0].strip()
+                head = code.split(None, 1)[0].upper() if code else ""
+                if i > 0 and (s.startswith("; don't support timelapse") or up.startswith("; SKIPPABLE_START")):
+                    skipping = True  # Bambu's timelapse and clumping check: Orca leaves them out in vase mode
+                if skipping:
+                    drop[li] = True
+                    skipping = not up.startswith("; SKIPPABLE_END")
+                    continue
+                if head in ("G0", "G1", "G2", "G3", "G17", "G18", "G19", "M204"):
+                    drop[li] = True
+                    k = k_of.get(li)
+                    if k is not None and mv.de[k] > 0 and ann[li].feature.lower().startswith("support"):
+                        support[p.name] = support.get(p.name, 0) + 1
+                elif up.startswith((";TYPE:", "; FEATURE:", ";WIDTH:", "; LINE_WIDTH:", ";WIPE_", "; WIPE_")):
+                    drop[li] = True
+            for li in range(fan_from, ly.last_ext + 1):
+                if _PART_FAN.match(lines[li]):
+                    drop[li] = True
+            at = ly.change_line if ly.change_line is not None and ly.change_line >= fan_from else fan_from
+            before.setdefault(at, []).append(("fan", p, key, i))
+            before.setdefault(ly.loop.first_line, []).append(("loop", p, key, i))
+            at_line.setdefault(ly.last_ext, []).append(("end", p, key, i))
+        # the wipe after the last loop goes back towards Orca's seam: its retraction only, in place
+        li = lys[-1].last_ext + 1
+        while li < len(lines):
+            k = k_of.get(li)
+            if k is None:
+                code = lines[li].split(";", 1)[0].strip().upper()
+                if code and not (code.startswith(("G1 F", "G0 F")) and len(code.split()) == 2) and \
+                        not code.startswith("M204"):
+                    break
+                li += 1
+                continue
+            moved = abs(mv.end[k][0] - mv.start[k][0]) > 1e-9 or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9
+            if not moved and mv.de[k] == 0 and set(mv.words[k]) <= {"F"}:
+                li += 1  # a feed line
+                continue
+            if mv.de[k] < 0 and moved and "Z" not in mv.words[k]:
+                drop[li] = True
+                at_line.setdefault(li, []).append(("wipe", p, key, float(mv.de[k])))
+            elif not (mv.de[k] < 0 and not moved):
+                break
+            li += 1
+    return drop, before, at_line, support
+
+
+def apply(lines: list[str], params: list[VaseParams], relative_e: bool = True) -> tuple[list[str], dict, list[str]]:
+    """Each object of ``params`` printed as one spiralling wall above its bottom shells, as Orca's Spiral vase."""
+    stats: dict = {}
+    notes: list[str] = []
+    ann = annotate(lines)
+    mv = scan_moves(lines, relative_e)
+    feeds = _feeds(mv)
+    plans = []  # (params, key, layers, the last extrusion under the spiral)
+    done = set()
+    for p in params:
+        for key in sorted({a.obj for a in ann if a.obj is not None and a.obj[0] == p.name}):
+            if key in done:  # objects of one name (R113): each of their copies once
+                continue
+            done.add(key)
+            lys, prev_last = _layers_of(lines, ann, mv, feeds, key, p)
+            if len(lys) < 2:
+                notes.append(f"single wall (as Orca's Spiral vase): {p.name!r} has no layers with a closed outline "
+                             "above its bottom shells; printed as Orca sliced it")
+                continue
+            plans.append((p, key, lys, prev_last))
+    if not plans:
+        return lines, stats, notes
+    k_of = {int(i): k for k, i in enumerate(mv.line.tolist())}
+    drop, before, at_line, support = _plan_zones(lines, ann, mv, plans, k_of)
+    for name, n in support.items():
+        notes.append(f"single wall (as Orca's Spiral vase): {name!r}: its support in the spiral layers is left out "
+                     "(Orca's Spiral vase prints none)")
+    by_key = {key: (p, lys) for p, key, lys, _ in plans}
+    state: dict = {key: {"prev_pts": None, "fan_idx": None} for key in by_key}
+    out = _Out(relative_e)
+    tool, orca_fan, n_layers = 0, None, 0
+    for li, raw in enumerate(lines):
+        for kind, p, key, i in before.get(li, ()):
+            st = state[key]
+            if kind == "fan":  # its value once the layer's time is known
+                out.lines.append("\x00")
+                st["fan_idx"] = len(out.lines) - 1
+            else:
+                _emit_loop(out, p, by_key[key][1], i, st, tool, lines, ann)
+                n_layers += 1
+        if _PART_FAN.match(raw):
+            orca_fan = raw.split(";", 1)[0].strip()
+        for ev in at_line.get(li, ()):
+            if ev[0] == "wipe":
+                out.add(f"G1 {out.e_word(ev[3])} F{fmt(ev[1].retract_feed, 0)}")
+            elif ev[0] == "end":
+                p, lys = by_key[ev[2]]
+                if not out.rel_e:  # absolute E: what follows counts on Orca's E after the moves replaced
+                    w = parse_words(raw.split(";", 1)[0].strip()[2:])
+                    if "E" in w:
+                        out.add(f"G92 E{fmt(w['E'], 5)}")
+                if ev[3] == len(lys) - 1 and orca_fan is not None and orca_fan != out.fan:
+                    out.add(orca_fan)  # after the spiral: Orca's fan, as the rest of its G-code expects
+        if drop[li]:
+            continue
+        m = _TOOL.match(raw)
+        if m:
+            tool = int(m.group(1))
+        out.add(raw)
+    stats["vase_layers"] = n_layers
+    return [ln for ln in out.lines if ln != "\x00"], stats, notes
+
+
+def _emit_loop(out: _Out, p: VaseParams, lys, i: int, st: dict, tool: int, lines, ann) -> None:
+    """Layer ``i`` of the object's spiral: its outline's loop rising one layer, as Orca's SpiralVase writes it."""
+    ly = lys[i]
+    lp = ly.loop
+    P, e_mm, feed, outer = lp.pts, lp.e_mm, lp.feed, lp.outer
+    m = len(P)
+    if (_area(P) > 0) == p.clockwise:  # every loop one way round
+        P = P[::-1].copy()
+        idx = np.r_[np.arange(m - 2, -1, -1), m - 1]  # segment j (P[j] -> P[j+1]) is now m-2-j; the closing one last
+        e_mm, feed, outer = e_mm[idx], feed[idx], outer[idx]
+    # Orca's rule: from one layer height under the layer's top (after an empty band, straight up to there first)
+    z_prev = round(ly.z - ann[ly.first_line].height, 3)
+    h = ly.z - z_prev
+    cur = np.array([out.x, out.y])
+    j, q = _nearest_on(P, cur)  # the loop starts at its point nearest to the nozzle
+    order = [(j + 1 + t) % m for t in range(m)]
+    pts = np.asarray([q] + [P[c] for c in order] + [q], dtype=float)
+    segs = np.asarray([j] + order)  # the segment of P each piece lies on
+    if i == 0:
+        # onto the spiral from the bottom's last layer: retracted, over the layer, down onto its start, primed
+        if np.hypot(*(q - cur)) > 1e-6:
+            if out.retracted < 1e-6 and np.hypot(*(q - cur)) > 1.0:
+                out.add(f"G1 {out.e_word(-p.retract)} F{fmt(p.retract_feed, 0)}")
+            if out.z < ly.z - 1e-6:
+                out.add(f"G1 Z{fmt(ly.z)} F{fmt(p.z_feed, 0)}")
+            out.add(f"G1 X{fmt(q[0])} Y{fmt(q[1])} F{fmt(p.travel_feed, 0)}")
+        out.add(f"G1 Z{fmt(z_prev)} F{fmt(p.z_feed, 0)}")
+        if out.retracted > 1e-6:
+            out.add(f"G1 {out.e_word(out.retracted)} F{fmt(p.deretract_feed, 0)}")
+        start = q
+    else:
+        start = cur  # Orca drops the move to the loop's start: the loop goes on from where the last one ended
+        if abs(out.z - z_prev) > 1e-6:
+            out.add(f"G1 Z{fmt(z_prev)} F{fmt(p.z_feed, 0)}")
+    # the pieces, a corner at a time from where the nozzle is; one shorter than twice the resolution joins the next
+    keep = [0]
+    for t in range(1, len(pts)):
+        if np.hypot(*(pts[t] - pts[keep[-1]] if keep[-1] else pts[t] - start)) >= p.min_segment or t == len(pts) - 1:
+            keep.append(t)
+    xy = np.vstack([start, pts[keep[1:]]])
+    seg_of = segs[np.asarray(keep[1:]) - 1]
+    ln = np.hypot(np.diff(xy[:, 0]), np.diff(xy[:, 1]))
+    total = float(ln.sum())
+    if total <= 1e-9:
+        return
+    factor = np.cumsum(ln) / total
+    e = ln * e_mm[seg_of]
+    o = outer[seg_of]
+    # Orca's speeds before its slowdown: the outer wall's own, no faster than the filament's flow allows
+    nominal = np.where(o, p.outer_speed, np.minimum(feed[seg_of], p.outer_speed))
+    vol = float(p.at("filament_max_volumetric_speed", tool, 0.0))
+    if vol > 0:
+        nominal = np.minimum(nominal, vol / np.maximum(e_mm[seg_of] * p.filament_area, 1e-9))
+    nominal = np.maximum(nominal, 1e-3)
+    tin = i == 0 and out.rel_e
+    tout = i == len(lys) - 1 and out.rel_e and not tin
+    e_sp = e * (p.start_flow + factor * (1.0 - p.start_flow)) if tin else e.copy()
+    pts_w = xy[1:].copy()
+    on = np.ones(len(pts_w), dtype=bool)
+    if p.smooth:
+        prev = st["prev_pts"]
+        if prev is not None:  # Smooth spiral: each point drawn towards the loop below by what is left of the layer
+            lastp = prev[-1]
+            for t in range(len(pts_w)):
+                near, d = _nearest_on_lines(prev, xy[t + 1])
+                if near is not None and d < p.smooth_reach:
+                    tgt = near * (1.0 - factor[t]) + xy[t + 1] * factor[t]
+                    md = float(np.hypot(*(tgt - lastp)))
+                    if md < p.min_segment:
+                        on[t] = False
+                        continue
+                    e_sp[t] *= md / max(ln[t], 1e-12)
+                    pts_w[t] = tgt
+                    lastp = tgt
+                else:
+                    lastp = xy[t + 1]
+        st["prev_pts"] = xy[1:].copy()
+    z_w = np.round(z_prev + factor * h, 3)
+    W = np.vstack([np.r_[start, z_prev], np.column_stack([pts_w[on], z_w[on]])])
+    lens = np.sqrt((np.diff(W, axis=0) ** 2).sum(1))
+    noms, adj_o = nominal[on], o[on]
+    if tout:  # the flat loop at the top is in the same layer: Orca slows both together
+        lens, noms, adj_o = np.r_[lens, ln], np.r_[noms, nominal], np.r_[adj_o, o]
+    adjustable = ~adj_o if p.at("dont_slow_down_outer_wall", tool, 0) else np.ones(len(lens), dtype=bool)
+    if p.at("slow_down_for_layer_cooling", tool, 1):
+        fs = _slow_down(lens, noms, adjustable, float(p.at("slow_down_layer_time", tool, 6.0)),
+                        float(p.at("slow_down_min_speed", tool, 20.0)))
+    else:
+        fs = noms
+    layer_time = float((lens / fs).sum())
+    if st.get("fan_idx") is not None:
+        fan = _fan_line(p, _fan(p, tool, ly.layer, layer_time))
+        if fan != out.fan:
+            out.lines[st["fan_idx"]] = fan
+            out.fan = fan
+        st["fan_idx"] = None
+    # the wall's acceleration and feature, as Orca writes them before the loop
+    def last_before(pred):
+        return next((lines[li] for li in range(lp.first_line, -1, -1) if pred(lines[li].strip().upper())), None)
+
+    acc = last_before(lambda u: u.startswith("M204"))
+    if acc and acc.split(";", 1)[0].strip() != out.accel:
+        out.add(acc.split(";", 1)[0].strip())
+    wc = last_before(lambda u: u.startswith((";WIDTH:", "; LINE_WIDTH:")))
+    if p.width > 0:  # the wall's own width, written as the file writes it (Bambu: "; LINE_WIDTH: 0.42")
+        wc = (wc.split(":", 1)[0] + (": " if wc.split(":", 1)[1].startswith(" ") else ":") if wc else ";WIDTH:") \
+            + fmt(p.width)
+    for c in (last_before(lambda u: u.startswith((";TYPE:", "; FEATURE:"))), wc):
+        if c:
+            out.add(c)
+    f_now = None
+    n_sp = int(on.sum())
+    for t, (x, y, z, de) in enumerate(zip(pts_w[on, 0], pts_w[on, 1], z_w[on], e_sp[on])):
+        f = int(round(fs[t] * 60.0))
+        if f != f_now:
+            out.add(f"G1 F{f}")
+            f_now = f
+        out.add(f"G1 X{fmt(x)} Y{fmt(y)} Z{fmt(z)} {out.e_word(float(de))}")
+    if tout:  # the last layer: a flat loop at the top, its plastic ramping down (Orca's finishing flow ratio)
+        e_fin = e * (p.finish_flow + (1.0 - factor) * (1.0 - p.finish_flow))
+        for t in range(len(ln)):
+            f = int(round(fs[n_sp + t] * 60.0))
+            if f != f_now:
+                out.add(f"G1 F{f}")
+                f_now = f
+            out.add(f"G1 X{fmt(xy[t + 1][0])} Y{fmt(xy[t + 1][1])} {out.e_word(float(e_fin[t]))}")
+'''[1:]
+
+
+# ===== nonplanar_orca/gcode/weave.py ================================================================
+_SOURCES['nonplanar_orca.gcode.weave'] = r'''
+"""Helical, woven walls (Single wall off): every wall a spiral, the nozzle stepping through them, in and back out.
+
+The owner's design (16 Dec 2026): "first outer layer finishes, instead of breaking it continues slightly inward so
+it's the next inward layer, then the next all the way to the most inward layer, then it prints in a spiral, once it
+finishes that layer it goes outwards the same way it moved in until the outermost layer, then it continues where it
+left off, that outermost layer is also a spiral and repeats the process on a new height".
+
+How it is printed (walls numbered from the outside, 0 .. N-1, one turn of a wall rising one layer height):
+
+- every wall is a spiral of its own: each turn starts where its last ended, a layer higher, so no wall has a step;
+- all walls start their turns in one window, a few mm long, beside the outer wall's seam (Orca's seam position picks
+  where), and change lanes there: on one layer the path goes outward in (0, 1, .. N-1), on the next inward out
+  (N-1, .. 0); the outer wall prints two turns in a row where an inward-out layer meets the next outward-in one, the
+  innermost likewise the other way, so the outer wall never stops;
+- a lane change runs along the window from the end of one wall's turn to the start of the next wall's, easing
+  across (tangent at both ends) and going down one layer height: the next wall is a layer behind;
+- the walls are the outline's, outside in, and on a hollow part the walls round its hole when they touch them (no
+  infill between): the innermost is then the one facing the hole; Orca's gap fill between two walls (where they
+  stand a little more than a wall apart, up to 2.25 widths) goes into those two walls, half its plastic each;
+- the rest of the layer (infill, holes, other islands) prints, as Orca sliced it, right after the innermost wall's
+  turn of that layer: the only stops are there, inside the part;
+- no wall passes a wall higher than itself: a turn runs beside the turn printed just before it (the same height)
+  and one a layer lower, a lane change goes down a layer; the infill prints once the innermost wall reached its
+  height. Only the infill's ends, which reach into the innermost wall, stand above the next wall out until that
+  wall's turn of an outward layer catches up with them (by less than a layer, at the seam);
+- the first woven layer fades in (each turn's plastic grows with its height over the flat layer under it); the last
+  is levelled by a flat pass back across the walls whose plastic shrinks as the spirals reach the top.
+
+Runs on the plugin's finished G-code; the object must print alone in its woven layers (one object, or By object).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+import numpy as np
+import shapely
+
+from .scan import annotate, fmt, parse_words, scan_moves
+from .vase import _Loop, _Out, _area, _feeds, _loop_of, _nearest_on
+
+_LANE = ("outer wall", "overhang wall", "inner wall")
+
+
+@dataclass
+class WeaveParams:
+    """Orca's numbers for one object."""
+
+    name: str
+    z_from: float  # G-code Z: the lowest layer top that may weave
+    z_to: float  # the highest
+    change: float = 6.0  # mm of the outer wall over which the walls change lanes
+    scarf: bool = True  # the seam as a scarf: the path stays on the outer wall's spiral into and out of a change
+    travel_feed: float = 12000.0  # mm/min
+    z_feed: float = 720.0
+    retract: float = 0.8
+    retract_feed: float = 1800.0
+    deretract_feed: float = 1800.0
+    lift: float = 0.4  # mm, over travels to and from the rest of a layer
+    min_travel: float = 1.0  # shorter travels go without retraction
+    max_segment: float = 0.5
+
+
+@dataclass
+class _Ring:
+    """A wall's loop from its window's start ``c`` round to ``c``."""
+
+    X: np.ndarray  # (k+1, 2): X[0] == X[-1] == c
+    S: np.ndarray  # (k+1,) mm from c
+    e_mm: np.ndarray  # (k,) filament mm per mm of piece j
+    feed: np.ndarray  # (k,) mm/s
+    width: float
+    first_line: int
+
+    @property
+    def L(self) -> float:
+        return float(self.S[-1])
+
+    def at(self, s: float):
+        """(point, piece) at ``s`` mm from c."""
+        i = int(np.clip(np.searchsorted(self.S, s, side="right") - 1, 0, len(self.S) - 2))
+        d = self.S[i + 1] - self.S[i]
+        f = 0.0 if d <= 0 else (s - self.S[i]) / d
+        return self.X[i] + f * (self.X[i + 1] - self.X[i]), i
+
+    def along(self, s0: float, s1: float):
+        """Points from ``s0`` to ``s1`` (its corners between), their ``s`` and the piece each step lies on."""
+        S, n = self.S, len(self.S)
+        i0 = int(np.searchsorted(S, s0, side="right"))
+        i1 = int(np.searchsorted(S, s1, side="left"))
+        ss = np.r_[s0, S[i0:i1], s1]
+        ss = ss[np.r_[True, np.diff(ss) > 1e-9]]
+        i = np.clip(np.searchsorted(S, ss, side="right") - 1, 0, n - 2)
+        d = S[i + 1] - S[i]
+        f = np.where(d > 0, (ss - S[i]) / np.where(d > 0, d, 1.0), 0.0)
+        pts = self.X[i] + f[:, None] * (self.X[i + 1] - self.X[i])
+        seg = np.clip(np.searchsorted(S, 0.5 * (ss[:-1] + ss[1:]), side="right") - 1, 0, n - 2)
+        return pts, ss, seg
+
+
+@dataclass
+class _WLayer:
+    layer: int
+    z: float  # its top, G-code Z
+    h: float  # its height
+    lanes: list  # _Loop per wall, outer first, all one way round
+    first_line: int  # the object's first line in the layer (its label)
+    first_ext: int  # its first extrusion
+    last_ext: int  # its last extrusion
+    chunks: list = field(default_factory=list)  # (first line, last line, first move) of the rest, in Orca's order
+    rings: list = field(default_factory=list)
+
+
+def _smooth(t: float) -> float:
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def _closed_runs(ann, mv, ks):
+    """Runs of wall extrusions (in order, no travel between) that close on themselves."""
+    runs, cur = [], []
+
+    def flush():
+        if len(cur) >= 2:
+            k0, k1 = cur[0], cur[-1]
+            w = ann[int(mv.line[k0])].width or 0.45
+            if math.hypot(mv.end[k1][0] - mv.start[k0][0], mv.end[k1][1] - mv.start[k0][1]) <= max(1.0, 2.5 * w):
+                runs.append(list(cur))
+        cur.clear()
+
+    for k in ks:
+        a = ann[int(mv.line[k])]
+        xy = abs(mv.end[k][0] - mv.start[k][0]) > 1e-9 or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9
+        if not xy and mv.de[k] >= 0:
+            continue
+        if mv.de[k] > 0 and xy and a.feature.lower() in _LANE:
+            cur.append(k)
+        else:
+            flush()
+    flush()
+    return runs
+
+
+def _inside(P: np.ndarray, Q: np.ndarray) -> np.ndarray:
+    """Which points ``Q`` are inside the closed polygon ``P`` (even-odd)."""
+    A, B = P, np.roll(P, -1, axis=0)
+    x, y = Q[:, 0][:, None], Q[:, 1][:, None]
+    ya, yb = A[:, 1][None, :], B[:, 1][None, :]
+    cond = (ya > y) != (yb > y)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        xc = A[:, 0][None, :] + (y - ya) * (B[:, 0] - A[:, 0])[None, :] / (yb - ya)
+    return (cond & (x < xc)).sum(1) % 2 == 1
+
+
+def _dist(P: np.ndarray, Q: np.ndarray) -> np.ndarray:
+    """Distance from each point ``Q`` to the closed polygon ``P``."""
+    return shapely.distance(shapely.linestrings(np.vstack([P, P[:1]])), shapely.points(Q))
+
+
+def _reversed(lp: _Loop) -> _Loop:
+    m = len(lp.pts)
+    idx = np.r_[np.arange(m - 2, -1, -1), m - 1]
+    return _Loop(lp.pts[::-1].copy(), lp.e_mm[idx], lp.feed[idx], lp.outer[idx], lp.first_line, lp.width)
+
+
+def _ring(lp: _Loop, q) -> _Ring:
+    P = lp.pts
+    m = len(P)
+    j, c = _nearest_on(P, np.asarray(q, dtype=float))
+    idx = [(j + 1 + t) % m for t in range(m)]
+    X = np.vstack([c, P[idx], c])
+    seg = np.array([j] + idx[:-1] + [j])
+    # corners closer than 0.01 mm are one corner: a piece that short has its plastic rounded to nothing or double,
+    # so a joined piece gets the plastic of the pieces in it per mm of its own length
+    ln = np.hypot(*np.diff(X, axis=0).T)
+    xs = X.tolist()
+    kept, (kx, ky) = [0], xs[0]
+    for t in range(1, len(xs)):
+        x, y = xs[t]
+        if (x - kx) ** 2 + (y - ky) ** 2 > 1e-4:
+            kept.append(t)
+            kx, ky = x, y
+        elif t == len(xs) - 1 and len(kept) > 1:
+            kept[-1] = t
+    if kept[-1] != len(xs) - 1:
+        kept.append(len(xs) - 1)
+    e_of = ln * lp.e_mm[seg]
+    K = np.asarray(kept)
+    chord = np.maximum(np.hypot(*np.diff(X[K], axis=0).T), 1e-9)
+    e_mm = np.add.reduceat(e_of, K[:-1]) / chord
+    pick = K[:-1].copy()
+    for g in np.nonzero(np.diff(K) > 1)[0].tolist():  # a joined piece: the feed of its longest part
+        pick[g] = K[g] + int(np.argmax(ln[K[g]:K[g + 1]]))
+    feed = lp.feed[seg[pick]]
+    X = X[K]
+    S = np.r_[0.0, np.cumsum(np.hypot(*np.diff(X, axis=0).T))]
+    return _Ring(X, S, np.asarray(e_mm, dtype=float), np.asarray(feed, dtype=float), lp.width, lp.first_line)
+
+
+def _lanes_of(loops, reach: float = 1.75):
+    """The outline's walls, outside first: the biggest loop, then each loop just inside the last (within ``reach``
+    wall widths of it). A hollow part's walls round its hole come after its outline's when they touch (no infill
+    between): the innermost is the one facing the hole."""
+    if not loops:
+        return []
+    order = sorted(range(len(loops)), key=lambda i: -abs(_area(loops[i].pts)))
+    first = loops[order[0]]
+    lanes, used = [first], {order[0]}
+    while True:
+        last = lanes[-1]
+        best = None
+        for i in order:
+            if i in used or abs(_area(loops[i].pts)) >= abs(_area(last.pts)):
+                continue
+            cand = loops[i]
+            w = max(cand.width or 0.45, last.width or 0.45)
+            if not _inside(last.pts, cand.pts).all():
+                continue
+            d = _dist(last.pts, cand.pts)
+            if d.max() <= reach * w and d.min() >= 0.25 * w:
+                best = i
+                break
+        if best is None:
+            return lanes
+        lanes.append(loops[best])
+        used.add(best)
+
+
+def _fold_gaps(lanes, gaps, mv):
+    """Orca's gap fill between two walls that don't quite touch (a thin line, often a whole ring, where the outline's
+    walls and a hole's leave a gap narrower than a wall: owner's bulb vase): its plastic goes into those two walls,
+    half each, along the stretch of each that it runs beside. (lanes with the plastic added, the moves taken in)."""
+    if not gaps or len(lanes) < 2:
+        return lanes, set()
+    lanes = [_Loop(lp.pts, lp.e_mm.copy(), lp.feed, lp.outer, lp.first_line, lp.width) for lp in lanes]
+    geo = []
+    for lp in lanes:
+        ring = np.vstack([lp.pts, lp.pts[:1]])
+        seg = np.hypot(*np.diff(ring, axis=0).T)
+        geo.append((seg, np.r_[0.0, np.cumsum(seg)], shapely.linestrings(ring)))
+    A = np.array([mv.start[k][:2] for k in gaps], dtype=float)
+    B = np.array([mv.end[k][:2] for k in gaps], dtype=float)
+    Q = np.vstack([A, B])
+    ins = [_inside(lp.pts, Q) for lp in lanes]
+    dist = [_dist(lp.pts, Q) for lp in lanes]
+    n, taken = len(gaps), set()
+    for i in range(len(lanes) - 1):
+        w = max(lanes[i].width or 0.45, lanes[i + 1].width or 0.45)
+        between = ins[i] & ~ins[i + 1] & (dist[i] + dist[i + 1] <= 2.5 * w)
+        ts = [int(t) for t in np.nonzero(between[:n] & between[n:])[0] if gaps[int(t)] not in taken]
+        if not ts:
+            continue
+        locs = [shapely.line_locate_point(g[2], shapely.points(np.vstack([A[ts], B[ts]]))) for g in (geo[i], geo[i + 1])]
+        for u, t in enumerate(ts):
+            k = gaps[t]
+            taken.add(k)
+            ln = float(np.hypot(*(B[t] - A[t])))
+            for (lp, (seg, S, _)), loc in zip(((lanes[i], geo[i]), (lanes[i + 1], geo[i + 1])), locs):
+                T = float(S[-1])
+                sa, sb = float(loc[u]), float(loc[len(ts) + u])
+                a, span = sa, (sb - sa) % T
+                if span > 0.5 * T:  # the shorter way round
+                    a, span = sb, T - span
+                if span < ln:  # a line across the gap: over its own length, centred where it is
+                    a, span = a + 0.5 * span - 0.5 * ln, ln
+                a %= T
+                ov = (np.clip(np.minimum(S[1:], a + span) - np.maximum(S[:-1], a), 0.0, None)
+                      + np.clip(np.minimum(S[1:], a + span - T) - np.maximum(S[:-1], a - T), 0.0, None))
+                if span > 1e-9:
+                    lp.e_mm += 0.5 * float(mv.de[k]) * ov / span / np.maximum(seg, 1e-9)
+    return lanes, taken
+
+
+def _layers_of(lines, ann, mv, feeds, key, p: WeaveParams):
+    """The object's layers in [z_from, z_to]: (layer, _WLayer or why it can't weave)."""
+    by_layer: dict[int, list[int]] = {}
+    for k in range(len(mv.line)):
+        a = ann[int(mv.line[k])]
+        if a.obj == key and not mv.relative[k]:
+            by_layer.setdefault(a.layer, []).append(k)
+    out = []
+    for L in sorted(by_layer):
+        ks = by_layer[L]
+        ext = [k for k in ks if mv.de[k] > 0 and (abs(mv.end[k][0] - mv.start[k][0]) > 1e-9
+                                                  or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9)]
+        if not ext:
+            continue
+        zs = [round(float(mv.end[k][2]), 3) for k in ext if ann[int(mv.line[k])].feature.lower() in _LANE]
+        z = max(set(zs), key=zs.count) if zs else round(float(mv.end[ext[0]][2]), 3)
+        if z < p.z_from - 1e-4 or z > p.z_to + 1e-4:
+            continue
+        pairs = [(r, _loop_of(r, ann, mv, feeds, p.max_segment)) for r in _closed_runs(ann, mv, ks)]
+        pairs = [(r, lp) for r, lp in pairs if len(lp.pts) >= 3 and abs(_area(lp.pts)) > 1e-6]
+        # walls up to 2.25 widths apart are neighbours when only gap fill (or nothing) lies between them (the owner's
+        # bulb vase: the hole's walls 2.02 widths from the outline's, gap fill between); else within 1.75 widths
+        for reach in (2.25, 1.75):
+            lanes = _lanes_of([lp for _, lp in pairs], reach)
+            if not lanes:
+                break
+            in_lane = {k for r, lp in pairs if any(lp is ln for ln in lanes) for k in r}
+            lanes, folded = _fold_gaps(lanes, [k for k in ext if k not in in_lane
+                                               and ann[int(mv.line[k])].feature.lower() == "gap infill"], mv)
+            in_lane |= folded
+            # the rest of the layer: inside the innermost wall, or well clear of the outer one (another island)
+            rest = [k for k in ext if k not in in_lane]
+            inner, outer = lanes[-1].pts, lanes[0].pts
+            w0 = lanes[0].width or 0.45
+            between = False
+            if rest:
+                Q = np.array([mv.end[k][:2] for k in rest] + [mv.start[k][:2] for k in rest], dtype=float)
+                between = not (_inside(inner, Q) | (~_inside(outer, Q) & (_dist(outer, Q) > 1.0 + w0))).all()
+            if not between:
+                break
+        if not lanes:
+            out.append((L, z, "no closed outer wall"))
+            continue
+        if between:
+            out.append((L, z, "something prints between the walls or right beside them"))
+            continue
+        if len(lanes) == 1 and rest:
+            out.append((L, z, "one wall with infill inside it: woven walls need two or more (Orca's Wall loops)"))
+            continue
+        chunks, cur = [], []
+        for k in ext:
+            if k in in_lane:
+                if cur:
+                    chunks.append((int(mv.line[cur[0]]), int(mv.line[cur[-1]]), cur[0]))
+                    cur = []
+            else:
+                cur.append(k)
+        if cur:
+            chunks.append((int(mv.line[cur[0]]), int(mv.line[cur[-1]]), cur[0]))
+        first = min(int(mv.line[k]) for k in ks)
+        while first > 0 and ann[first - 1].obj == key:
+            first -= 1  # back to its label
+        h = ann[int(mv.line[ext[0]])].height or 0.2
+        out.append((L, z, _WLayer(L, z, h, lanes, first, int(mv.line[ext[0]]), int(mv.line[ext[-1]]), chunks)))
+    return out
+
+
+def _spans(layers):
+    """Runs of consecutive layers that can weave, each with one wall count; and the layers that can't, with why."""
+    spans, cur, why = [], [], []
+    for L, z, ly in layers:
+        if isinstance(ly, str):
+            why.append((z, ly))
+            if len(cur) >= 2:
+                spans.append(cur)
+            cur = []
+            continue
+        if cur and (L != cur[-1].layer + 1 or len(ly.lanes) != len(cur[-1].lanes)):
+            if len(cur) >= 2:
+                spans.append(cur)
+            cur = []
+        cur.append(ly)
+    if len(cur) >= 2:
+        spans.append(cur)
+    return spans, why
+
+
+def blocked(text_or_lines, name: str, z_from: float, z_to: float, relative_e: bool = True) -> str | None:
+    """Why the object can't weave (something else prints in its woven layers), or None."""
+    lines = text_or_lines.splitlines() if isinstance(text_or_lines, str) else text_or_lines
+    ann = annotate(lines)
+    mv = scan_moves(lines, relative_e)
+    feeds = _feeds(mv)
+    keys = sorted({a.obj for a in ann if a.obj is not None and a.obj[0] == name})
+    if not keys:
+        return None
+    p = WeaveParams(name, z_from, z_to)
+    spans_of = {}
+    for key in keys:
+        spans, _ = _spans(_layers_of(lines, ann, mv, feeds, key, p))
+        spans_of[key] = [(s[0].first_line, s[-1].last_ext) for s in spans]
+    if len(keys) > 1:
+        allspans = sorted(sp for v in spans_of.values() for sp in v)
+        if any(b[0] < a[1] for a, b in zip(allspans, allspans[1:])):
+            return "its copies print layer by layer, side by side"
+    for key in keys:
+        for a0, a1 in spans_of[key]:
+            for k in np.nonzero((mv.line >= a0) & (mv.line <= a1) & (mv.de > 0))[0]:
+                a = ann[int(mv.line[k])]
+                if a.obj == key or mv.relative[k]:
+                    continue
+                if abs(mv.end[k][0] - mv.start[k][0]) < 1e-9 and abs(mv.end[k][1] - mv.start[k][1]) < 1e-9:
+                    continue
+                if a.obj is not None:
+                    return f"{a.obj[0]!r} prints in the same layers"
+                if "tower" in a.feature.lower():
+                    return "the prime tower prints in the same layers"
+                return f"{a.feature or 'other plastic'} prints in the same layers"
+    return None
+
+
+# ----------------------------------------------------------------------------------------------------- writing
+class _Pen:
+    """Writes the woven moves into the output."""
+
+    def __init__(self, out: _Out, p: WeaveParams, lines):
+        self.o, self.p, self.lines = out, p, lines
+        self.f = None
+        self.ctx: dict = {}
+
+    def context(self, line: int) -> None:
+        """Orca's acceleration, feature and width for what starts at ``line`` (as Orca wrote them before it)."""
+        want = {}
+        for li in range(line, max(-1, line - 4000), -1):
+            u = self.lines[li].strip().upper()
+            if "acc" not in want and u.startswith("M204"):
+                want["acc"] = self.lines[li].split(";", 1)[0].strip()
+            elif "type" not in want and u.startswith((";TYPE:", "; FEATURE:")):
+                want["type"] = self.lines[li].strip()
+            elif "width" not in want and u.startswith((";WIDTH:", "; LINE_WIDTH:")):
+                want["width"] = self.lines[li].strip()
+            if len(want) == 3 or u.startswith(";LAYER_CHANGE"):
+                break
+        if want.get("acc") and want["acc"] != self.o.accel:
+            self.o.add(want["acc"])
+        for k in ("type", "width"):
+            if want.get(k) and want[k] != self.ctx.get(k):
+                self.o.add(want[k])
+                self.ctx[k] = want[k]
+
+    def move(self, xy, z: float, e: float, feed_mm_s: float) -> None:
+        o = self.o
+        f = int(round(max(feed_mm_s, 0.1) * 60.0))
+        if f != self.f:
+            o.lines.append(f"G1 F{f}")
+            self.f = f
+        if not o.abs_xyz:
+            if e >= 5e-6:
+                o.add(f"G1 X{fmt(xy[0])} Y{fmt(xy[1])} Z{fmt(z)} {o.e_word(e)}")
+            else:
+                o.add(f"G1 X{fmt(xy[0])} Y{fmt(xy[1])} Z{fmt(z)}")
+            return
+        sx, sy, sz = fmt(xy[0]), fmt(xy[1]), fmt(z)  # written straight out: _Out.add's bookkeeping, done here
+        nx, ny = float(sx), float(sy)
+        if e >= 5e-6:  # what rounds to no plastic is a plain move
+            se = fmt(e, 5) if o.rel_e else fmt(o.e + e, 5)
+            o.lines.append(f"G1 X{sx} Y{sy} Z{sz} E{se}")
+            o.e = o.e + float(se) if o.rel_e else float(se)
+            if nx != o.x or ny != o.y:
+                o.retracted = 0.0
+        else:
+            o.lines.append(f"G1 X{sx} Y{sy} Z{sz}")
+        o.x, o.y, o.z = nx, ny, float(sz)
+
+    def goto(self, xy, z: float) -> None:
+        """To ``xy`` at ``z``, primed: retracted and lifted over a longer way."""
+        o, p = self.o, self.p
+        d = math.hypot(xy[0] - o.x, xy[1] - o.y)
+        if d > max(p.min_travel, 1e-6):
+            if o.retracted < 1e-6:
+                o.add(f"G1 {o.e_word(-p.retract)} F{fmt(p.retract_feed, 0)}")
+            o.add(f"G1 Z{fmt(max(o.z, z) + p.lift)} F{fmt(p.z_feed, 0)}")
+            o.add(f"G1 X{fmt(xy[0])} Y{fmt(xy[1])} F{fmt(p.travel_feed, 0)}")
+            o.add(f"G1 Z{fmt(z)} F{fmt(p.z_feed, 0)}")
+        elif d > 1e-6 or abs(o.z - z) > 1e-6:
+            if z > o.z + 1e-6:
+                o.add(f"G1 Z{fmt(z)} F{fmt(p.z_feed, 0)}")
+            o.add(f"G1 X{fmt(xy[0])} Y{fmt(xy[1])} Z{fmt(z)} F{fmt(p.travel_feed, 0)}")
+        if o.retracted > 1e-6:
+            o.add(f"G1 {o.e_word(o.retracted)} F{fmt(p.deretract_feed, 0)}")
+        self.f = None
+
+    def turn(self, R: _Ring, s0: float, s1: float, zb: float, h: float, flow=None) -> None:
+        """Along ``R`` from ``s0`` to ``s1``, at ``zb + h * s / L`` (``flow(s)``: the share of a bead)."""
+        self.context(R.first_line)
+        pts, ss, seg = R.along(s0, s1)
+        lns = np.hypot(*np.diff(pts, axis=0).T)
+        zs = zb + h * ss / R.L
+        es, fs = lns * R.e_mm[seg], R.feed[seg]
+        for t in np.nonzero(lns >= 1e-7)[0].tolist():
+            f = 1.0 if flow is None else max(0.0, flow(0.5 * (ss[t] + ss[t + 1])))
+            self.move(pts[t + 1], float(zs[t + 1]), float(es[t]) * f, float(fs[t]))
+
+    def cross(self, Ra: _Ring, Rb: _Ring, da: float, db: float, z0: float, z1: float, flow=None, keep: str = "",
+              h: float = 0.0, ztop: float = math.inf) -> None:
+        """From the start of ``Ra``'s window to the end of ``Rb``'s, easing across and from ``z0`` to ``z1``.
+        ``keep`` "a" / "b": a face wall (the outer one) is ``Ra`` / ``Rb``: the change stays on it, on its own spiral
+        (``h`` a turn), for the first / last 0.35 of the window and crosses in the rest, so the face is one unbroken
+        spiral there (the change leaving it and the one coming back meet on it), as a scarf joint hides a seam."""
+        self.context(Rb.first_line)
+        n = max(6, int(math.ceil(max(da, db) / 0.2)))
+        prev = Ra.at(0.0)[0]
+
+        f0 = 0.35  # the share of the window on the face wall: the change crosses over the other 0.65 (going down a
+        # layer over 0.65 of the window keeps the nozzle off its own bead just printed)
+
+        def ease(t):
+            if keep == "a":
+                return _smooth((t - f0) / (1.0 - f0))
+            if keep == "b":
+                return _smooth(t / (1.0 - f0))
+            return _smooth(t)
+
+        for i in range(1, n + 1):
+            t, tm = i / n, (i - 0.5) / n
+            w, wm = ease(t), ease(tm)
+            P = (1.0 - w) * Ra.at(t * da)[0] + w * Rb.at(t * db)[0]
+            z = z0 + (z1 - z0) * t
+            if keep == "a":  # on Ra's spiral while on Ra, then straight down to Rb's
+                za = z0 + h * f0 * da / Ra.L
+                z = z0 + h * t * da / Ra.L if t <= f0 else za + (z1 - za) * (t - f0) / (1.0 - f0)
+            elif keep == "b":
+                zb_ = z1 - h * f0 * db / Rb.L
+                z = z0 + (zb_ - z0) * t / (1.0 - f0) if t <= 1.0 - f0 else z1 - h * (1.0 - t) * db / Rb.L
+            z = min(z, ztop)
+            ia, ib = Ra.at(tm * da)[1], Rb.at(tm * db)[1]
+            e_mm = (1.0 - wm) * Ra.e_mm[ia] + wm * Rb.e_mm[ib]
+            f = 1.0 if flow is None else max(0.0, flow(tm, wm))
+            ln = float(np.hypot(*(P - prev)))
+            self.move(P, z, ln * e_mm * f, min(Ra.feed[ia], Rb.feed[ib]))
+            prev = P
+
+    def rest(self, ly: _WLayer, mv, feeds, e_before) -> None:
+        """The rest of the layer, as Orca sliced it: each run of it from its first extrusion to its last."""
+        o = self.o
+        for l0, l1, k0 in ly.chunks:
+            self.goto(mv.start[k0][:2], float(mv.start[k0][2]))
+            self.ctx = {}
+            self.context(l0)
+            o.add(f"G1 F{int(round(feeds[k0]))}")
+            if not o.rel_e:
+                o.add(f"G92 E{fmt(e_before[l0], 5)}")
+            for li in range(l0, l1 + 1):
+                o.add(self.lines[li])
+            self.f = None
+            self.ctx = {}
+
+
+def _windows(rings, change):
+    L0 = rings[0].L
+    return [min(change * R.L / max(L0, 1e-9), 0.25 * R.L) for R in rings]
+
+
+def _emit_pass(pen: _Pen, sp, q: int, mv, feeds, e_before) -> None:
+    """Layer ``q`` of the span: one pass across the walls (outward in on even layers, inward out on odd ones)."""
+    lys = sp["layers"]
+    ly = lys[q]
+    R = ly.rings
+    N = len(R)
+    d = _windows(R, pen.p.change)
+    zt, h = ly.z, ly.h
+    zb = zt - h
+    order = list(range(N)) if q % 2 == 0 else list(range(N - 1, -1, -1))
+    face = ({0} | ({N - 1} if N >= 3 and not ly.chunks else set())) if pen.p.scarf else set()  # walls seen: the outer one, the hole's
+    first = q == 0  # on the flat layer under it: each turn's plastic grows with its height over it
+    pen.ctx = {}
+    for j, i in enumerate(order):
+        Ri = R[i]
+        ramp = (lambda s, L=Ri.L: s / L) if first else None
+        if j == 0:
+            if first or sp["broken"]:
+                pen.goto(Ri.X[0], zb)  # onto the walls, or back to where the wall left off
+            sp["broken"] = False
+            pen.turn(Ri, 0.0, Ri.L, zb, h, ramp)  # the wall's second turn in a row: its window too
+        else:
+            a = order[j - 1]
+            keep = "a" if a in face and i not in face else "b" if i in face and a not in face else ""
+            pen.cross(R[a], Ri, d[a], d[i], zt, zb + h * d[i] / Ri.L, (lambda tm, wm: 1.0 - wm) if first else None,
+                      keep, h, lys[-1].z)
+            pen.turn(Ri, d[i], Ri.L, zb, h, ramp)
+        if i == N - 1 and ly.chunks:  # the rest of the layer, once the innermost wall is at the layer's height
+            pen.rest(ly, mv, feeds, e_before)
+            sp["broken"] = True
+            if j < N - 1:  # an inward-out layer goes on across the walls from where the innermost one ended
+                pen.goto(Ri.X[0], zt)
+                sp["broken"] = False
+    if q == len(lys) - 1:  # level the top: a flat pass back across, the plastic for the spirals' slope
+        if sp["broken"]:
+            pen.goto(R[order[-1]].X[0], zt)
+            sp["broken"] = False
+        crossed = set(order[:-1])  # these changed lanes after their last turn: part of their window is filled
+        for j, i in enumerate(reversed(order)):
+            Ri = R[i]
+            if j > 0:
+                pen.goto(Ri.X[0], zt)
+
+            def fin(s, L=Ri.L, di=d[i], c=i in crossed):
+                return (1.0 - s / L) * (_smooth(s / di) if c and s < di else 1.0)
+
+            pen.turn(Ri, 0.0, Ri.L, zt, 0.0, fin)
+
+
+def _e_marks(lines, relative_e: bool):
+    """Orca's E counter before each line (what absolute E needs; the file's M82 / M83 say which it is)."""
+    out = np.zeros(len(lines) + 1)
+    e, rel = 0.0, relative_e
+    for i, raw in enumerate(lines):
+        out[i] = e
+        code = raw.split(";", 1)[0].strip()
+        if not code:
+            continue
+        head = code.split(None, 1)[0].upper()
+        if head == "M83":
+            rel = True
+        elif head == "M82":
+            rel = False
+        elif head == "G92":
+            e = parse_words(code[3:]).get("E", e)
+        elif head in ("G0", "G1", "G2", "G3"):
+            w = parse_words(code[len(head):])
+            if "E" in w:
+                e = e + w["E"] if rel else w["E"]
+    out[len(lines)] = e
+    return out
+
+
+def _plan(lines, ann, mv, spans, k_of):
+    """Lines to leave out and what to write before which line."""
+    drop = np.zeros(len(lines), dtype=bool)
+    before: dict[int, list] = {}
+    at_line: dict[int, list] = {"skipped": 0}
+    for si, sp in enumerate(spans):
+        lys = sp["layers"]
+        for q, ly in enumerate(lys):
+            z0 = ly.first_line if q == 0 else lys[q - 1].last_ext + 1
+            skipping = False
+            for li in range(z0, ly.last_ext + 1):
+                s = lines[li].strip()
+                up = s.upper()
+                code = s.split(";", 1)[0].strip()
+                head = code.split(None, 1)[0].upper() if code else ""
+                if q > 0 and (s.startswith("; don't support timelapse") or up.startswith("; SKIPPABLE_START")):
+                    skipping = True  # Bambu's timelapse and clumping check: the walls run on across the change
+                    at_line["skipped"] += 1
+                if skipping:
+                    drop[li] = True
+                    skipping = not up.startswith("; SKIPPABLE_END")
+                    continue
+                if head in ("G0", "G1", "G2", "G3", "G17", "G18", "G19", "M204"):
+                    drop[li] = True
+                elif up.startswith((";TYPE:", "; FEATURE:", ";WIDTH:", "; LINE_WIDTH:", ";WIPE_", "; WIPE_")):
+                    drop[li] = True
+            for l0, l1, _ in ly.chunks:
+                drop[l0:l1 + 1] = True
+            before.setdefault(ly.first_ext, []).append(("pass", si, q))
+            at_line.setdefault(ly.last_ext, []).append(("end", si, q))
+        # the wipe after the last pass goes back along Orca's last path: its retraction only, in place
+        li = lys[-1].last_ext + 1
+        while li < len(lines):
+            k = k_of.get(li)
+            if k is None:
+                code = lines[li].split(";", 1)[0].strip().upper()
+                if code and not (code.startswith(("G1 F", "G0 F")) and len(code.split()) == 2) and \
+                        not code.startswith("M204"):
+                    break
+                li += 1
+                continue
+            moved = abs(mv.end[k][0] - mv.start[k][0]) > 1e-9 or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9
+            if not moved and mv.de[k] == 0 and set(mv.words[k]) <= {"F"}:
+                li += 1
+                continue
+            if mv.de[k] < 0 and moved and "Z" not in mv.words[k]:
+                drop[li] = True
+                at_line.setdefault(li, []).append(("wipe", si, float(mv.de[k])))
+            elif not (mv.de[k] < 0 and not moved):
+                break
+            li += 1
+    return drop, before, at_line
+
+
+def apply(lines: list[str], params: list[WeaveParams], relative_e: bool = True) -> tuple[list[str], dict, list[str]]:
+    """Each object of ``params`` with its walls woven (see the module's docstring)."""
+    stats: dict = {}
+    notes: list[str] = []
+    ann = annotate(lines)
+    mv = scan_moves(lines, relative_e)
+    feeds = _feeds(mv)
+    spans = []
+    done = set()
+    for p in params:
+        for key in sorted({a.obj for a in ann if a.obj is not None and a.obj[0] == p.name}):
+            if key in done:  # objects of one name: each of their copies once
+                continue
+            done.add(key)
+            layers = _layers_of(lines, ann, mv, feeds, key, p)
+            sps, why = _spans(layers)
+            if why:
+                zs = [z for z, _ in why]
+                notes.append(f"woven walls: {p.name!r} from {min(zs):.2f} to {max(zs):.2f} mm prints as Orca sliced "
+                             f"it ({why[0][1]}, {len(why)} layer(s))")
+            if not sps:
+                continue
+            ref = None
+            for lys in sps:
+                sign = None
+                for ly in lys:  # every wall one way round: the first layer's outer wall's
+                    s0 = _area(ly.lanes[0].pts) > 0
+                    sign = s0 if sign is None else sign
+                    ly.lanes = [lp if (_area(lp.pts) > 0) == sign else _reversed(lp) for lp in ly.lanes]
+                anchor = lys[0].lanes[0].pts[0]  # Orca's seam on the first layer: its seam position picks where
+                for ly in lys:
+                    r0 = _ring(ly.lanes[0], anchor)
+                    anchor = r0.X[0]
+                    ly.rings = [r0] + [_ring(lp, anchor) for lp in ly.lanes[1:]]
+                spans.append({"p": p, "key": key, "layers": lys, "broken": False})
+                ref = lys
+            if ref is not None:
+                stats["woven_walls"] = max(stats.get("woven_walls", 0), len(ref[0].lanes))
+    if not spans:
+        return lines, stats, notes
+    k_of = {int(i): k for k, i in enumerate(mv.line.tolist())}
+    drop, before, at_line = _plan(lines, ann, mv, spans, k_of)
+    skipped = at_line.pop("skipped")
+    e_before = _e_marks(lines, relative_e)
+    out = _Out(relative_e)
+    pens = [_Pen(out, sp["p"], lines) for sp in spans]
+    n = 0
+    for li, raw in enumerate(lines):
+        for kind, si, q in before.get(li, ()):
+            _emit_pass(pens[si], spans[si], q, mv, feeds, e_before)
+            n += 1
+        for ev in at_line.get(li, ()):
+            if ev[0] == "wipe":
+                out.add(f"G1 {out.e_word(ev[2])} F{fmt(spans[ev[1]]['p'].retract_feed, 0)}")
+            elif ev[0] == "end" and not out.rel_e:
+                out.add(f"G92 E{fmt(e_before[li + 1], 5)}")  # what follows counts on Orca's E
+        if drop[li]:
+            continue
+        out.add(raw)
+        if raw.split(";", 1)[0].strip()[:2] in ("G0", "G1", "G2", "G3"):
+            for pen in pens:
+                pen.f = None
+    stats["woven_layers"] = n
+    if skipped:
+        notes.append("woven walls: Bambu's timelapse and clumping check are left out at the layer changes the walls run "
+                     "across, as Orca leaves them out in Spiral vase")
+    return out.lines, stats, notes
 '''[1:]
 
 
@@ -7496,6 +12695,34 @@ class Mesh:
             base += len(m.vertices)
         fp = np.concatenate(parts) if len(meshes) > 1 or meshes[0].face_part is not None else None
         return Mesh(np.vstack(verts), np.vstack(faces), fp)
+
+    def closed_by_index(self) -> bool:
+        """Every edge is shared, by vertex index, by exactly two triangles."""
+        if not len(self.faces):
+            return True
+        e = np.concatenate([self.faces[:, [0, 1]], self.faces[:, [1, 2]], self.faces[:, [2, 0]]])
+        e.sort(axis=1)
+        _, counts = np.unique(e, axis=0, return_counts=True)
+        return bool((counts == 2).all())
+
+    def welded(self, tol: float = 1e-6) -> "Mesh":
+        """Corners at the same place (within ``tol`` mm) made one vertex; triangles left without area dropped.
+
+        Some programs write a 3MF whose triangles share no vertices (each its own three corners); Orca keeps them
+        so. The slicers here walk a section's contour from edge to shared edge, so such a mesh gives open
+        contours, and the cut face of a plane came out empty (R79). A mesh whose edges already pair up is kept
+        as it is: welding closed shells that touch would join them into edges of four triangles."""
+        if not len(self.vertices) or self.closed_by_index():
+            return self
+        keys = np.round(self.vertices / tol).astype(np.int64)
+        uniq, first, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+        inv = inv.reshape(-1)
+        if len(uniq) == len(self.vertices):
+            return self
+        faces = inv[self.faces]
+        ok = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])
+        part = None if self.face_part is None else self.face_part[ok]
+        return Mesh(self.vertices[first], faces[ok], part)
 
     def transformed(self, matrix: np.ndarray) -> "Mesh":
         """Apply a 4x4 affine matrix. Mirroring matrices flip face orientation back."""
@@ -7582,24 +12809,57 @@ class Mesh:
 
 
 # ---------------------------------------------------------------------- slicing
-def _loops_to_geometry(loops: list[np.ndarray]) -> MultiPolygon:
-    """Closed loops combined even-odd (orientation independent)."""
-    polys = []
+def _loops_to_geometry(loops: list[np.ndarray], oriented: bool = False) -> MultiPolygon:
+    """Closed loops combined even-odd; ``oriented`` loops (solid on their left) by their turning where that differs
+    (R81): inside wherever they wind round a point, as Orca slices, so bodies of one mesh that overlap are joined,
+    not cut out of each other."""
+    polys, turns = [], []
     for loop in loops:
         if len(loop) < 3:
             continue
         p = Polygon(loop)
+        turn = 1 if p.exterior.is_ccw else -1
         if not p.is_valid:
             p = shapely.make_valid(p)
         if not p.is_empty and p.area > 1e-9:
             polys.append(p)
+            turns.append(turn)
     if not polys:
         return MultiPolygon()
-    polys.sort(key=lambda p: -p.area)
+    order = sorted(range(len(polys)), key=lambda i: -polys[i].area)
+    polys, turns = [polys[i] for i in order], [turns[i] for i in order]
+    if oriented and len(polys) > 1:
+        wound = _by_winding(polys, turns)
+        if wound is not None:
+            return wound
     geom = polys[0]
     for p in polys[1:]:
         geom = geom.symmetric_difference(p)
     return as_multipolygon(geom)
+
+
+def _by_winding(polys: list, turns: list[int]):
+    """The loops' nonzero-winding union, or None where it is what even-odd gives (loops that don't cross, turning
+    alternately as they nest: every well-made mesh)."""
+    if not all(isinstance(p, Polygon) for p in polys):
+        return None  # a loop crossing itself (a broken mesh): as before
+    rings = [p.exterior for p in polys]
+    a, b = shapely.STRtree(rings).query(rings, predicate="intersects")
+    if not (a != b).any():
+        for i, ring in enumerate(rings):  # larger loops come first: only they can hold loop i
+            pt = shapely.Point(ring.coords[0])
+            around = [j for j in range(i) if polys[j].contains(pt)]
+            if (sum(turns[j] for j in around) + turns[i] != 0) != (len(around) % 2 == 0):
+                break
+        else:
+            return None
+    lines = shapely.union_all([shapely.boundary(p) for p in polys])
+    keep = []
+    for face in shapely.polygonize([lines]).geoms:
+        pt = face.point_on_surface()
+        if sum(t for p, t in zip(polys, turns) if p.contains(pt)) != 0:
+            keep.append(face)
+    return as_multipolygon(shapely.make_valid(shapely.union_all(keep))) if keep else MultiPolygon()
 
 
 class MeshSlicer:
@@ -7666,7 +12926,7 @@ class MeshSlicer:
             lines = shapely.linestrings(np.stack([start_p, end_p], axis=1))
             polys = list(shapely.polygonize([shapely.line_merge(shapely.union_all(lines))]).geoms)
             return _loops_to_geometry([np.asarray(p.exterior.coords) for p in polys])
-        return _loops_to_geometry(loops)
+        return _loops_to_geometry(loops, oriented=True)
 
 
 def _chain(start_k, end_k, start_p):
@@ -7916,6 +13176,56 @@ def resample(points: np.ndarray, max_seg: float, closed: bool = False) -> np.nda
     out = pts[k] + seg[k] * t[:, None]
     out[np.cumsum(n) - 1] = pts[1:]  # exactly the original vertices
     return np.vstack([pts[:1], out])
+
+
+def resample_points(paths: list, max_seg: float) -> np.ndarray:
+    """The points of every open path in ``paths`` resampled as :func:`resample` does (the same numbers), all in
+    one array, in no particular order: one numpy pass instead of one per path."""
+    P = np.concatenate([np.asarray(p, dtype=float) for p in paths])
+    lens = np.array([len(p) for p in paths], dtype=np.int64)
+    ends = np.cumsum(lens) - 1
+    a = np.ones(len(P), dtype=bool)
+    a[ends] = False  # every point but a path's last starts a segment
+    a = np.nonzero(a)[0]
+    first = P[ends - lens + 1]
+    if not len(a):
+        return first
+    seg = P[a + 1] - P[a]
+    n = np.maximum(1, np.ceil(np.hypot(seg[:, 0], seg[:, 1]) / max_seg).astype(np.int64))
+    k = np.repeat(np.arange(len(seg)), n)
+    t = (np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n) + 1) / n[k]
+    out = P[a][k] + seg[k] * t[:, None]
+    out[np.cumsum(n) - 1] = P[a + 1]  # exactly the original vertices
+    return np.vstack([first, out])
+
+
+def resample_each(paths: list, max_seg: float) -> list:
+    """``[resample(p, max_seg) for p in paths]`` (open paths of two points or more; the same numbers) in one
+    numpy pass: views into one array."""
+    lens = np.array([len(p) for p in paths], dtype=np.int64)
+    if not len(lens) or lens.min() < 2:
+        return [resample(p, max_seg) for p in paths]
+    P = np.concatenate([np.asarray(p, dtype=float) for p in paths])
+    ends = np.cumsum(lens) - 1
+    a = np.ones(len(P), dtype=bool)
+    a[ends] = False
+    a = np.nonzero(a)[0]
+    seg = P[a + 1] - P[a]
+    n = np.maximum(1, np.ceil(np.hypot(seg[:, 0], seg[:, 1]) / max_seg).astype(np.int64))
+    k = np.repeat(np.arange(len(seg)), n)
+    t = (np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n) + 1) / n[k]
+    out = P[a][k] + seg[k] * t[:, None]
+    out[np.cumsum(n) - 1] = P[a + 1]  # exactly the original vertices
+    # each path: its first point, then its segments' points
+    per = np.add.reduceat(n, np.r_[0, np.cumsum(lens - 1)[:-1]])  # new points per path
+    size = per + 1
+    first_at = np.cumsum(size) - size
+    res = np.empty((int(size.sum()), P.shape[1]))
+    res[first_at] = P[ends - lens + 1]
+    rest = np.ones(len(res), dtype=bool)
+    rest[first_at] = False
+    res[rest] = out
+    return np.split(res, np.cumsum(size)[:-1])
 
 
 def flow_mm3_per_mm(width: float, height: float) -> float:
@@ -8660,10 +13970,13 @@ def head_from_clearance(clearance: dict | None) -> HeadEnvelope | None:
     g = float(c.get("gantry_height") or 0.0)
     if g > 0:
         boxes.append(HeadBox("gantry", (-1.0, -15.0, g), (1.0, 15.0, g + 50.0), infinite_x=True))
-    name = f"Measured clearance (radius {R:g} mm, sides " + "/".join(f"{float(c[f'angle_{s}']):g}" for s in _SIDES) + " deg"
-    if nh > 0:
-        name += f", nozzle {nh:g} mm"
-    name += f", gantry {g:g} mm)" if g > 0 else ")"
+    if all(abs(float(c.get(k, v)) - float(v)) < 1e-6 for k, v in CLEARANCE_DEFAULTS.items()):
+        name = "stock A1 head with its part fan, not measured: enter yours on the Print head tab"  # (R75)
+    else:
+        name = f"Measured clearance (radius {R:g} mm, sides " + "/".join(f"{float(c[f'angle_{s}']):g}" for s in _SIDES) + " deg"
+        if nh > 0:
+            name += f", nozzle {nh:g} mm"
+        name += f", gantry {g:g} mm)" if g > 0 else ")"
     # the tip allowance of the calibrated PancakeSlicer heads (the nozzle rides
     # on the bead it lays); no other margins: the safety is in the angle
     return HeadEnvelope("custom", name, boxes, tip_flat_radius=0.5, allowance_radius=3.0, allowance_height=1.0,
@@ -8694,8 +14007,9 @@ import math
 import numpy as np
 import shapely
 
-from .fields import ConformalField, Field
+from .fields import ConformalField, ConicalField, Field, SphericalField
 from .geometry.mesh import Mesh
+from .geometry.raster import binary_dilate
 from .planes import SegmentField
 
 
@@ -8711,8 +14025,11 @@ def conformal_warnings(fld, mesh, lh: float, head_slope: float | None, build: di
         return []
     out = []
     a = float(build["max_angle"])
-    rel = np.where(foot, H - float(H[foot].min()), 0.0)
-    eased = foot & (rel - shape > 0.15)  # the layers stay under the top: steeper than the limit
+    rel = getattr(fld, "rel", None)  # each top above its own lowest point (R91)
+    rel = np.where(foot, H - float(H[foot].min()) if rel is None else rel, 0.0)
+    eased = foot & (np.abs(rel - shape) > 0.15)  # the layers don't follow the top: steeper than the limit
+    by_head = getattr(fld, "head_eased", None)  # ... or than the head clears (head check: avoid)
+    by_head = foot & by_head if by_head is not None else np.zeros(foot.shape, dtype=bool)
     res = fld.grid.res
     gy, gx = np.gradient(np.where(foot, H, np.nan), res)
     slope = np.degrees(np.arctan(np.hypot(gx, gy)))
@@ -8721,9 +14038,16 @@ def conformal_warnings(fld, mesh, lh: float, head_slope: float | None, build: di
     inner[:-1, :] &= foot[1:, :]
     inner[:, 1:] &= foot[:, :-1]
     inner[:, :-1] &= foot[:, 1:]
-    share = float(eased[foot].mean())
+    share = float((eased & ~by_head)[foot].mean())
     if masks is not None:
-        masks["foot"], masks["stepped"] = foot, eased.copy()
+        masks["foot"], masks["stepped"] = foot, eased | by_head
+    head_share = float(by_head[foot].mean())
+    if head_share > 0.02:
+        out.append(f"conformal: the head check (avoid) keeps the layers under what the print head clears "
+                   f"({getattr(fld, 'head_name', None) or 'the print head'}): over {100 * head_share:.0f} % of the top "
+                   "they can't follow it, so it ends in small steps, each with its own walls (lines on the top "
+                   "surface). A head that clears more (measure yours on the Print head tab) lets them follow; "
+                   "Finish with curved top shells (conformal.top_shells 3) lays shells over the real top instead")
     if share > 0.02:
         steep = float(np.nanpercentile(slope[inner], 98)) if inner.any() else a
         msg = (f"conformal: the top is steeper than conformal.max_angle ({a:.0f}\u00b0) over {100 * share:.0f} % of it "
@@ -8736,11 +14060,15 @@ def conformal_warnings(fld, mesh, lh: float, head_slope: float | None, build: di
         out.append(msg)
     # how much of the top (where the layers can follow it) the last layer reaches
     X, Y = fld.grid.centers()
-    sel = foot & ~eased
+    sel = foot & ~binary_dilate(eased | by_head, 2)  # the cells beside eased ones end partly eased
     if sel.sum() > 20:
         def short_cells(f) -> np.ndarray:
             phi = np.asarray(f.phi(X[sel], Y[sel], H[sel] - 0.05), dtype=float)
-            return phi < phi.max() - lh
+            area = getattr(f, "patch", None)  # each top has its own last layer (R91)
+            area = np.zeros(phi.shape, dtype=np.int64) if area is None else np.asarray(area[sel], dtype=np.int64)
+            last = np.full(int(area.max()) + 1, -np.inf)
+            np.maximum.at(last, area, phi)
+            return phi < last[area] - lh
 
         def short(f) -> float:
             return float(np.mean(short_cells(f)))
@@ -8809,21 +14137,51 @@ def layer_thickness_factor(fld, mesh) -> float:
     return float(fac.max()) if len(fac) else 1.0
 
 
+def layer_thinness_factor(fld, mesh) -> float:
+    """The same for the thinnest layers: the 1st percentile of ``1 / |grad phi|`` over the part (a lone vertex on an
+    edge where a field starts bending can have a huge gradient and says nothing about the layers)."""
+    v = np.asarray(mesh.vertices, dtype=float)
+    if not len(v):
+        return 1.0
+    d = v.mean(axis=0) - v
+    v = v + 0.01 * d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9)
+    gx, gy, gz = (np.asarray(g, dtype=float) for g in fld.grad(v[:, 0], v[:, 1], v[:, 2]))
+    fac = 1.0 / np.maximum(np.sqrt(gx * gx + gy * gy + gz * gz), 1e-6)
+    fac = fac[np.isfinite(fac)]
+    return float(np.percentile(fac, 1.0)) if len(fac) else 1.0
+
+
+#: a bead thicker than this share of the nozzle diameter does not bond well (the owner's 0.45 mm layers on a 0.4 mm
+#: nozzle were too thick; CurviSlicer's rule of thumb is 0.75, but the owner's 0.32 mm conical layers on a 0.4 mm
+#: nozzle, 80 %, printed fine, so 0.75 would warn on the defaults)
+THICK_OF_NOZZLE = 0.8
+#: a bead thinner than this (mm, or a quarter of the nozzle if that is less) is hard to lay evenly (R99)
+THIN_MM, THIN_OF_NOZZLE = 0.1, 0.25
+
+
 def check_thickest_layer(fld, mesh, heights: list, nozzle: float, st) -> None:
-    """Warn when stretched layers get too thick for the nozzle to bond them
-    (seen with 0.28 mm layers and a cut plane: 0.45 mm on a 0.4 mm nozzle)."""
+    """Warn when the layers get too thick for the nozzle to bond them (seen with 0.28 mm layers and a cut plane:
+    0.45 mm on a 0.4 mm nozzle), or so thin that a bead is hard to lay."""
     try:
         f = layer_thickness_factor(fld, mesh)
         hs = sorted(heights[1:]) or list(heights[:1]) or [0.2]
         h = hs[len(hs) // 2]
         thick = h * f
-        if thick > 0.8 * nozzle + 1e-6 and not any(w.startswith("tilted layers are") for w in st.warnings):
-            st.warnings.append(f"the thickest non-planar layers are {thick:.2f} mm across, more than 80% of the {nozzle:g} mm "
-                               f"nozzle; use thinner layers (about {0.8 * nozzle / f:.2f} mm) or a gentler angle")
+        if thick > THICK_OF_NOZZLE * nozzle + 1e-6:  # beside the layer-height note (from 1.1x now, R74): a different risk
+            st.warnings.append(f"the thickest non-planar layers are {thick:.2f} mm across, more than {THICK_OF_NOZZLE:.0%} of the "
+                               f"{nozzle:g} mm nozzle; use thinner layers (about {THICK_OF_NOZZLE * nozzle / f:.2f} mm) or a "
+                               f"gentler angle")
+        g = layer_thinness_factor(fld, mesh)
+        thin, limit = h * g, min(THIN_MM, THIN_OF_NOZZLE * nozzle)
+        if thin < limit - 1e-6:
+            st.warnings.append(f"the thinnest non-planar layers are {thin:.2f} mm across, under {limit:.2f} mm: a bead that thin "
+                               f"is hard to lay evenly; use thicker layers (about {limit / g:.2f} mm) or a gentler angle")
     except Exception:  # advisory only
         pass
 
 
+#: stretched layers past this many times the layer height are reported, with the layer height to set (R74)
+THICK_NOTE_RATIO = 1.1
 #: stretched layers beyond this many times the layer height are refused (the
 #: configured max_thickness_ratio only warns: the user knows their printer)
 HARD_THICKNESS_RATIO = 4.0
@@ -8862,12 +14220,50 @@ def tip_rub_warnings(eff, mode, fld, nozzle: float) -> list:
     out = []
     for tilt, what in _tilts(eff, mode, fld):
         rub = 0.5 * tip * math.tan(math.radians(min(float(tilt), 80.0)))
-        if rub > TIP_RUB_WARN:
+        if rub > TIP_RUB_WARN * min(1.0, nozzle / 0.4):  # a finer nozzle's thinner bead: from the same lean
             out.append(f"{what} lean {tilt:.0f} deg: the nozzle's flat tip rubs the bead printed just before it by up to "
                        f"{rub:.2f} mm. With the part fan on that bead has hardened and the nozzle can catch on it: keep "
                        f"the fan low on these layers or lean them less (15 deg is about "
                        f"{0.5 * tip * math.tan(math.radians(15.0)):.2f} mm)")
     return out
+
+
+def lowest_overhang(mesh: Mesh, center, outward: bool, lean: float = 45.0) -> float | None:
+    """Height of the lowest overhang more than ``lean`` deg past vertical that faces away from the axis at ``center``
+    (``outward``) or towards it, off the bed (None: none)."""
+    if not len(mesh.faces):
+        return None
+    v, f = mesh.vertices, mesh.faces
+    n = mesh.face_normals()
+    tri = v[f]
+    c = tri.mean(axis=1)
+    radial = c[:, :2] - np.asarray(center, dtype=float)
+    side = (n[:, :2] * radial).sum(axis=1) / np.maximum(np.linalg.norm(radial, axis=1), 1e-9)
+    area = 0.5 * np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    keep = (n[:, 2] < -math.sin(math.radians(lean))) & ((side > 0) if outward else (side < 0)) \
+        & (tri[:, :, 2].min(axis=1) > float(v[:, 2].min()) + 0.3) & (area > 1e-3)
+    return float(tri[keep][:, :, 2].min()) if keep.any() else None
+
+
+def ramp_note(eff, mode, fld, mesh: Mesh) -> str | None:
+    """Conical and spherical layers ramp in from flat (no layer more than max_thickness_ratio x thick): where they
+    reach their full angle only above the lowest overhang they lean into, that overhang meets shallower layers. Real
+    OrcaSlicer, a ring closing in 55 deg from Z 6 in conical inward 20 deg layers: full only from Z 25, the overhang
+    met them at 48 deg, not 35."""
+    if mode not in ("conical", "spherical") or not isinstance(fld, (ConicalField, SphericalField)) or fld.ramp <= 0:
+        return None
+    full = float(fld.start + fld.ramp)
+    low = lowest_overhang(mesh, fld.center, fld.outward)
+    if low is None or full <= low + 0.5:
+        return None
+    ratio = float((eff.get(mode) or {}).get("max_thickness_ratio", 1.6) or 1.6)
+    msg = (f"the {mode} layers reach their full {fld.tilt_deg():.0f} deg only from Z {full:.1f} mm, above the lowest "
+           f"overhang (Z {low:.1f}): they ramp in from Z {fld.start:g} to keep every layer within {ratio:g}x the layer "
+           f"height, and the overhang there meets shallower layers. Sooner: ")
+    if ratio < 2.0 - 1e-6:
+        full2 = fld.start + fld.ramp * (1.0 - 1.0 / ratio) / 0.5
+        msg += f"Thickest layer 2.0 (full from Z {full2:.1f}), or "
+    return msg + "stand the overhang on a base (the layers ramp in while the base prints)"
 
 
 def field_active_from(fld: Field, mesh: Mesh) -> float:
@@ -9038,6 +14434,604 @@ def page_message(data) -> dict | None:
 '''[1:]
 
 
+# ===== nonplanar_orca/overhangs.py ==================================================================
+_SOURCES['nonplanar_orca.overhangs'] = r'''
+"""Overhangs: print overhangs too wide for flat layers as arcs or waves (the Overhangs mode).
+
+Where a layer reaches further than ``reach`` past the layer under it, that overhang is taken out of Orca's
+layer: Orca prints the rest, its outer wall along the supported edge. The plugin then prints the overhang itself,
+flat, in the same layer, right after the object's own paths there. It lays one line after another, each hanging
+on the one before it, the first on Orca's wall:
+
+- **wave**: fronts that follow the supported edge (the supported area grown outwards, step by step);
+- **arc**: circles grown from start points ("nuclei") on the supported edge (each point grown outwards, step by
+  step). A round or squarish overhang gets one nucleus; a long, thin, bent or corner-heavy one gets as many as its
+  shape needs, so no arc has to reach further than ``arc_radius``: first along the supported edge, then, where the
+  edge cannot reach, on the front that has grown that far (generation after generation). Where the circles meet
+  they join into one front. What the big arcs leave behind (the cusp between two circles, a corner, the mouth of
+  a spike) gets small new arcs of its own: start points on the standing front beside the pocket, each asked to
+  reach about as far as the pocket is wide, round after round with smaller pockets (``arc_density`` sets how many:
+  0 none, 100 % standard, more: smaller pockets get one and each arc reaches less). Only crumbs thinner than a
+  few lines are left to the whole front growing on.
+
+Both grow an area step by step inside the layer's outline, so a front never jumps across air to a part of the
+overhang it hasn't reached. ``perimeters`` loops along the free edge are printed last; they hang on the fronts'
+ends and give the overhang its outer wall.
+
+The ideas: arc overhangs by Steven McCulloch, wave overhangs by Janis A. Andersons (both in PancakeSlicer and
+Unlayered Slicer). This is our own code.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+
+import numpy as np
+import shapely
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon
+from shapely.ops import nearest_points
+
+from .toolpaths import Shell, ShellPath
+
+STYLES = ("wave", "arc", "curved")  # curved: curved_overhangs.py
+_QS = 16  # buffer segments per quarter circle: 0.02 mm off a 20 mm circle
+_SIMPLIFY = 0.01
+_ARC_MIN, _ARC_MAX, _ARC_SEEDS = 4.0, 12.0, 24  # mm: the shortest and longest default reach of an arc; most nuclei
+_DEEP = 0.35  # of an arc's reach: bare ground further than this from the front gets nuclei of its own
+_POCKET_SEEDS, _POCKET_ROUNDS = 80, 60  # most small arcs per overhang, and most rounds of them
+
+
+@dataclass
+class OverhangParams:
+    style: str = "wave"  # wave | arc
+    line_width: float = 0.42
+    thickness: float = 0.2  # the layer height (each layer's own height is used when known)
+    spacing: float = 0.0  # mm between fronts (0: 0.875 x the line width)
+    min_width: float = 0.0  # mm past the layer below before an overhang is printed as fronts (0: one line width)
+    min_area: float = 2.0  # mm2: smaller overhangs stay as Orca prints them
+    perimeters: int = 1  # loops along the free edge, printed after the fronts
+    speed: float = 2.0  # mm/s
+    max_fronts: int = 600  # per overhang
+    arc_radius: float = 0.0  # arcs: the furthest one nucleus is asked to reach (0: 1.5 x the overhang's depth, 4-12 mm)
+    above_height: float = 0.0  # mm: the layers this far over the overhang print slower (the plan's ``above``)
+    taper: float = 0.0  # waves: mm round a sharp corner (under 90 deg) where the lines go twice as dense (0: off)
+    flow: str = "round"  # "round": a round bead of 1.1 x the nozzle, as a line hanging in air takes; "layer": a bead at the layer's height, as Orca
+    nozzle: float = 0.4  # mm (the round flow follows it)
+    arc_offset: float = 0.0  # arcs: mm the edge nuclei are moved into the printed side (0: on the edge)
+    arc_density: float = 1.0  # arcs: how many small arcs fill the pockets the big ones leave (0: none; 1: standard; 2: twice as many)
+    min_time: float = 0.0  # s: a shorter hanging line slows to take this long (0: off; the PrusaSlicer arc port: 3)
+    arc_back: float = 0.0  # arcs: mm the later nuclei (on the front) are set back into what is printed (0: on the front)
+    min_speed: float = 0.5  # mm/s: ... but not slower than this
+
+    @property
+    def pitch(self) -> float:
+        return self.spacing if self.spacing > 0 else 0.875 * self.line_width
+
+    @property
+    def reach(self) -> float:
+        return self.min_width if self.min_width > 0 else self.line_width
+
+
+@dataclass
+class OverhangPlan:
+    shells: list = field(default_factory=list)
+    cuts: dict = field(default_factory=dict)  # layer index -> the area taken out of Orca's layer
+    warnings: list = field(default_factory=list)
+    areas: int = 0  # overhangs printed as fronts
+    layers: int = 0  # layers that have one
+    fronts: int = 0
+    above: dict = field(default_factory=dict)  # layer index -> where it lies over an overhang (shapely, object frame)
+    above_speed: float = 1.0  # what those layers print at, of Orca's speed
+    above_fan: int = -1  # ... and the part fan there, % (-1: as Orca has it)
+    above_max: float = 0.0  # ... and at most this, mm/s (0: no cap)
+    nozzle_drop: float = 0.0  # deg C cooler in the overhang's layers and those above (0: Orca's temperature)
+    nuclei: int = 0  # arcs: start points over all overhangs
+    floating: int = 0  # overhangs with nothing to start from (left to Orca)
+    unreached: float = 0.0  # mm2 of overhang no front reached
+
+    @property
+    def empty(self) -> bool:
+        return not self.shells
+
+
+def bead_area(width: float, height: float) -> float:
+    """Orca's cross-section of a line: a rectangle with round sides."""
+    return height * (width - height * (1.0 - math.pi / 4.0))
+
+
+def _polys(geom) -> list[Polygon]:
+    if geom is None or geom.is_empty:
+        return []
+    if isinstance(geom, Polygon):
+        return [geom]
+    if isinstance(geom, MultiPolygon):
+        return list(geom.geoms)
+    return [g for g in getattr(geom, "geoms", []) for g in _polys(g)]
+
+
+def _lines(geom, min_len: float = 0.0) -> list[np.ndarray]:
+    """The line pieces of ``geom`` (joined where they meet) as (N, 2) arrays."""
+    if geom is None or geom.is_empty:
+        return []
+    t = geom.geom_type
+    if t in ("Point", "MultiPoint", "Polygon", "MultiPolygon"):
+        return []
+    if t == "LinearRing":
+        geom, t = LineString(geom.coords), "LineString"
+    if t == "LineString":
+        return [np.asarray(geom.coords, dtype=float)[:, :2]] if geom.length > max(min_len, 1e-9) else []
+    if t == "MultiLineString":
+        merged = shapely.line_merge(geom)
+        if merged.geom_type == "MultiLineString":
+            return [a for g in merged.geoms for a in _lines(g, min_len)]
+        return _lines(merged, min_len)
+    parts = [g for g in geom.geoms if g.geom_type in ("LineString", "MultiLineString", "LinearRing")]
+    if not parts:
+        return []
+    flat = [g if g.geom_type != "LinearRing" else LineString(g.coords) for g in parts]
+    return _lines(shapely.union_all(flat) if len(flat) > 1 else flat[0], min_len)
+
+
+def find_overhangs(cur, below, params: OverhangParams) -> list[tuple[Polygon, float]]:
+    """The overhangs of layer outline ``cur`` over ``below``: (area, length of supported edge it hangs on).
+
+    An overhang is the part of ``cur`` with nothing under it, near a place that reaches more than ``reach``
+    past ``below``; it runs back to ``below``'s edge, so the fronts start right where the support ends."""
+    if cur is None or cur.is_empty or below is None or below.is_empty:
+        return []
+    w, reach = params.line_width, params.reach
+    bare = cur.difference(below)
+    if bare.is_empty or bare.area < params.min_area:
+        return []
+    core = cur.difference(below.buffer(reach, quad_segs=4))
+    core = core.buffer(-0.1 * w, quad_segs=4).buffer(0.1 * w, quad_segs=4)  # no slivers along a slope
+    if core.is_empty:
+        return []
+    zone = bare.intersection(core.buffer(reach + 0.5 * w, quad_segs=4))
+    zone = zone.buffer(-0.05 * w, quad_segs=4).buffer(0.05 * w, quad_segs=4)
+    edge = below.boundary
+    out = []
+    for piece in _polys(zone):
+        if piece.area < params.min_area or not piece.intersects(core):
+            continue
+        anchor = piece.boundary.intersection(edge.buffer(0.02 * w + 1e-3)).length
+        out.append((piece, float(anchor)))
+    return out
+
+
+def _length(a: np.ndarray) -> float:
+    return float(np.hypot(*np.diff(a, axis=0).T).sum())
+
+
+def _edge_runs(piece: Polygon, below) -> list[np.ndarray]:
+    """The stretches of ``piece``'s outline that lie on ``below``'s edge: where it hangs on the part."""
+    return _lines(piece.boundary.intersection(below.buffer(1e-3)))
+
+
+def _anchor_seed(piece: Polygon, below) -> Point:
+    """The middle of the longest stretch of supported edge ``piece`` hangs on."""
+    runs = _edge_runs(piece, below)
+    if not runs:
+        return piece.representative_point()
+    return LineString(max(runs, key=_length)).interpolate(0.5, normalized=True)
+
+
+def arc_reach(piece: Polygon, runs: list[np.ndarray], params: OverhangParams) -> float:
+    """How far one nucleus is asked to reach: ``arc_radius``, or 1.5 x how far the overhang goes out from its
+    supported edge (so a round or squarish one is one nucleus), kept between 4 and 12 mm."""
+    if params.arc_radius > 0:
+        return float(params.arc_radius)
+    edge = shapely.union_all([LineString(r) for r in runs])
+    pts = shapely.get_coordinates(shapely.segmentize(piece, 1.0))
+    depth = float(shapely.distance(shapely.points(pts), edge).max())
+    return float(min(max(1.5 * depth, _ARC_MIN), _ARC_MAX))
+
+
+def _reacher(reach: float, region, join: float):
+    """``reached(pt)``: what a nucleus at ``pt`` reaches in ``region``: its disc, the parts of it joined to the
+    point (within ``join``) through the region."""
+    def reached(pt):
+        parts = [c for c in _polys(pt.buffer(reach, quad_segs=6).intersection(region)) if c.distance(pt) < join]
+        return shapely.union_all(parts) if parts else Polygon()
+
+    return reached
+
+
+def _greedy(cands: list[Point], cover: list, uncovered, stop: float, done: float, limit: int,
+            first: int | None) -> list[Point]:
+    """Greedy cover: the candidate adding the most uncovered area, again and again, while it adds at least ``stop``
+    (and more than ``done`` is left). ``first``: a candidate that is taken at once when it is nearly as good as
+    the best (the middle of the longest stretch: a squarish overhang is then one nucleus in the middle)."""
+    bound = [c.area for c in cover]  # what each could add (it only shrinks as the rest gets covered)
+    picked: list[Point] = []
+    while len(picked) < limit:
+        best, pick = -1.0, -1
+        for i in sorted(range(len(cands)), key=lambda i: -bound[i]):  # lazily: stop where no bound beats the best
+            if bound[i] < best:
+                break
+            bound[i] = cover[i].intersection(uncovered).area
+            if bound[i] > best * 1.02 or (pick < 0 and bound[i] > best):  # the earlier candidate wins a near tie
+                best, pick = bound[i], i
+        if pick < 0 or (best < stop and (picked or first is None)):
+            break
+        if first is not None and not picked and bound[first] >= 0.98 * best:
+            pick = first
+        picked.append(cands[pick])
+        uncovered = uncovered.difference(cover[pick])
+        if uncovered.area < done:
+            break
+    return picked
+
+
+def _samples(lines: list[np.ndarray], step: float) -> list[Point]:
+    out = []
+    for a in lines:
+        ls = LineString(a)
+        out += [ls.interpolate(d) for d in np.linspace(0.0, ls.length, max(int(math.ceil(ls.length / step)), 1) + 1)]
+    return out
+
+
+def arc_nuclei(piece: Polygon, dom, runs: list[np.ndarray], params: OverhangParams) -> list[Point]:
+    """Where the arcs start: points on the supported edge, enough that every part of the overhang is within one
+    arc reach of one, chosen by its shape. Greedy: each next nucleus is the point of the edge that adds the most
+    uncovered area (the middle of the longest stretch wins a tie, so a round or squarish overhang gets the one
+    in the middle). What no edge point can reach gets its nuclei later, on the front that has grown that far
+    (``_later_nuclei``): in a corner, round a bend, at the far end of an arm."""
+    first = LineString(max(runs, key=_length)).interpolate(0.5, normalized=True) if runs else piece.representative_point()
+    target = piece.intersection(dom)
+    if not runs or target.is_empty:
+        return [first]
+    reach = arc_reach(piece, runs, params)
+    step = max(reach / 3.0, 0.5, sum(_length(r) for r in runs) / 40.0)
+    cands = [first] + _samples(runs, step) + [LineString(r).interpolate(0.5, normalized=True) for r in runs]
+    # the centrelines stay half a line width plus the edge loops in from the outline, so the edge point lies that far
+    # outside ``target``: a disc part belongs to the nucleus when it is within the first circle's reach of it
+    join = 0.5 * params.line_width + (max(int(params.perimeters), 0) + 2.0) * params.pitch
+    reached = _reacher(reach, target, join)
+    stop = max(0.5, 0.03 * target.area)  # a nucleus must add at least this much, or it is not worth a start
+    return _greedy(cands, [reached(c) for c in cands], target, stop, max(0.5, 0.01 * target.area), _ARC_SEEDS, 0)
+
+
+def _later_nuclei(lines: list[np.ndarray], uncovered, reach: float, params: OverhangParams, stop: float,
+                  room: int) -> list[Point]:
+    """New nuclei on the front that has grown as far as one reach: points of its last lines, chosen as the edge's
+    were, to cover what is still bare. Each hangs on the line it starts from."""
+    if uncovered.is_empty or uncovered.area < stop or room <= 0 or not lines:
+        return []
+    step = max(reach / 3.0, 0.5, sum(_length(a) for a in lines) / 40.0)
+    cands = _samples(lines, step)
+    reached = _reacher(reach, uncovered, 0.75 * params.pitch + 1e-3)
+    return _greedy(cands, [reached(c) for c in cands], uncovered, stop, stop, room, None)
+
+
+def _pocket_nuclei(grown, bare, front, params: OverhangParams, cap: float, room: int) -> tuple[list[Point], float]:
+    """Small arcs for what the big ones leave behind: a corner, the cusp between two circles, the tip of a spike.
+    (nuclei, reach): points of the standing front beside the pockets, each asked to reach about as far as its pocket
+    is wide, so the pocket is filled by a new small arc round a point of its own, not by pieces of the big arcs'
+    circles. ``cap``: the reach of the arcs before (a small arc is never longer)."""
+    s, d = params.pitch, params.arc_density
+    if d <= 0:
+        return [], 0.0
+    stop = max(0.5, 8.0 * s * s / d)  # denser: smaller pockets get an arc too
+    pockets, radii = [], []
+    for pk in _polys(bare):
+        if pk.area < stop:
+            continue
+        r = float(shapely.maximum_inscribed_circle(pk, 0.05 * s).length)
+        if r >= 1.2 * s / d:  # thinner than that: the front growing on fills it
+            pockets.append(pk)
+            radii.append(r)
+    if not pockets or room <= 0:
+        return [], 0.0
+    reach = min(max(max(2.0 * max(radii), 3.0 * s) / d, 2.0 * s), cap)  # denser: each arc reaches less, so there are more
+    target = shapely.union_all(pockets)
+    lines = _lines(front.intersection(target.buffer(1.5 * s + 0.5 * params.line_width, quad_segs=4)), min_len=0.5 * params.line_width)
+    if not lines:
+        return [], 0.0
+    step = max(reach / 4.0, s, sum(_length(a) for a in lines) / 300.0)
+    cands = _samples(lines, step)
+    reached = _reacher(reach, target, 0.75 * s + 1e-3)
+    return _greedy(cands, [reached(c) for c in cands], target, stop, stop, room, None), reach
+
+
+def _inside_edge(seeds: list[Point], piece: Polygon, dom, offset: float) -> list[Point]:
+    """The nuclei moved ``offset`` mm into the printed side of the edge (the nearest point of the growth domain that
+    far from the overhang; where the printed strip is narrower, as far as it goes). Arcs that grow from there leave
+    the edge as long, shallow arcs, not small circles: more time to cool (the arc-overhang forks' ArcCenterOffset)."""
+    if offset <= 0 or not seeds:
+        return seeds
+    room = dom.difference(piece.buffer(offset, quad_segs=_QS))
+    if room.is_empty:
+        return seeds
+    return [nearest_points(room, p)[0] for p in seeds]
+
+
+def _set_back(points: list[Point], grown, back: float) -> tuple[list[Point], float]:
+    """(where new nuclei on the front grow from, how far that is behind the front): each moved ``back`` mm into what
+    is printed (the PrusaSlicer arc port's ArcCenterOffset, 2 mm), so its first arc leaves the front long and
+    shallow and hangs on it at both ends; where the printed part is too thin for that, as far as it allows."""
+    if back <= 0 or not points:
+        return points, 0.0
+    for b in (back, 0.5 * back, 0.25 * back):
+        core = grown.buffer(-b, quad_segs=_QS)
+        if not core.is_empty:
+            return [nearest_points(core, p)[0] for p in points], b
+    return points, 0.0
+
+
+def _order(lines: list[np.ndarray], at: np.ndarray, free=None, tol: float = 0.0) -> tuple[list[np.ndarray], np.ndarray]:
+    """Nearest line next, each started at its end nearest the nozzle; but a line with one end at the free outline
+    (``free``, within ``tol``) and the other on what holds it starts at the held end ("Smart" order in McCulloch's
+    PrusaSlicer wave fork): a line begun in the air has nothing to stick its first bit to."""
+    left, out = list(lines), []
+    starts = []  # per line: the ends it may start at (0: first, -1: last)
+    for a in left:
+        if free is None or len(a) < 2:
+            starts.append((0, -1))
+            continue
+        fa, fb = (float(shapely.distance(free, shapely.points(a[k]))) <= tol for k in (0, -1))
+        starts.append((0, -1) if fa == fb else ((-1,) if fa else (0,)))
+    while left:
+        d = [min(np.hypot(*(a[k] - at)) for k in ks) for a, ks in zip(left, starts)]
+        i = int(np.argmin(d))
+        a, ks = left.pop(i), starts.pop(i)
+        k = min(ks, key=lambda k: np.hypot(*(a[k] - at)))
+        if k == -1:
+            a = a[::-1]
+        out.append(a)
+        at = a[-1]
+    return out, at
+
+
+def _domain(piece: Polygon, cur, params: OverhangParams):
+    """(where front centrelines may go, and the part of it along the supported edge they grow in) for one overhang."""
+    w, s, n_loops = params.line_width, params.pitch, max(int(params.perimeters), 0)
+    # the fronts stop half a spacing inside the innermost edge loop, not a whole one: the loop (printed last, hanging)
+    # lies on their ends, so it holds on to them (a whole spacing left it touching them by 0.07 mm with round beads,
+    # not at all with the layer's: R101)
+    inner = cur.buffer(-(0.5 * w + max(n_loops - 0.5, 0.0) * s), quad_segs=_QS)
+    return inner, inner.intersection(piece.buffer(w + s + max(params.arc_offset, 0.0), quad_segs=_QS))
+
+
+def _even_waves(piece: Polygon, cur, params: OverhangParams) -> OverhangParams:
+    """Waves where the edge loop runs parallel to the supported edge (a straight shelf, a round cap): the spacing for
+    this overhang, a little under the set one, so that the fronts come a whole number of spacings from Orca's wall to
+    the innermost loop and the last one lies a spacing inside it. With the set spacing every front is parallel to the
+    loop and the last could be anything up to one and a half spacings off it, the loop not touching it (R101)."""
+    w, s, n = params.line_width, params.pitch, max(int(params.perimeters), 0)
+    if n < 1:
+        return params
+    support = cur.difference(piece).buffer(-0.5 * w, quad_segs=_QS)  # Orca's outer wall along the edge
+    loop = cur.buffer(-(0.5 * w + (n - 1) * s), quad_segs=_QS).boundary.intersection(piece.buffer(-0.01))
+    if support.is_empty or loop.is_empty or loop.length < 8 * w:
+        return params
+    d = shapely.distance(support, shapely.points(shapely.get_coordinates(shapely.segmentize(loop, 0.25))))
+    near = np.abs(d[:, None] - d[None, :]) < 0.25 * s
+    most = int(np.argmax(near.sum(axis=1)))  # the distance most of the loop has: where it is parallel to the edge
+    if near[most].mean() < 0.3:  # no long stretch parallel to the edge: each front meets the loop at an angle
+        return params
+    D = float(np.median(d[near[most]]))
+    if D < 3 * s:
+        return params
+    steps = max(math.ceil(D / s - 0.05), 2)
+    return replace(params, spacing=float(D / steps))
+
+
+def arc_start_points(piece: Polygon, cur, below, params: OverhangParams) -> list[Point]:
+    """The nuclei the arcs of one overhang grow from (see ``arc_nuclei``)."""
+    return arc_nuclei(piece, _domain(piece, cur, params)[1], _edge_runs(piece, below), params)
+
+
+def overhang_paths(piece: Polygon, cur, below, params: OverhangParams) -> tuple[list[np.ndarray], list[np.ndarray], float, list[Point]]:
+    """(fronts in print order, edge loops in print order, mm2 the fronts didn't reach, start points) for one
+    overhang. Start points: arcs, the nuclei the circles grow from; waves, none.
+
+    Arcs grow in generations: the nuclei on the supported edge grow for one reach, then, where the overhang is
+    still bare (the far arm of an L, a corner, a far end), new nuclei start on the front and grow in their turn
+    while the earlier front stands still; once no new nucleus is worth it, the whole front grows on to fill what
+    is left (arcs round the corners it turns at)."""
+    if params.style != "arc":
+        params = _even_waves(piece, cur, params)
+    w, s, n_loops = params.line_width, params.pitch, max(int(params.perimeters), 0)
+    eps = 0.02 * w + 1e-3
+    inner, dom = _domain(piece, cur, params)
+    if dom.is_empty:
+        return [], [], float(piece.area), []
+    runs = _edge_runs(piece, below)
+    arc = params.style == "arc"
+    if arc:
+        seeds = arc_nuclei(piece, dom, runs, params)
+        grown_from = _inside_edge(seeds, piece, dom, params.arc_offset)  # the circles grow round these (the start points stay on the edge)
+        grown = shapely.union_all([p.buffer(0.5 * s, quad_segs=_QS) for p in grown_from]).intersection(dom)  # (half a spacing: the first line covers its start point, no hole; was 1.5)
+    else:
+        seeds = [_anchor_seed(piece, below)]
+        support = cur.difference(piece).buffer(-0.5 * w, quad_segs=_QS)  # Orca's outer wall along the edge
+        grown = support.intersection(dom)
+    if grown.is_empty:  # nothing to start from in reach: the point nearest the first nucleus
+        grown = nearest_points(dom, seeds[0])[0].buffer(0.5 * s, quad_segs=_QS).intersection(dom)
+    free = inner.boundary.buffer(eps, quad_segs=4)
+    inside = piece.buffer(eps, quad_segs=4)
+    fronts: list[np.ndarray] = []
+    at = np.asarray(seeds[0].coords[0], dtype=float)
+    first = arc  # an arc's first circle is a front of its own
+    min_new = 0.05 * s * w
+    reach = arc_reach(piece, runs, params) if arc and runs else 0.0
+    gen_steps = max(int((reach - 0.5 * s) / s), 1) if reach > 0 else 10 ** 9  # steps a generation grows
+    first_extra = int(round(params.arc_offset / s)) if arc and params.arc_offset > 0 else 0  # the first generation starts that far in
+    target = piece.intersection(dom)
+    stop = max(0.5, 0.03 * target.area)
+    active, frozen, frozen_edge = grown, Polygon(), Polygon()
+    tips = [t for pc in _polys(target) for t in sharp_corners(pc, below, params)] if (not arc and params.taper > 0) else []  # (of what the lines can reach: the outline's tip is cut back)
+    zone = shapely.union_all([t.buffer(params.taper, quad_segs=_QS) for t in tips]) if tips else None  # lines twice as dense in it
+    steps, last, staging = 0, [], reach > 0
+    pockets, pocket_area, pocketing, pocket_rounds = 0, -1.0, False, 0  # small arcs so far; the area the last round started from
+    area = grown.area  # of the region grown so far, before it was simplified
+    for _ in range(3 * params.max_fronts):  # (a step can add no line)
+        if len(fronts) >= params.max_fronts:
+            break
+        stalled = False
+        if first:
+            act, first = active, False
+            nxt = act if frozen.is_empty else frozen.union(act)
+        else:
+            act = active.buffer(s, quad_segs=_QS).intersection(dom)
+            nxt = act if frozen.is_empty else frozen.union(act)
+            stalled = nxt.area - area < min_new
+        if not stalled:
+            area = nxt.area
+            nxt = nxt.simplify(_SIMPLIFY) if nxt.area > 1.0 else nxt
+            edge = nxt.boundary if frozen.is_empty else nxt.boundary.difference(frozen_edge)  # not the old front again
+            lines = _lines(edge.intersection(inside).difference(free), min_len=0.5 * w)
+            if zone is not None and lines:  # half a spacing out from the last front, in the corners' zone only
+                mid = active.buffer(0.5 * s, quad_segs=_QS).intersection(dom)
+                half = _lines(mid.boundary.intersection(inside).intersection(zone).difference(free), min_len=0.5 * w)
+                if half:
+                    got, at = _order(half, at, inner.boundary, 2.0 * eps + 1e-3)
+                    fronts.extend(got)
+            if lines:
+                got, at = _order(lines, at, inner.boundary, 2.0 * eps + 1e-3)
+                fronts.extend(got)
+                last = got
+            grown, active = nxt, act
+            steps += 1
+        if staging and (stalled or steps >= gen_steps + first_extra):
+            bare = target.difference(grown.buffer(0.5 * s, quad_segs=4))
+            new = []
+            if not pocketing:
+                deep = bare.difference(grown.buffer(_DEEP * reach, quad_segs=4))  # the front itself fills what is near it
+                new = _later_nuclei(last, bare, reach, params, stop, _ARC_SEEDS - len(seeds)) if deep.area >= stop else []
+                pocketing = not new
+            if (pocketing and not new and grown.area - pocket_area > 0.5 * s * s  # the last round grew
+                    and pocket_rounds < _POCKET_ROUNDS):
+                front = grown.boundary.intersection(inside).difference(free)
+                new, r_small = _pocket_nuclei(grown, bare, front, params, reach,
+                                              int(round(_POCKET_SEEDS * max(params.arc_density, 1.0))) - pockets)
+                if new:
+                    pockets += len(new)
+                    pocket_rounds += 1
+                    pocket_area = grown.area
+                    gen_steps = max(int(round(r_small / s)) - 1, 1)  # the first circle is a pitch out
+            if new:  # the front so far stands still; the new nuclei grow from it
+                first_extra = 0
+                seeds += new
+                back = params.arc_back if not pocketing else 0.0
+                grow_from, r0 = _set_back(new, grown, back)
+                if r0 > 0:  # their first lines leave the front as long, shallow arcs, not small circles
+                    first_extra = int(round(r0 / s))
+                frozen, frozen_edge, steps = grown, grown.boundary.buffer(eps, quad_segs=4), 0
+                active = shapely.union_all([p.buffer(r0 + s, quad_segs=_QS) for p in grow_from]).intersection(dom)  # a spacing past its line
+                first = True
+                continue
+            staging = False  # nothing more to start: the whole front grows on over what is left
+            if not frozen.is_empty:
+                active, frozen, frozen_edge = grown, Polygon(), Polygon()
+                continue
+        if stalled:
+            break
+    loops = []
+    for j in range(n_loops - 1, -1, -1):  # the innermost first: each hangs on the one inside it
+        ring = cur.buffer(-(0.5 * w + j * s), quad_segs=_QS).boundary
+        got, at = _order(_lines(ring.intersection(inside), min_len=0.5 * w), at)
+        loops.extend(got)
+    left = piece.intersection(inner).difference(grown.buffer(0.5 * s, quad_segs=4)).area if not grown.is_empty else piece.area
+    return fronts, loops, float(left), seeds if arc else []
+
+
+def round_bead_area(nozzle: float) -> float:
+    """A round bead 1.1 x the nozzle across: a line hanging in air does not take the layer's height (0.15 mm3/mm on a
+    0.4 mm nozzle, 0.34 on 0.6: the wave-overhang authors' figures)."""
+    return math.pi / 4.0 * (1.1 * nozzle) ** 2
+
+
+def hanging_bead(params: OverhangParams) -> tuple[float, float]:
+    """(mm3 per mm of a hanging line, how wide it is when it hangs round). Neighbouring lines hold on to each other
+    only if that is wider than their spacing: the layer's bead on a 0.4 mm nozzle (0.074 mm3/mm, 0.31 mm across)
+    did not touch at 0.37 mm and the print came apart, the round one (0.15, 0.44 mm) held (R102)."""
+    a = round_bead_area(params.nozzle) if params.flow == "round" else bead_area(params.line_width, params.thickness)
+    return a, 2.0 * math.sqrt(a / math.pi)
+
+
+def sharp_corners(piece: Polygon, below, params: OverhangParams) -> list[Point]:
+    """Corners of the overhang under 90 deg that stand free (not where it meets the layer below): the tips the wave
+    fronts converge on."""
+    out = []
+    ring = shapely.geometry.polygon.orient(piece.simplify(0.05), 1.0).exterior.coords[:-1]
+    n = len(ring)
+    for i in range(n):
+        a, v, b = (np.asarray(ring[(i + k) % n], dtype=float) for k in (-1, 0, 1))
+        e1, e2 = v - a, b - v
+        if np.hypot(*e1) < 1e-6 or np.hypot(*e2) < 1e-6:
+            continue
+        turn = math.atan2(e1[0] * e2[1] - e1[1] * e2[0], float(e1 @ e2))  # > 0: a convex corner of a counter-clockwise ring
+        if turn > math.pi / 2 + 1e-6 and below.distance(Point(*v)) > 2.0 * params.line_width:
+            out.append(Point(*v))
+    return out
+
+
+def _cooling_speed(line: np.ndarray, params: OverhangParams) -> float | None:
+    """A line so short it would print in under ``min_time`` s: the speed that takes that long, not under
+    ``min_speed`` (None: the overhang speed). A tiny arc hangs the next one on it before it has cooled (McCulloch's
+    arc overhangs print the smallest at a quarter of the speed; the PrusaSlicer port gives each arc 3 s, down to
+    0.5 mm/s)."""
+    if params.min_time <= 0 or len(line) < 2:
+        return None
+    n = _length(line) / params.min_time
+    return None if n >= params.speed else max(n, min(params.min_speed, params.speed))
+
+
+def plan_overhangs(outlines: list, tops, heights, params: OverhangParams) -> OverhangPlan:
+    """Plan every layer's overhangs. ``outlines``: each layer's outline (shapely, object frame, mm);
+    ``tops``: each layer's top (object frame); ``heights``: each layer's thickness."""
+    plan = OverhangPlan()
+    w = params.line_width
+    for i in range(1, len(outlines)):
+        cur, below = outlines[i], outlines[i - 1]
+        found = find_overhangs(cur, below, params)
+        if not found:
+            continue
+        h = float(heights[i]) if heights is not None and len(heights) > i else params.thickness
+        z = float(tops[i])
+        cut = []
+        for k, (piece, anchor) in enumerate(found):
+            if anchor < 2.0 * w:  # nothing beside it to start from
+                plan.floating += 1
+                continue
+            fronts, loops, left, seeds = overhang_paths(piece, cur, below, params)
+            nuclei = len(seeds)
+            if not fronts:
+                plan.floating += 1
+                continue
+            paths = [ShellPath(points=np.column_stack([a, np.full(len(a), z)]), flow=np.ones(len(a) - 1), role="fill",
+                               speed=_cooling_speed(a, params))
+                     for a in fronts]
+            paths += [ShellPath(points=np.column_stack([a, np.full(len(a), z)]), flow=np.ones(len(a) - 1),
+                                role="perimeter", closed=bool(np.allclose(a[0], a[-1])), speed=_cooling_speed(a, params))
+                      for a in loops]
+            plan.shells.append(Shell(component=k, index=0, insert_after_layer=i, width=w, thickness=h,
+                                     mm3_per_mm=round_bead_area(params.nozzle) if params.flow == "round" else bead_area(w, h),
+                                     paths=paths, role="Overhang wall",
+                                     speed=params.speed,
+                                     kind=f"{params.style} overhang: {len(fronts)} fronts"
+                                          + (f" from {nuclei} start point(s)" if nuclei else "")))
+            plan.fronts += len(fronts)
+            plan.nuclei += nuclei
+            plan.areas += 1
+            plan.unreached += left
+            cut.append(piece)
+        if cut:
+            plan.cuts[i] = shapely.union_all(cut)
+            plan.layers += 1
+            shadow = shapely.union_all(cut).buffer(w, quad_segs=4)  # (a line's width of margin: the walls beside it)
+            for j in range(i + 1, len(outlines)):  # the layers starting within above_height of its top
+                hj = float(heights[j]) if heights is not None and len(heights) > j else params.thickness
+                if params.above_height <= 0 or float(tops[j]) - hj >= z + params.above_height - 1e-6:
+                    break
+                plan.above[j] = shadow if j not in plan.above else shapely.union_all([plan.above[j], shadow])
+    return plan
+'''[1:]
+
+
 # ===== nonplanar_orca/planes.py =====================================================================
 _SOURCES['nonplanar_orca.planes'] = r'''
 """Cut-plane segments: a planar base plus tilted segments above cut planes.
@@ -9046,7 +15040,12 @@ Everything above a cut plane (inside its footprint) is a *segment*, printed
 in its own tilted layers once the material it rests on is printed. Segments
 nest: a plane whose origin lies in another segment is its child, and of two
 crossing sibling planes the one the wedge above both rests on most carries
-it (Unlayered Slicer's rule, read for ideas only).
+it (Unlayered Slicer's rule, read for ideas only). A child takes over above
+its own plane; its parent's plane holds it back only where the parent
+reaches (inside the parent's footprint): past it the child's tilt carries on
+(R92: a rectangle over a smaller circle stayed flat outside the circle).
+Of two segments that both hold a point, the deeper one wins, then the one
+first in order (:meth:`SegmentField.beats`).
 
 Stock Orca makes layers only up to the part's real height, but a segment has
 to wait for the material under its whole cut face, so in layer space the
@@ -9090,6 +15089,12 @@ class Segment:
     scale: float = 1.0
     build: tuple[float, float, float] | None = None
     lift: float = 0.0
+    #: the plane a part belongs to, and whether it is kept flat: then its layers wait for that plane's cut parts
+    #: (never above the tilted layer printed with them: the owner's "layers wait for each other")
+    group: str = ""
+    waits: bool = False
+    #: the filament the part prints in (1-based; 0: as Orca has it): its outline goes to Orca's region of it
+    filament: int = 0
 
     def __post_init__(self):
         n = np.asarray(self.normal, dtype=float)
@@ -9176,6 +15181,8 @@ class SegmentField(Field):
     #: layers above z0 are compressed by c (1/c times thicker) to fit Orca's layer count
     z0: float = math.inf
     c: float = 1.0
+    #: segment -> (lowest, highest point of its cut face, highest layer value on it), set by :meth:`fit`
+    reach: dict = field(default_factory=dict, repr=False, compare=False)
 
     nonlinear = False
 
@@ -9221,14 +15228,41 @@ class SegmentField(Field):
         return out
 
     # ------------------------------------------------------------- real space
+    def depth(self, k: int) -> int:
+        return len(self._chain(k)) - 1 if k >= 0 else -1
+
+    def beats(self, j: int, k: int) -> bool:
+        """Whether segment ``j`` takes a point that both ``j`` and ``k`` hold (:meth:`holds`): the deeper one, then
+        the one first in order. Every segment beats the base (-1)."""
+        if j == k or j < 0:
+            return False
+        if k < 0:
+            return True
+        dj, dk = self.depth(j), self.depth(k)
+        if dj != dk:
+            return dj > dk
+        order = self._order()
+        return order.index(j) < order.index(k)
+
+    def holds(self, k: int, x, y, z) -> np.ndarray:
+        """Where segment ``k`` may own the point: above its plane, inside its footprint, and above each ancestor's
+        plane where that ancestor reaches (past an ancestor's footprint its plane is no limit: R92)."""
+        seg = self.segments[k]
+        ok = (seg.signed(x, y, z) > self.eps) & seg.in_footprint(x, y)
+        for a in self._chain(seg.parent):
+            sa = self.segments[a]
+            above = sa.signed(x, y, z) > self.eps
+            ok &= above if sa.footprint is None else (above | ~sa.in_footprint(x, y))
+        return ok
+
     def membership(self, x, y, z) -> np.ndarray:
         """Index of the segment owning each real point (-1: the base)."""
         x, y, z = np.broadcast_arrays(*(np.asarray(t, dtype=float) for t in (x, y, z)))
         owner = np.full(x.shape, -1, dtype=np.int64)
-        for k in self._order():  # a child is only reached through its parent
-            seg = self.segments[k]
-            inside = (seg.signed(x, y, z) > self.eps) & seg.in_footprint(x, y) & (owner == seg.parent)
-            owner = np.where(inside, k, owner)
+        depth = np.array([self.depth(k) for k in range(len(self.segments))] + [-1], dtype=np.int64)
+        for k in self._order():  # parents first; a deeper segment takes over, one as deep doesn't
+            take = self.holds(k, x, y, z) & (depth[owner] < depth[k])
+            owner = np.where(take, k, owner)
         return owner
 
     def phi(self, x, y, z):
@@ -9273,19 +15307,29 @@ class SegmentField(Field):
     def owner_of_layer(self, x, y, phi, near: float = 0.5) -> np.ndarray:
         """Who prints point (x, y) of layer ``phi``, by the slicer's rule.
 
-        Segment k when it has started, its layer point is above its own plane
-        and every ancestor's (on k's layer), inside the footprints and not in
-        a child's region; the base when below every first-level cut. Deepest
-        wins. When nobody qualifies, the base, unless one misses by less than
-        ``near`` mm (rounding at a boundary): then the one that misses least."""
+        Segment k when it has started and its layer point is one k holds
+        (:meth:`holds`: above its own plane, inside its footprint, above every
+        ancestor's plane where that ancestor reaches) and no segment that
+        beats k holds (:meth:`beats`); the base where no segment holds its
+        layer point. When nobody qualifies, the base, unless one misses by
+        less than ``near`` mm (rounding at a boundary): then the one that
+        misses least."""
         x, y, phi = np.broadcast_arrays(*(np.asarray(t, dtype=float) for t in (x, y, phi)))
         shape = x.shape
         x, y, phi = x.ravel(), y.ravel(), phi.ravel()
         n = len(self.segments)
         foot = [sg.in_footprint(x, y) for sg in self.segments]
-        kids: dict[int, list[int]] = {k: [] for k in range(-1, n)}
-        for c, sg in enumerate(self.segments):
-            kids[sg.parent].append(c)
+        over = {k: [j for j in range(n) if self.beats(j, k)] for k in range(-1, n)}
+
+        def held(j, z):
+            """How far inside segment j's hold the points at height z are (> 0: held)."""
+            sg = self.segments[j]
+            h = np.where(foot[j], sg.signed(x, y, z), -np.inf)
+            for a in self._chain(sg.parent):
+                sa = self.segments[a].signed(x, y, z)
+                h = np.minimum(h, np.where(foot[a], sa, np.inf))
+            return h
+
         owner = np.full(x.shape, -1, dtype=np.int64)
         best = np.full(x.shape, -np.inf)
         found = np.zeros(x.shape, dtype=bool)
@@ -9298,11 +15342,9 @@ class SegmentField(Field):
             else:
                 sg = self.segments[k]
                 z = sg.z_of(x, y, phi)
-                m = np.where((phi >= sg.phi0 - self.eps) & foot[k], sg.signed(x, y, z), -np.inf)
-                for a in self._chain(sg.parent):
-                    m = np.minimum(m, np.where(foot[a], self.segments[a].signed(x, y, z), -np.inf))
-            for c in kids[k]:
-                m = np.minimum(m, np.where(foot[c], -self.segments[c].signed(x, y, z), np.inf))
+                m = np.where(phi >= sg.phi0 - self.eps, held(k, z), -np.inf)
+            for c in over[k]:
+                m = np.minimum(m, -held(c, z))
             valid = m > -1e-6
             take = valid | (~found & (m > best))
             if self.solid is not None:
@@ -9367,7 +15409,43 @@ class SegmentField(Field):
                         f"(limit {max_thickness_ratio:.2f}x; the lowest cut starts at {max(0.0, self.z0):.1f} mm of "
                         f"{top:.1f} mm); lower the cuts or tilt them less")
                 self._fit_phi0(faces)
+        self.reach = {}
+        for k, face in faces.items():
+            if face is not None and len(face[0]):
+                xs, ys, zs = face
+                self.reach[k] = (float(zs.min()), float(zs.max()), float(np.max(self.segments[k].phi(xs, ys, zs))))
         return self
+
+    def first_over(self, x, y, phi, phi_own) -> np.ndarray:
+        """Where point (x, y) of the layer whose top is ``phi`` (its outline sliced at ``phi_own``, the layer's
+        middle) is one of the first two layers of a segment there (a layer below, at the same XY, belongs to
+        someone else): the tangent of the segment's cut tilt; NaN elsewhere. The first rests on another owner's
+        layers, such as the flat base's steps under a tilted cut, the second on what the first made of them
+        (R77)."""
+        x, y, phi, own = np.broadcast_arrays(*(np.asarray(t, dtype=float) for t in (x, y, phi, phi_own)))
+        shape = x.shape
+        x, y, phi, own = x.ravel(), y.ravel(), phi.ravel(), own.ravel()
+        below = 3.0 * own - 2.0 * phi  # the middle of the layer below (as thick as this one)
+        below2 = 5.0 * own - 4.0 * phi  # ... and of the one below that
+        cand = np.zeros(x.shape, dtype=bool)
+        for k, sg in enumerate(self.segments):
+            top = self.reach[k][2] if k in self.reach else sg.phi0
+            cand |= (own >= sg.phi0 - self.eps) & (below2 <= top + self.eps)
+        out = np.full(x.shape, np.nan)
+        idx = np.nonzero(cand)[0]
+        if len(idx):
+            a = self.owner_of_layer(x[idx], y[idx], own[idx])
+            b = self.owner_of_layer(x[idx], y[idx], below[idx])
+            b2 = self.owner_of_layer(x[idx], y[idx], below2[idx])
+            slope = np.array([math.tan(math.radians(sg.cut_tilt_deg)) for sg in self.segments] + [np.nan])
+            out[idx] = np.where((a >= 0) & ((a != b) | (a != b2)), slope[a], np.nan)
+        return out.reshape(shape)
+
+    def cut_heights(self) -> tuple[float, float] | None:
+        """Lowest and highest point of the cut faces over the part (None before :meth:`fit`)."""
+        if not self.reach:
+            return None
+        return min(r[0] for r in self.reach.values()), max(r[1] for r in self.reach.values())
 
     def _fit_lift(self, mesh: Mesh, faces) -> None:
         """Start a segment with its own build direction at its lowest point
@@ -9392,7 +15470,7 @@ class SegmentField(Field):
         just under its underside (its own face or an ancestor's, where the
         material just above is the segment's). That owner may be the parent,
         the base or a crossing segment that starts later itself: repeat until
-        nothing changes."""
+        nothing changes. A part kept flat (``waits``) waits for the cut parts of its plane (:meth:`_wait_for_siblings`)."""
         e = 0.02
         probes = {}
         for q, face in faces.items():
@@ -9434,10 +15512,30 @@ class SegmentField(Field):
                             m = dn == j
                             vals[m] = self.segments[j].phi(xs[m], ys[m], zs[m])
                     new = float(np.max(vals))
+                if seg.waits and seg.group:  # kept flat: never above the lowest layer point of its plane's cut parts
+                    new = self._wait_for_siblings(k, new, faces)
                 if abs(new - seg.phi0) > 1e-9:
                     seg.phi0, changed = new, True
             if not changed:
                 break
+
+    def _wait_for_siblings(self, k: int, phi0: float, faces) -> float:
+        """The start of part ``k``, kept flat, delayed (from ``phi0``) just enough that its flat layer never stands
+        above the lowest point of the layer printing a cut part of its plane at the same time (each layer rises by
+        1 / scale at any XY, so one check holds for all). A narrow branch kept flat beside a wide tilted one ran up
+        to 3.3 mm above it: the head printing the tilted branch's low end met it."""
+        seg = self.segments[k]
+        for j, s2 in enumerate(self.segments):
+            face = faces.get(j)
+            if j == k or s2.group != seg.group or s2.waits or face is None or not len(face[0]):
+                continue
+            xs, ys = face[0], face[1]
+            ref = max(phi0, s2.phi0)
+            low = float(np.min(s2.z_of(xs, ys, np.full(len(xs), ref))))
+            top = float(seg.z_of(xs[:1], ys[:1], np.array([ref]))[0]) + (seg.phi0 - phi0) / seg.scale
+            if top > low + 1e-9:
+                phi0 += (top - low) * seg.scale
+        return phi0
 
     def slicer(self, mesh: Mesh, max_edge: float = 1.0) -> "SegmentSlicer":
         return SegmentSlicer(self, mesh)
@@ -9553,9 +15651,18 @@ def _face_samples(sec, segs: list, k: int, step: float = 0.5, max_grid: int = 60
     return P[:, 0].copy(), P[:, 1].copy()
 
 
+#: how far beside the plane a cut face is taken (mm): a part cut on the plane (Orca's cut tool, a face picked in the
+#: Cut planes tool) has corners up to about a micron either side of it, and a section exactly on it loses pieces
+FACE_GAP = 1e-3
+
+
 def cut_face(mesh: Mesh, seg: Segment):
-    """The part's section by the cut plane, in XY (inside the footprint)."""
-    sec = PlaneSectioner(mesh, seg.normal).section(float(np.dot(seg.normal, seg.origin)))
+    """The part's section by the cut plane, in XY (inside the footprint): what is just below the plane and what is
+    just above it (R80)."""
+    sx = PlaneSectioner(mesh, seg.normal)
+    d = float(np.dot(seg.normal, seg.origin))
+    lo, hi = sx.section(d - FACE_GAP), sx.section(d + FACE_GAP)
+    sec = hi if lo.is_empty else lo if hi.is_empty else as_multipolygon(shapely.union_all([lo, hi]))
     if seg.footprint is not None and not sec.is_empty:
         sec = sec.intersection(seg.footprint)
     return sec
@@ -9564,10 +15671,10 @@ def cut_face(mesh: Mesh, seg: Segment):
 class SegmentSlicer:
     """Exact slicing for a segment field (no subdivision needed).
 
-    Layer ``phi`` = the base's flat section at ``base_z(phi)`` below every
-    first-level cut, plus each started segment's tilted section on its layer
-    plane: above its own plane and its ancestors', inside its footprint, below
-    its children."""
+    Layer ``phi`` = the base's flat section at ``base_z(phi)`` where no
+    segment holds it, plus each started segment's tilted section on its layer
+    plane where it holds it (:meth:`SegmentField.holds`) and no segment that
+    beats it does."""
 
     #: gap between pieces of different owners that touch in one layer (mm): each gets its own
     #: walls, or Orca draws one loop around both and the nozzle jumps between their heights
@@ -9585,8 +15692,9 @@ class SegmentSlicer:
             return float(self.field.base_z(phi)), 0.0, 0.0
         return self.field.segments[owner].layer_plane(phi)
 
-    def _above(self, plane: Segment, owner: int, phi: float, bounds):
-        """XY region where owner's layer ``phi`` lies above ``plane`` (None: nowhere)."""
+    def _above(self, plane: Segment, owner: int, phi: float, bounds, footprint: bool = True):
+        """XY region where owner's layer ``phi`` lies above ``plane`` (None: nowhere), inside its footprint unless
+        ``footprint`` is False."""
         a, b, c = self._surface(owner, phi)
         nx, ny, nz = plane.normal
         ox, oy, oz = plane.origin
@@ -9595,15 +15703,37 @@ class SegmentSlicer:
         region = _halfplane(-nx * ox - ny * oy + nz * (a - oz), nx + nz * b, ny + nz * c,
                             Polygon([(x0 - pad, y0 - pad), (x1 + pad, y0 - pad), (x1 + pad, y1 + pad),
                                      (x0 - pad, y1 + pad)]))
-        if plane.footprint is not None and region is not None:
+        if footprint and plane.footprint is not None and region is not None:
             region = region.intersection(plane.footprint)
         return region
 
+    def _under_ancestors(self, geom, k: int, owner: int, phi: float):
+        """``geom`` less what lies, on owner's layer ``phi``, under an ancestor of segment ``k`` where that ancestor
+        reaches (past its footprint its plane is no limit: R92). None: nothing left."""
+        for a in self.field._chain(self.field.segments[k].parent):
+            if geom is None or geom.is_empty:
+                return None
+            sa = self.field.segments[a]
+            up = self._above(sa, owner, phi, geom.bounds, footprint=False)
+            if sa.footprint is None:
+                geom = geom.intersection(up) if up is not None else None
+            else:
+                under = sa.footprint if up is None else sa.footprint.difference(up)
+                geom = geom.difference(under)
+        return geom
+
+    def _held(self, k: int, owner: int, phi: float, bounds):
+        """XY region where owner's layer ``phi`` is held by segment ``k`` (:meth:`SegmentField.holds`)."""
+        region = self._above(self.field.segments[k], owner, phi, bounds)
+        return None if region is None else self._under_ancestors(region, k, owner, phi)
+
     def _below_children(self, geom, phi: float, owner: int):
-        for seg in self.field.segments:
-            if seg.parent == owner and not geom.is_empty:
-                cut = self._above(seg, owner, phi, geom.bounds)
-                if cut is not None:
+        """``geom`` (owner's layer ``phi``) less where a segment that beats the owner holds it."""
+        fld = self.field
+        for j in range(len(fld.segments)):
+            if not geom.is_empty and fld.beats(j, owner):
+                cut = self._held(j, owner, phi, geom.bounds)
+                if cut is not None and not cut.is_empty:
                     geom = geom.difference(cut)
         return geom
 
@@ -9621,14 +15751,12 @@ class SegmentSlicer:
                 continue
             if seg.footprint is not None:
                 sec = sec.intersection(seg.footprint)
-            for p in fld._chain(k):  # above its own plane (with a build direction) and every ancestor's
-                if p == k and seg.build is None:
-                    continue
-                region = self._above(fld.segments[p], k, phi, sec.bounds) if not sec.is_empty else None
-                if region is None:  # the layer is below that plane everywhere
-                    sec = as_multipolygon(None)
-                    break
-                sec = sec.intersection(region)
+            if seg.build is not None and not sec.is_empty:  # above its own plane (its layers aren't parallel to it)
+                region = self._above(seg, k, phi, sec.bounds)
+                sec = sec.intersection(region) if region is not None else as_multipolygon(None)
+            if not sec.is_empty:  # above every ancestor's plane where that ancestor reaches
+                sec = self._under_ancestors(sec, k, k, phi)
+                sec = as_multipolygon(None) if sec is None else sec
             sec = self._below_children(sec, phi, k)
             if not sec.is_empty:
                 parts.append((k, sec))
@@ -10012,6 +16140,94 @@ def split_by_regions(geom, phi: float, fld, snap: list, tops, nreg: int, res: fl
     out[big] = rest if not rest.is_empty else None
     # snapped to 0.1 micron: pieces that touch stay valid once Orca rounds them to its scaled integers
     return [None if g is None or g.is_empty else as_multipolygon(shapely.set_precision(g, 1e-4)) for g in out]
+
+
+# ------------------------------------------------------------ a filament per cut part
+#: a region's filament as Orca 2.5.3 names it on the region (strings: '2'); older names after it
+_FILAMENT_KEYS = ("outer_wall_filament_id", "wall_filament", "extruder")
+
+
+def _as_filament(v) -> int:
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else None
+    try:
+        f = int(str(v).strip().strip("'\""))
+    except (TypeError, ValueError):
+        return 0
+    return f if f >= 1 else 0
+
+
+def region_filament(region) -> int:
+    """The filament (1-based) a layer region prints in, 0 when it can't be read."""
+    getters = []
+    try:
+        pr = region.region()
+        getters.append(pr.config_value)
+    except Exception:
+        pass
+    getters.append(getattr(region, "config_value", None))
+    for get in getters:
+        if get is None:
+            continue
+        for key in _FILAMENT_KEYS:
+            try:
+                f = _as_filament(get(key))
+            except Exception:
+                f = 0
+            if f:
+                return f
+    return 0
+
+
+def filament_regions(layer) -> dict[int, int]:
+    """filament -> the first of the layer's regions printing in it (Orca keeps every region on every layer)."""
+    out: dict[int, int] = {}
+    for k, r in enumerate(layer.regions()):
+        f = region_filament(r)
+        if f and f not in out:
+            out[f] = k
+    return out
+
+
+def segment_filaments(fld) -> dict[int, int]:
+    """Cut parts with a filament set: segment -> filament, a part without one taking its nearest ancestor's."""
+    segs = getattr(fld, "segments", None) or []
+    out = {}
+    for k in range(len(segs)):
+        for j in fld._chain(k):
+            f = int(getattr(segs[j], "filament", 0) or 0)
+            if f:
+                out[k] = f
+                break
+    return out
+
+
+def assign_filaments(parts: list, owned: list, fil_of: dict, region_of: dict, nreg: int, geom, missing: dict,
+                     names: dict) -> list:
+    """Move each cut part's outline (``owned``: (segment, geometry) of the layer) into the region of its filament.
+    A filament no region prints in is noted in ``missing`` (filament -> part names); that part stays as Orca has
+    it."""
+    out = list(parts[:nreg]) + [None] * max(0, nreg - len(parts))
+    for owner, g in owned:
+        f = fil_of.get(owner, 0)
+        if not f or g is None or g.is_empty:
+            continue
+        k = region_of.get(f)
+        if k is None or k >= nreg:
+            missing.setdefault(f, set()).add(names.get(owner, ""))
+            continue
+        g = g.intersection(geom)  # holes cut by negative volumes stay holes
+        if g.is_empty:
+            continue
+        cut = g.buffer(1e-3, join_style="mitre")
+        for r in range(nreg):
+            if r == k or out[r] is None:
+                continue
+            rest = out[r].difference(cut)
+            rest = [p for p in as_multipolygon(rest).geoms if p.area > 1e-3]
+            out[r] = as_multipolygon(shapely.union_all(rest)) if rest else None
+        out[k] = as_multipolygon(g if out[k] is None else shapely.union_all([out[k], g]))
+    return [None if g is None or g.is_empty else as_multipolygon(shapely.set_precision(g, 1e-4)) for g in out]
 '''[1:]
 
 
@@ -10340,7 +16556,7 @@ import numpy as np
 import shapely
 
 from .planes import Segment
-from .geometry.mesh import Mesh, MeshSlicer, as_multipolygon
+from .geometry.mesh import Mesh, MeshSlicer, PlaneSectioner, as_multipolygon
 
 
 @dataclass
@@ -10384,6 +16600,16 @@ def track_branches(mesh: Mesh, dz: float = 1.0, min_area: float = 1.0):
     return zs, branches
 
 
+def _over_the_cut(mesh: Mesh, origin, nrm, foot):
+    """The branch's footprint grown over what the cut plane passes through beside it. The Y's trunk (16 x 8 mm)
+    reaches over each branch's tilted plane at its outer end, 1 mm wider than the branch (6 mm) and its 0.5 mm margin:
+    that strip stayed in the flat base, printed up to the trunk's top before the tilted layers started at the plane
+    right beside it (R84). Pieces of the section that touch the footprint join it."""
+    sec = PlaneSectioner(mesh, nrm).section(float(np.dot(nrm, origin)))
+    near = [p for p in as_multipolygon(sec).geoms if p.intersects(foot)] if not sec.is_empty else []
+    return shapely.union_all([foot] + [p.buffer(0.5) for p in near]) if near else foot
+
+
 def auto_cuts(mesh: Mesh, max_tilt: float = 30.0, min_lean: float = 10.0, min_length: float = 5.0,
               dz: float = 1.0, smooth: int = 2) -> list[Segment]:
     zs, branches = track_branches(mesh, dz)
@@ -10422,7 +16648,7 @@ def auto_cuts(mesh: Mesh, max_tilt: float = 30.0, min_lean: float = 10.0, min_le
                 u = vv / max(np.hypot(*vv), 1e-12)
                 nrm = (math.sin(math.radians(tilt)) * u[0], math.sin(math.radians(tilt)) * u[1], math.cos(math.radians(tilt)))
                 origin = (float(cen[k, 0]), float(cen[k, 1]), float(z[k] - 0.5 * dz))
-                foot = shapely.union_all(br.islands[k:]).buffer(0.5)
+                foot = _over_the_cut(mesh, origin, nrm, shapely.union_all(br.islands[k:]).buffer(0.5))
                 cuts.append(Segment(origin=origin, normal=nrm, footprint=foot, name=f"auto:{bi}:{k}"))
             k = e + 1
     # keep footprints of different cuts apart where they are not nested
@@ -10815,6 +17041,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import numpy as np
 
@@ -10852,7 +17079,7 @@ def tool_mesh(mo) -> tuple[Mesh, list, tuple]:
         tm = vol.mesh()
         v = np.asarray(tm.vertices(), dtype=np.float64).reshape(-1, 3)
         f = np.asarray(tm.triangles(), dtype=np.int64).reshape(-1, 3)
-        m = Mesh(v, f).transformed(inst @ _mat(vol.matrix()))
+        m = Mesh(v, f).welded().transformed(inst @ _mat(vol.matrix()))
         try:
             is_part = bool(vol.is_model_part())
         except Exception:
@@ -10918,8 +17145,21 @@ def clean_planes(planes) -> list[dict]:
             continue
         if not q["split"]:
             q["build"] = _clean_build(p.get("build", "plane"))
+            if cutplanes.filament_of(p.get("filament")):
+                q["filament"] = cutplanes.filament_of(p.get("filament"))
         if p.get("enabled", True) is False:
             q["enabled"] = False  # kept, but left out of the preview and of slicing
+        shape = p.get("shape")
+        if shape in cutplanes.SHAPES:  # a sized plane; anything else reaches across the whole object
+            try:
+                dims = {k: float(p.get(k)) for k in (("w", "l") if shape == "rect" else ("d",))}
+            except (TypeError, ValueError):
+                dims = None
+            if dims and all(math.isfinite(v) and v > 0 for v in dims.values()):
+                q["shape"] = shape
+                q.update({k: round(float(np.clip(v, cutplanes.SIZE_MIN, cutplanes.SIZE_MAX)), 3) for k, v in dims.items()})
+        if p.get("intersect") is True:
+            q["intersect"] = True  # goes through other planes instead of stopping where it meets one
         parts = []
         for e in p.get("parts") or []:
             try:
@@ -10927,9 +17167,60 @@ def clean_planes(planes) -> list[dict]:
             except (TypeError, ValueError, AttributeError):
                 continue
             if len(at) == 3:
-                parts.append({"at": at, "build": _clean_build(e.get("build", "plane"))})
+                part = {"at": at, "build": _clean_build(e.get("build", "plane"))}
+                if cutplanes.filament_of(e.get("filament")):
+                    part["filament"] = cutplanes.filament_of(e.get("filament"))
+                parts.append(part)
         q["parts"] = parts
         out.append(q)
+    return out
+
+
+def filament_colours() -> list[str]:
+    """The plate's filaments, one colour each (Orca's ``filament_colour``); one or none: []."""
+    try:
+        import orca
+
+        bundle = orca.host.preset_bundle
+        bundle = bundle() if callable(bundle) else bundle
+        raw = bundle.full_config_value("filament_colour")
+        if isinstance(raw, str):
+            raw = [c for c in raw.replace(",", ";").split(";")]
+        cols = [str(c).strip().strip('"') for c in (raw or [])]
+        if len(cols) < 2:
+            names = bundle.current_filament_preset_names()
+            cols = cols + ["#888888"] * (len(list(names or [])) - len(cols))
+    except Exception:
+        return []
+    return cols if len(cols) > 1 else []
+
+
+def filament_names(count: int) -> list[str]:
+    """The plate's filaments named as Orca's Filament panel names them ("PLA Basic", "Generic PETG"): the preset
+    name without its "@printer" ending, and Bambu's own without "Bambu " (Orca draws its logo there instead).
+    ``count`` names ("" where Orca gave none); [] if Orca gives none at all."""
+    names: list = []
+    try:
+        bundle = orca.host.preset_bundle
+        bundle = bundle() if callable(bundle) else bundle
+        for get in (lambda: bundle.current_filament_preset_names(), lambda: bundle.full_config_value("filament_settings_id")):
+            try:
+                raw = get()
+            except Exception:
+                continue
+            if isinstance(raw, str):
+                raw = raw.split(";")
+            names = [str(n).strip().strip('"') for n in (raw or [])]
+            if any(names):
+                break
+    except Exception:
+        return []
+    if not any(names) or count < 1:
+        return []
+    out = []
+    for n in (names + [""] * count)[:count]:
+        n = re.sub(r"\s*@[^@]*$", "", n).strip()
+        out.append(n[6:] if n.startswith("Bambu ") and len(n) > 6 else n)
     return out
 
 
@@ -11012,7 +17303,8 @@ class ToolSession:
             planes = (saved.get(mo.name) or {}).get("planes") or []
             objs.append({"id": str(mo.id()), "name": mo.name, "size": _round(hi - lo, 1), "planes": len(planes), "modifier_cuts": mods})
         cfg = self._settings()
-        return {"type": "objects", "objects": objs,
+        fils = filament_colours()
+        return {"type": "objects", "objects": objs, "filaments": fils, "filament_names": filament_names(len(fils)),
                 "limits": {"max_tilt": float(cfg.get("max_tilt") or 0.0), "segment_tilt": float(cfg["segments"].get("max_tilt", 40.0)),
                            "max_thickness_ratio": float(cfg["segments"].get("max_thickness_ratio", 1.6)),
                            "head_slopes": _head_slopes(cfg)}}
@@ -11060,24 +17352,26 @@ class ToolSession:
             if len(cent):
                 owners = fld.membership(cent[:, 0], cent[:, 1], cent[:, 2])
                 phi = fld.phi(cent[:, 0], cent[:, 1], cent[:, 2])
-        # segment index -> colour slot: modifier cuts first, then planes' parts in order
+        # segment -> colour slot: modifier cuts first, then planes' parts in order. By the segment itself: the
+        # field sorts its segments by height, so its indices are not these (the view swapped two parts' colours)
         colour = {}
         slot = 1
-        for k in range(len(mod_segs)):
-            colour[k] = slot
+        for ms in mod_segs:
+            colour[id(ms)] = slot
             slot += 1
         info = []
-        k = len(mod_segs)
         for p in plans:
             if p.disabled:
                 info.append({"parts": [], "off": True})
                 continue
             parts = []
             for j, seg in enumerate(p.segments):
-                colour[k] = slot
+                kept_flat = seg.waits  # unticked: grey, like the flat layers
+                colour[id(seg)] = 0 if kept_flat else slot
                 part = p.parts[j] if j < len(p.parts) else None
                 t, d = tilt_dir_of(seg.layer_normal)
-                entry = {"slot": slot, "tilt": round(t, 1), "dir": round(d, 1), "build": p.builds[j] if j < len(p.builds) else "plane",
+                entry = {"slot": colour[id(seg)], "tilt": round(t, 1), "dir": round(d, 1), "build": p.builds[j] if j < len(p.builds) else "plane",
+                         "filament": seg.filament,
                          "at": _round(part.centroid, 2) if part is not None else None,
                          "lean": [round(part.lean[0], 1), round(part.lean[1], 1)] if part is not None else None}
                 clears = _clears(slopes, d + 180.0)  # previous layers rise on the side the plane leans away from
@@ -11087,21 +17381,21 @@ class ToolSession:
                 elif gmt > 0 and t > gmt + 0.5:
                     warnings.append(f"{seg.name}: layers lean {t:.0f}°, more than your warning angle of {gmt:.0f}°")
                 parts.append(entry)
-                slot += 1
-                k += 1
+                slot += 0 if kept_flat else 1
             if not p.segments:
                 warnings.append(f"Plane {p.index + 1} doesn't cut the object")
             info.append({"parts": parts})
-        slots = np.array([colour.get(int(o), 0) for o in owners], dtype=int) if len(owners) else np.zeros(0, dtype=int)
+        by_k = [colour.get(id(s), 0) for s in fld.segments] if fld is not None else []  # the field's index -> slot
+        slots = np.array([by_k[o] if 0 <= o < len(by_k) else 0 for o in owners.tolist()], dtype=int) if len(owners) else np.zeros(0, dtype=int)
         arrows = []
         if fld is not None:
             v = mesh.vertices
             own = fld.membership(v[:, 0], v[:, 1], v[:, 2])
             for k2, seg in enumerate(fld.segments):
                 m = own == k2
-                if m.any():
+                if m.any() and by_k[k2]:  # no arrow on a part kept flat
                     c = v[m].mean(axis=0)
-                    arrows.append({"slot": colour.get(k2, 0), "at": _round(c, 2), "dir": _round(seg.layer_normal, 4)})
+                    arrows.append({"slot": by_k[k2], "at": _round(c, 2), "dir": _round(seg.layer_normal, 4)})
         return {"type": "preview", "seq": seq, "slots": slots.tolist(), "phi": _round(phi, 2), "planes": info,
                 "modifiers": len(mod_segs), "arrows": arrows, "warnings": warnings, "compression": round(1.0 / fld.c, 2) if fld is not None and fld.c < 1 else 1.0}
 
@@ -11358,6 +17652,7 @@ class ShellPath:
     flow: np.ndarray  # (N-1,) flow multiplier per segment (1 = nominal)
     role: str = "fill"  # "perimeter" | "fill"
     closed: bool = False
+    speed: float | None = None  # mm/s of this path alone (None: its shell's)
 
 
 @dataclass
@@ -11376,6 +17671,9 @@ class Shell:
     speed: float | None = None  # mm/s; None: the role's default
     kind: str = ""  # what it is, written as a comment
     tool: int | None = None  # the filament Orca printed it with (None: whatever is loaded at the end of the layer)
+    inside: bool = False  # inside the part, nothing to mark: line to line straight across, as Orca does in a layer
+    fan: int = -1  # the part fan (%) while it prints (-1: as Orca has it)
+    travel_speed: float = 0.0  # mm/s of the travels between its paths (0: Orca's travel speed)
 
     @property
     def max_z(self) -> float:
@@ -11384,6 +17682,16 @@ class Shell:
     @property
     def is_support(self) -> bool:
         return self.role.startswith("Support")
+
+    @property
+    def is_overhang(self) -> bool:
+        """Arcs or waves of the Overhangs mode (flat, in their own layer), or its curved layers' lines (in the
+        band of the layer after): no layer tag of their own."""
+        return self.kind.startswith(("arc overhang", "wave overhang", "curved overhang"))
+
+    @property
+    def is_curved_overhang(self) -> bool:
+        return self.kind.startswith("curved overhang")
 '''[1:]
 
 
@@ -11460,43 +17768,66 @@ _ASSETS['ui/cutplanes.html'] = r'''
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cut planes</title>
 <style>
-:root {
-  --bg: var(--orca-bg, #ffffff); --fg: var(--orca-fg, #1f2a2c); --muted: var(--orca-muted, #6a7376);
-  --border: var(--orca-border, #d0d6d7); --accent: var(--orca-accent, #009688); --accent-fg: var(--orca-accent-fg, #fff);
-  --font: var(--orca-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+/* Orca's own look (as the settings page): its palette, value boxes, combos, check boxes, buttons, the 3D / Front / Side /
+   Top pill. The 3D view keeps its own colours. */
+:root { color-scheme: light dark;
+  --bg: #ffffff; --bg2: #f4f4f4; --fg: #262e30; --label: #363636; --muted: #6b6b6b; --dis: #acacac;
+  --border: #dbdbdb; --rule: #eeeeee; --accent: #009688; --fill: #009688; --fill-h: #26a69a; --accent-fg: #fefefe;
+  --btn: #dfdfdf; --btn-h: #d4d4d4; --pill: #d9d9d9; --pill-fg: #727272; --soft: #e5f0ee;
+  --font: "HarmonyOS Sans SC", var(--orca-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='11.5 6.5 6.5 9.5 1.5 6.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cpolyline points='12 5 5.5 10 2.5 6.5' style='fill:none;stroke:%23fff;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
   --card: rgba(127,127,127,.06); --line: rgba(127,127,127,.24); --line2: rgba(127,127,127,.13);
-  --warn: #a35f00; --warn-bg: rgba(255,170,0,.14); --err: #c62828; --err-bg: rgba(229,57,53,.10);
-  --view-top: #f4f7f8; --view-bot: #e3e9eb; color-scheme: light dark;
+  --warn: #f07e4a; --warn-bg: rgba(240,126,74,.12); --err: #e14747; --err-bg: rgba(225,71,71,.11);
+  --view-top: #f4f7f8; --view-bot: #e3e9eb;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-orca-theme="light"]) { --bg: var(--orca-bg, #25292b); --fg: var(--orca-fg, #e3e7e8); --muted: var(--orca-muted, #a2aaad);
-    --border: var(--orca-border, #444c4f); --warn: #ffb74d; --err: #ff8a80; --view-top: #30363a; --view-bot: #1f2326; }
+  :root:not([data-orca-theme="light"]) { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a;
+    --border: #4a4a51; --rule: #4c4c55; --fill: #00675b; --fill-h: #008172; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d;
+    --soft: #283232; --warn-bg: rgba(240,126,74,.16); --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
 }
-:root[data-orca-theme="dark"] { --warn: #ffb74d; --err: #ff8a80; --view-top: #30363a; --view-bot: #1f2326; }
+:root[data-orca-theme="dark"] { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a;
+  --border: #4a4a51; --rule: #4c4c55; --fill: #00675b; --fill-h: #008172; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d;
+  --soft: #283232; --warn-bg: rgba(240,126,74,.16); --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
 body { font: 13px/1.4 var(--font); }
-.app { padding: 10px 12px 64px; max-width: 760px; margin: 0 auto; }
+.app { padding: 8px 12px 64px; max-width: 760px; margin: 0 auto; }
 header { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-.ttl { font-weight: 650; font-size: 15px; white-space: nowrap; }
+.ttl { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 15px; color: var(--label); white-space: nowrap; }
+[data-icon]::before { content: ""; flex: none; width: 16px; height: 16px; background: center / contain no-repeat; }
+[data-icon="cut"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M1.5,.5h14a1,1,0,0,1,1,1v14a1,1,0,0,1-1,1H1.5a1,1,0,0,1-1-1V1.5A1,1,0,0,1,1.5.5Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M.5,13.5 16.5,5.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2.6 2.2'/%3E%3C/svg%3E"); }
 header select { flex: 1; min-width: 0; }
-select, input[type="number"] { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; min-width: 0; }
-input[type="number"] { width: 64px; }
+select, input[type="number"] { height: 28px; margin: 0; font: 14px var(--font); color: var(--fg); background-color: var(--bg); border: 1px solid var(--border);
+  border-radius: 0; padding: 0 6px; min-width: 0; outline: none; }
+select:hover, select:focus, input[type="number"]:hover, input[type="number"]:focus { border-color: var(--accent); }
+select { appearance: none; -webkit-appearance: none; padding-left: 24px; cursor: pointer; text-overflow: ellipsis;
+  background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
+input[type="number"] { width: 64px; appearance: textfield; -moz-appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+select:disabled, input:disabled { color: var(--dis); }
 input[type="range"] { flex: 1; min-width: 60px; accent-color: var(--accent); margin: 0; }
-select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.view { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--line);
+input[type="checkbox"] { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: var(--cb, 15px); height: var(--cb, 15px); margin: 0; vertical-align: -3px;
+  min-width: var(--cb, 15px); max-width: var(--cb, 15px); min-height: var(--cb, 15px); max-height: var(--cb, 15px); padding: 0;  /* (R103) */
+  border: 1px solid var(--border); border-radius: 0; background: var(--bg) center / contain no-repeat; background-origin: border-box; cursor: pointer; }
+input[type="checkbox"]:hover { border-color: var(--accent); }
+input[type="checkbox"]:checked { border-color: var(--accent); background-color: var(--accent); background-image: var(--tick); }
+input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
+button:focus-visible, input[type="checkbox"]:focus-visible, input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.view { position: relative; border-radius: 4px; overflow: hidden; border: 1px solid var(--border);
   background: linear-gradient(180deg, var(--view-top), var(--view-bot)); height: 300px; }
 #cv { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 #cv.drag { cursor: grabbing; }
-.vbtns { position: absolute; top: 8px; right: 8px; display: flex; border-radius: 7px; overflow: hidden; border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 85%, transparent); background: var(--bg); }
-.vbtns button { font: inherit; font-size: 11.5px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--fg); padding: 3px 8px; cursor: pointer; }
-.vbtns button:last-child { border-right: 0; }
-.vbtns button.on { background: var(--accent); color: var(--accent-fg); }
-.hint { position: absolute; left: 10px; right: 10px; bottom: 7px; font-size: 11px; color: var(--muted); pointer-events: none; }
+/* 3D / Front / Side / Top: Orca's pill (Global / Objects) */
+.vbtns { position: absolute; top: 8px; right: 8px; display: flex; height: 22px; border-radius: 11px; background: var(--pill); }
+.vbtns button { font: 12.5px/22px var(--font); border: 0; border-radius: 11px; background: transparent; color: var(--pill-fg); padding: 0 9px; cursor: pointer; }
+.vbtns button:hover { color: var(--fg); }
+.vbtns button.on { background: var(--fill); color: var(--accent-fg); }
+.hint { margin: 5px 2px 0; font-size: 11px; color: var(--muted); }  /* under the view: nothing written over the model */
 .gbar { position: absolute; top: 8px; left: 8px; display: flex; gap: 6px; }
-.gbtn { font: inherit; font-size: 11.5px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 7px; padding: 3px 9px; cursor: pointer; }
-.gbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.gbtn { font: 12.5px var(--font); height: 22px; border: 0; background: var(--btn); color: var(--fg); border-radius: 11px; padding: 0 10px; cursor: pointer; }
+.gbtn:hover { background: var(--btn-h); }
+.gbtn[aria-pressed="true"] { background: var(--fill); color: var(--accent-fg); }
 #cv.pick { cursor: crosshair; }
 #cv.handle { cursor: pointer; }
 .card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
@@ -11506,73 +17837,124 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px s
   padding: 4px 7px; border-radius: 6px; transform: translate(12px, -26px); white-space: nowrap; }
 .ahint { font-size: 11.5px; color: var(--muted); padding: 0 0 4px 100px; min-height: 0; }
 .ahint.warn { color: var(--warn); }
-.pipe { margin: 0 0 8px; padding: 7px 9px; border-radius: 6px; background: var(--err-bg); color: var(--err); font-size: 12px; }
-.pipe button { margin-left: 6px; }
+.pipe { margin: 0 0 8px; padding: 8px 10px; border-radius: 4px; background: var(--err-bg); box-shadow: inset 3px 0 0 var(--err); font-size: 12.5px; }
+.pipe button { margin-left: 6px; height: 24px; min-width: 0; padding: 0 11px; border-radius: 12px; font-size: 13px; }
 .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); pointer-events: none; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11.5px; color: var(--muted); margin: 7px 2px 2px; min-height: 16px; }
 .legend i, .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; }
 .tools { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
-.btn { font: inherit; border: 1px solid var(--border); background: var(--bg); color: var(--fg); border-radius: 7px; padding: 5px 12px; cursor: pointer; }
-.btn:hover { border-color: var(--accent); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+/* Orca's buttons: the main one teal, the others grey */
+.btn { height: 32px; min-width: 74px; font: 14px var(--font); border: 0; background: var(--btn); color: var(--fg); border-radius: 4px; padding: 0 14px; cursor: pointer; }
+.btn:hover { background: var(--btn-h); }
+.btn.primary { background: var(--fill); color: var(--accent-fg); }
+.btn.primary:hover { background: var(--fill-h); }
 .btn:disabled { opacity: .5; cursor: default; }
-.icon { font: inherit; font-size: 16px; line-height: 1; border: 1px solid var(--border); background: var(--bg); color: var(--fg); border-radius: 7px; width: 30px; height: 28px; cursor: pointer; }
-.card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin-bottom: 10px; overflow: hidden; }
-.card-h { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line2); }
-.card-h .name { font-weight: 600; flex: 1; }
+.icon { font: 17px/1 var(--font); border: 0; background: none; color: #949494; border-radius: 4px; width: 28px; height: 28px; cursor: pointer; flex: none; }
+.icon:hover { background: var(--btn); color: var(--fg); }
+.icon:disabled { opacity: .35; cursor: default; background: none; color: #949494; }
+.card { border: 1px solid var(--border); border-radius: 4px; background: var(--bg); margin-bottom: 10px; overflow: hidden; }
+.card-h { display: flex; align-items: center; gap: 8px; padding: 6px 10px; min-height: 34px; background: var(--bg2); }
+.card-h .name { font-weight: 700; font-size: 14px; color: var(--label); flex: 1; }
 .card-h .meta { color: var(--muted); font-size: 11.5px; }
-.card-h .onoff { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--muted); margin-left: auto; cursor: pointer; }
-.card-h .onoff input { margin: 0; accent-color: var(--accent); }
-.card-h .reset { font: inherit; font-size: 11px; border: 1px solid var(--line); background: transparent; color: var(--fg); border-radius: 4px; padding: 1px 6px; cursor: pointer; }
-.del { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 0 4px; }
+.card-h .onoff { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); margin-left: auto; cursor: pointer; }
+.card-h .onoff input { margin: 0; }
+.card-h .reset { font: 12px var(--font); height: 22px; border: 0; background: var(--btn); color: var(--fg); border-radius: 11px; padding: 0 9px; cursor: pointer; }
+.card-h .reset:hover { background: var(--btn-h); }
+.del { border: 0; background: none; color: #949494; font-size: 16px; cursor: pointer; padding: 0 4px; }
 .del:hover { color: var(--err); }
 .card-b { padding: 4px 10px 8px; }
-.row { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; padding: 5px 0; }
+.row { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; min-height: 32px; padding: 1px 0; }
+.row > label, .row > span:first-child { color: var(--label); font-size: 14px; }
+.row > label.ring { font-weight: 600; }
 .ctl { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.unit { color: var(--muted); font-size: 12px; min-width: 10px; }
+.unit { color: var(--muted); font-size: 11px; }
+/* Orca: the unit inside the value box, bottom right */
+.ctl input[type="number"] { width: 76px; padding-right: 24px; }
+.ctl .unit { margin-left: -31px; width: 24px; padding: 0 6px 7px 0; text-align: right; align-self: flex-end; pointer-events: none; line-height: 1; }
 .dial { width: 52px; height: 52px; flex: none; cursor: grab; touch-action: none; }
 .dial circle.r { fill: var(--bg); stroke: var(--border); }
 .dial line.t { stroke: var(--muted); stroke-width: 1; }
 .dial line.n { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
 .dial circle.h { fill: var(--accent); }
 .dial text { fill: var(--muted); font-size: 8px; font-family: var(--font); }
-.parts { margin-top: 4px; border-top: 1px solid var(--line2); padding-top: 6px; }
-.parts .lbl { font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+.parts { margin-top: 4px; border-top: 1px solid var(--rule); padding-top: 6px; }
+.parts .lbl { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
 .part { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; padding: 4px 0; }
-.part .pn { min-width: 0; }
-.part .pn small { color: var(--muted); display: block; font-size: 11px; }
+.part .pn { min-width: 0; color: var(--label); font-size: 14px; }
+.part .cutp { margin-right: 4px; }
+.part .cutp input { margin: 0 2px 0 0; }
+.part.flat .pn { color: var(--muted); }
+.part .pn small { color: var(--muted); display: block; font-size: 11.5px; }
 .part .custom { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; padding-left: 15px; }
-.switchrow { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12.5px; }
-details.more summary { cursor: pointer; color: var(--accent); font-size: 12px; padding: 4px 0; }
-.note { font-size: 12px; color: var(--muted); margin: 6px 0; }
-.note.warn, .w { background: var(--warn-bg); border-left: 3px solid var(--warn); color: var(--fg); padding: 6px 9px; border-radius: 6px; margin: 0 0 6px; font-size: 12px; }
+.part .fil { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; padding-left: 15px; font-size: 12px; color: var(--muted); }
+/* a filament, as in Orca's Filament panel: a square in the filament's colour with its number */
+.fpick { display: inline-flex; align-items: center; height: 28px; padding: 0 4px 0 24px; margin: 0; border: 1px solid var(--border); border-radius: 0;
+  font: 14px var(--font); color: var(--fg); cursor: pointer; outline: none;
+  background: var(--bg) var(--chevron) no-repeat 4px 50% / 16px 16px; }
+.fpick:hover, .fpick:focus, .fpick[aria-expanded="true"] { border-color: var(--accent); }
+.chip { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 2px;
+  font: 15px/20px var(--font); border-radius: 0; }
+.chip.auto { min-width: 0; color: var(--fg); background: transparent; padding: 0 3px; }
+/* the filament's name beside its square, as Orca's Filament panel shows it ("PLA Basic", "Generic PETG") */
+.fname { margin-left: 7px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px var(--font); color: var(--fg); }
+.fmenu { position: fixed; z-index: 30; display: flex; flex-direction: column; gap: 4px; padding: 5px; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.22); }
+.fmenu [role="option"] { display: flex; align-items: center; padding: 2px 4px; border-radius: 3px; cursor: pointer; outline: none; }
+.fmenu [role="option"]:hover, .fmenu [role="option"]:focus { background: var(--btn); }
+.fmenu [role="option"][aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+.switchrow { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; }
+details.more summary, .help summary { cursor: pointer; color: var(--accent); list-style: none; display: inline-flex; align-items: center; gap: 2px; padding: 4px 0; font-size: 13px; }
+details.more summary::-webkit-details-marker, .help summary::-webkit-details-marker { display: none; }
+details.more summary::before, .help summary::before { content: ""; flex: none; width: 16px; height: 16px; background: var(--chevron) center / 16px 16px no-repeat; transform: rotate(-90deg); }
+details[open].more > summary::before, details[open].help > summary::before { transform: none; }
+.note { font-size: 12.5px; color: var(--muted); margin: 6px 0; }
+.note.warn, .w { background: var(--warn-bg); box-shadow: inset 3px 0 0 var(--warn); color: var(--fg); padding: 7px 10px; border-radius: 4px; margin: 0 0 6px; font-size: 12.5px; }
 .mod { font-size: 12px; color: var(--muted); padding: 2px 0; }
-.help { border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; margin-top: 10px; background: var(--card); }
-.help summary { cursor: pointer; font-weight: 600; }
-.help ol { padding-left: 18px; margin: 6px 0; } .help li { margin: 3px 0; } .help p { margin: 6px 0; color: var(--muted); font-size: 12px; }
+.help { border-top: 1px solid var(--rule); padding: 6px 0; margin-top: 10px; }
+.help summary { font-weight: 600; }
+.help ol { padding-left: 18px; margin: 6px 0; } .help li { margin: 3px 0; } .help p { margin: 6px 0; color: var(--muted); font-size: 12.5px; }
 code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: rgba(127,127,127,.14); padding: 1px 4px; border-radius: 4px; }
-footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; padding: 8px 12px; }
+footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background: var(--bg); border-top: 1px solid var(--rule); display: flex; gap: 10px; align-items: center; padding: 8px 12px; }
 #status { flex: 1; font-size: 12px; color: var(--muted); }
 #status.dirty::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
 #status.ok { color: var(--accent); } #status.bad { color: var(--err); }
 [hidden] { display: none !important; }
-</style></head>
+/* (R105) the dropdowns keep Orca's arrow and square corners even if Orca's own sheet for plugin pages (its "select"
+   rule) comes after this one under another name */
+:root select { appearance: none; -webkit-appearance: none; border-radius: 0; padding-left: 24px; background-color: var(--bg);
+  background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
+:root select:hover, :root select:focus { border-color: var(--accent); }
+</style>
+<script>
+// (R105) Orca adds a sheet of its own to a plugin's docked panel (<style id="orca-plugin-defaults">: inputs, dropdowns
+// and buttons padded, on its background, with rounded corners), and it can land after this page's styles and win:
+// it took the arrow off every dropdown (Orca 2.5.4) and made the toggle boxes 18 x 15 (R103). This page styles all of
+// that itself, so the sheet is switched off wherever and whenever it lands.
+(function () {
+  function off() { var s = document.getElementById("orca-plugin-defaults"); if (s && s.media !== "not all") s.media = "not all"; }
+  off();
+  if (window.MutationObserver) new MutationObserver(off).observe(document.documentElement, {childList: true, subtree: true});
+  document.addEventListener("DOMContentLoaded", off);
+})();
+</script></head>
 <body>
 <div class="app">
   <div class="pipe" id="pipe" role="alert" hidden>Orca isn't running Non-planar when it slices: it isn't selected in this process preset (Process → Others → Slicing pipeline plugin, shown in Advanced mode). Saving selects it, or: <button class="btn primary" id="pipeSelect">Select it</button></div>
   <header>
-    <div class="ttl">Cut planes</div>
+    <div class="ttl" data-icon="cut">Cut planes</div>
     <select id="obj" aria-label="Object"></select>
+    <button class="icon" id="undo" title="Undo: back to the planes before your last change (Ctrl+Z)" aria-label="Undo" disabled>&#x21b6;</button>
     <button class="icon" id="reload" title="Reload the objects on the plate" aria-label="Reload">&#x21bb;</button>
   </header>
   <div class="view" id="view">
     <canvas id="cv" aria-label="3D view of the object and its cut planes"></canvas>
     <div class="vbtns"><button data-view="iso" class="on">3D</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button></div>
-    <div class="gbar"><button class="gbtn" id="pick" aria-pressed="false" title="Click a face of the part: the plane lies on it">Select face</button></div>
-    <div class="hint" id="hint">Drag to turn &middot; scroll to zoom &middot; Shift-drag to move</div>
+    <div class="gbar"><button class="gbtn" id="pick" aria-pressed="false" title="Click a face of the part: the plane lies on it (or double-click a face any time)">Select face</button></div>
     <div class="gtip" id="gtip" hidden></div>
     <div class="empty" id="empty">Pick an object to start.</div>
   </div>
+  <div class="hint" id="hint">Drag to turn &middot; scroll to zoom &middot; Shift-drag to move</div>
+  <div class="fmenu" id="fmenu" role="listbox" aria-label="Filament" hidden></div>
   <div class="legend" id="legend"></div>
   <div class="tools">
     <button class="btn primary" id="add">+ Add plane</button>
@@ -11586,12 +17968,21 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     <summary>How it works</summary>
     <ol>
       <li>Pick an object. Grey parts print in normal flat layers.</li>
-      <li><b>Add a plane</b> where a part starts to lean or overhang, or press <b>Select face</b> and click the face to cut along (an overhang's underside, say).</li>
+      <li><b>Add a plane</b> where a part starts to lean or overhang, or double-click the face to cut along (an overhang's underside, say): the selected plane lies on it. <b>Select face</b> does the same with one click.</li>
       <li>Move it in the 3D view: drag the blue arrows to raise or lower it, the red ring to turn it around X, the green ring to turn it around Y,
         the grey ball to slide it. Or use the three sliders: height, angle X and angle Y.</li>
       <li>Everything above the plane gets a colour and is printed after everything below it. The stripes show its layers.</li>
       <li>Separate pieces above one plane (two branches, say) are separate <b>parts</b>. Each part gets a build direction:
-        the plane's, flat, following its own lean, or your own.</li>
+        the plane's, following its own lean, or your own. Untick a part's box to keep it flat: it prints in flat layers, as if
+        the plane didn't cut it, and its layers wait for the cut parts so the head doesn't hit a taller neighbour.</li>
+      <li>With two filaments or more, each part can print in its own <b>filament</b>. Orca has to have that filament in the
+        object somewhere: add a small modifier in it (right-click the object, Add modifier, any shape, best inside that part).
+        Parts that share layers change filament in each of them.</li>
+      <li>Where two planes meet, both stop at their line; past it they are gone and stop no other plane. A part's tilt
+        carries on up to its top until another plane changes it. Under a plane's <b>More</b>: its <b>shape</b> (Standard
+        reaches across the whole object; a rectangle or a circle cuts only inside it, around the plane's centre, but a
+        branch it cuts right through keeps its tilt to the tip) and <b>Intersectable</b>, which lets that plane go on
+        through the others. A plane's shape never limits the planes above it.</li>
       <li><b>Save</b>, then slice again. On printers other than Bambu Lab, check the exported G-code in <code>tools/gcode-viewer.html</code>.</li>
     </ol>
     <p>Planes are kept per object name and size. <code>np:cut</code> modifiers still work; they show here as dashed planes.
@@ -11600,9 +17991,35 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
 </div>
 <footer><button class="btn primary" id="save" disabled>Save</button><span id="status" role="status" aria-live="polite"></span></footer>
 <script>
+// The toggle boxes sit on whole device pixels. At a fractional screen scale (Windows 125 / 150 / 175 %) a 15 px box is
+// 18.75 device pixels and its place is rarely a whole pixel, so its edges blur unevenly: not a perfect square, as
+// Orca's. The size is a whole number of device pixels (15 CSS px, or 16 where that is whole) and each box is
+// nudged onto the pixel grid (position: relative; left / top), again whenever the page changes or scrolls.
+(function () {
+  var root = document.documentElement, queued = false;
+  function snap() {
+    queued = false;
+    var r = window.devicePixelRatio || 1, S = 15, best = 9, c, e;
+    [15, 16, 14, 17, 13, 18].forEach(function (k) { e = Math.abs(k * r - Math.round(k * r)); if (e < best - 1e-9) { best = e; S = k; } });
+    root.style.setProperty("--cb", S + "px");
+    var all = [].slice.call(document.querySelectorAll("input[type=checkbox]")), rects = [];
+    all.forEach(function (el) { el.style.left = el.style.top = "0px"; });
+    all.forEach(function (el) { rects.push(el.offsetParent ? el.getBoundingClientRect() : null); });
+    all.forEach(function (el, i) { var b = rects[i]; if (!b) return;
+      el.style.left = ((Math.round(b.left * r) - b.left * r) / r) + "px"; el.style.top = ((Math.round(b.top * r) - b.top * r) / r) + "px"; });
+  }
+  function later() { if (!queued) { queued = true; requestAnimationFrame(snap); } }
+  window.addEventListener("resize", later); window.addEventListener("scroll", later, true); window.addEventListener("load", later);
+  document.addEventListener("DOMContentLoaded", function () {
+    snap(); new MutationObserver(later).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "open"] });
+  });
+})();
+</script>
+<script>
 (function () {
   "use strict";
   var host = window.orca || null;
+  var RING = {rx: "#e05555", ry: "#4caf50"};  // the red ring turns the plane around X (θ), the green one around Y (φ)
   var PALETTE = ["#26a69a", "#ef8a3c", "#5b8def", "#d6588c", "#8bbf3f", "#a57be0", "#e8b931", "#45b6e6"];
   var S = {objects: [], oid: null, name: "", mesh: null, size: [1, 1, 1], planes: [], mods: [], pv: null, seq: 0, dirty: false,
     limits: {max_tilt: 0, segment_tilt: 40}, view: {yaw: -0.75, pitch: 0.42, zoom: 1, px: 0, py: 0},
@@ -11613,7 +18030,17 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   function num(v, d) { var x = Number(v); return isFinite(x) ? x : d; }
   function fmt(x, d) { var p = Math.pow(10, d == null ? 1 : d); return String(Math.round(x * p) / p); }
   function rad(d) { return d * Math.PI / 180; }
-  function colorOf(slot) { return slot <= 0 ? null : PALETTE[(slot - 1) % PALETTE.length]; }
+  // a part set to a filament shows in that filament's colour; the others keep the plugin's own colours
+  var slotFil = null;
+  function colorOf(slot) {
+    if (slot <= 0) return null;
+    if (!slotFil) {
+      slotFil = {};
+      ((S.pv && S.pv.planes) || []).forEach(function (pi) { (pi.parts || []).forEach(function (q) {
+        if (q.filament && S.filaments && S.filaments[q.filament - 1]) slotFil[q.slot] = filColour(q.filament); }); });
+    }
+    return slotFil[slot] || PALETTE[(slot - 1) % PALETTE.length];
+  }
   function dark() { var t = document.documentElement.getAttribute("data-orca-theme"); if (t) return t === "dark";
     return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
 
@@ -11622,7 +18049,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   function onMessage(m) {
     if (!m || typeof m !== "object") return;
     if (m.type === "objects") {
-      S.objects = m.objects || []; S.limits = m.limits || S.limits;
+      S.objects = m.objects || []; S.limits = m.limits || S.limits; S.filaments = m.filaments || []; S.filamentNames = m.filament_names || []; slotFil = null;
       var sel = $("obj"); sel.innerHTML = "";
       S.objects.forEach(function (o) {
         sel.appendChild(new Option(o.name + (o.planes ? "  • " + o.planes + (o.planes > 1 ? " planes" : " plane") : ""), o.id));
@@ -11636,11 +18063,11 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       S.mesh = {v: new Float32Array(m.vertices), f: new Uint32Array(m.faces)};
       S.mesh.n = normals(S.mesh);
       S.planes = (m.planes || []).map(function (p) { return withAngles(Object.assign({split: true, parts: []}, p)); });
-      S.pv = null; S.dirty = false; S.sel = 0; $("stale").hidden = !m.stale; $("empty").hidden = true;
+      S.pv = null; S.dirty = false; S.sel = 0; $("stale").hidden = !m.stale; $("empty").hidden = true; resetHistory();
       setView("iso"); buildCards(); preview(true); status("");
     } else if (m.type === "preview") {
       if (m.seq !== S.seq) return;
-      S.pv = m; syncParts(); buildParts(); renderWarnings(); legend(); render();
+      S.pv = m; slotFil = null; syncParts(); buildParts(); renderWarnings(); legend(); render();
     } else if (m.type === "auto") {
       if (m.object !== S.oid) return;
       if (m.planes.length) { S.planes = m.planes.map(withAngles); S.dirty = true; buildCards(); preview(); }
@@ -11663,8 +18090,38 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   }
   $("pipeSelect").addEventListener("click", function () { send({cmd: "select"}); status("Selecting…"); });
   function load(oid) { S.oid = oid; S.mesh = null; S.pv = null; $("empty").textContent = "Loading…"; $("empty").hidden = false; render(); send({cmd: "load", object: oid}); }
+  // ------------------------------------------------------------ undo: back to the planes before each change
+  // every change ends in a preview request: the planes as they were before a run of changes (a drag, a slider
+  // pulled, typing) are kept, one step per run
+  var hist = {stack: [], last: "[]", timer: 0, MAX: 100};
+  function snap() { return JSON.stringify(S.planes); }
+  function resetHistory() { clearTimeout(hist.timer); hist.timer = 0; hist.stack = []; hist.last = snap(); undoState(); }
+  function noteChange() {
+    if (!hist.timer) {
+      var now = snap();
+      if (now !== hist.last) { hist.stack.push(hist.last); if (hist.stack.length > hist.MAX) hist.stack.shift(); }
+    }
+    clearTimeout(hist.timer);
+    hist.timer = setTimeout(function () { hist.timer = 0; hist.last = snap(); }, 600);
+    undoState();
+  }
+  function undoState() { var b = $("undo"); if (b) b.disabled = !hist.stack.length; }
+  function undo() {
+    if (!hist.stack.length || !S.mesh) return;
+    clearTimeout(hist.timer); hist.timer = 0;
+    var prev = hist.stack.pop();
+    S.planes = JSON.parse(prev); hist.last = prev;
+    S.sel = Math.max(0, Math.min(S.sel, S.planes.length - 1));
+    S.dirty = true; closeFil(false); buildCards(); render(); preview(false, true); undoState();
+    status("Back to the planes before your last change." + (hist.stack.length ? "" : " (Nothing more to undo.)"));
+  }
+  $("undo").addEventListener("click", undo);
+  document.addEventListener("keydown", function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && (ev.key === "z" || ev.key === "Z")) { ev.preventDefault(); undo(); }
+  });
   var pvTimer = 0;
-  function preview(now) {
+  function preview(now, quiet) {
+    if (!quiet && !now) noteChange();
     clearTimeout(pvTimer);
     var go = function () { S.seq++; send({cmd: "preview", object: S.oid, planes: S.planes, seq: S.seq}); };
     if (now) go(); else pvTimer = setTimeout(go, 140);
@@ -11681,14 +18138,19 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     S.planes.forEach(function (p, i) {
       var pi = info[i]; if (!pi) return;
       if (p.split === false) return;
-      p.parts = pi.parts.filter(function (q) { return q.at; }).map(function (q) { return {at: q.at, build: q.build || "plane"}; });
+      p.parts = pi.parts.filter(function (q) { return q.at; }).map(function (q) {
+        var e = {at: q.at, build: q.build || "plane"};
+        if (q.filament) e.filament = q.filament;
+        return e;
+      });
     });
   }
 
   // ------------------------------------------------------------ cards
-  function slider(i, key, label, min, max, step, unit, title) {
+  function slider(i, key, label, min, max, step, unit, title, colour) {
     var v = num(S.planes[i][key], 0);
-    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + label + '</label><div class="ctl">' +
+    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '"' +
+      (colour ? ' class="ring" style="color:' + colour + '"' : "") + '>' + label + '</label><div class="ctl">' +
       '<input type="range" data-i="' + i + '" data-k="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '" aria-label="' + label + '">' +
       '<input type="number" id="p' + i + key + '" data-i="' + i + '" data-k="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '">' +
       '<span class="unit">' + unit + "</span></div></div>";
@@ -11730,8 +18192,16 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     el.textContent = "Layers lean " + fmt(t, 1) + "° " + leanWord(num(p.dir, 0)) + (cl != null ? (t > cl + 0.5 ? " — your head clears about " + fmt(cl, 0) + "° that way: it slices, with a warning" : " — your head clears about " + fmt(cl, 0) + "° that way") : "");
     el.className = "ahint" + (cl != null && t > cl + 0.5 ? " warn" : "");
   }
+  // owner: a plane's size and shape under More; "Standard" (no shape) reaches across the whole object as before
+  var SHAPES = [["", "Standard (whole object)"], ["rect", "Rectangle"], ["circle", "Circle"]];
+  function sizeRow(i, key, label, title) {
+    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + label + '</label><div class="ctl">' +
+      '<input type="number" id="p' + i + key + '" data-i="' + i + '" data-k="' + key + '" min="1" max="2000" step="0.5" value="' + num(S.planes[i][key], 0) + '">' +
+      '<span class="unit">mm</span></div></div>';
+  }
   function buildCards() {
-    var H = Math.max(1, S.size[2]), R = Math.ceil(Math.max(S.size[0], S.size[1]) / 2);
+    var H = Math.max(1, S.size[2]), R = Math.ceil(Math.max(S.size[0], S.size[1]) / 2), open = {};
+    document.querySelectorAll("details.more[open]").forEach(function (d) { open[d.getAttribute("data-more")] = true; });
     $("planes").innerHTML = S.planes.map(function (p, i) {
       return '<div class="card' + (i === S.sel ? " sel" : "") + '" data-card="' + i + '"><div class="card-h"><span class="sw" style="background:' + planeColor(i) + '"></span>' +
         '<span class="name">Plane ' + (i + 1) + '</span><span class="meta" id="meta' + i + '"></span>' +
@@ -11742,11 +18212,18 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
         slider(i, "x", "Move X", -R, R, 0.5, "mm", "Slides the plane left / right") +
         slider(i, "y", "Move Y", -R, R, 0.5, "mm", "Slides the plane to the front / back") +
         slider(i, "z", "Move Z", 0, fmt(H, 1), 0.1, "mm", "Raises / lowers the plane") +
-        slider(i, "ay", "φ (phi)", -75, 75, 0.5, "°", "Tilts the plane left / right, around the Y axis (the green ring): + its face turns to the right (its left edge rises). Never changes θ") +
-        slider(i, "ax", "θ (theta)", -75, 75, 0.5, "°", "Tilts the plane towards / away from you, around the X axis (the red ring): + its face turns towards you (its back edge rises). Never changes φ") +
+        slider(i, "ay", "φ (phi)", -75, 75, 0.5, "°", "Tilts the plane left / right, around the Y axis (the green ring): + its face turns to the right (its left edge rises). Never changes θ", RING.ry) +
+        slider(i, "ax", "θ (theta)", -75, 75, 0.5, "°", "Tilts the plane towards / away from you, around the X axis (the red ring): + its face turns towards you (its back edge rises). Never changes φ", RING.rx) +
         '<div class="ahint" id="ah' + i + '"></div>' +
-        '<details class="more"><summary>More</summary>' +
-        '<label class="switchrow"><input type="checkbox" data-i="' + i + '" data-k="split"' + (p.split !== false ? " checked" : "") + '> Separate pieces above it are separate parts</label></details>' +
+        '<details class="more" data-more="' + i + '"' + (open[i] ? " open" : "") + '><summary>More</summary>' +
+        '<label class="switchrow"><input type="checkbox" data-i="' + i + '" data-k="split"' + (p.split !== false ? " checked" : "") + '> Separate pieces above it are separate parts</label>' +
+        '<div class="row" title="Standard: the plane reaches across the whole object. A rectangle or a circle cuts only inside its shape, around the plane\'s centre; a branch it cuts right through keeps its tilt to the tip">' +
+        '<label for="shape' + i + '">Shape</label><div class="ctl"><select id="shape' + i + '" data-i="' + i + '" data-k="shape">' +
+        SHAPES.map(function (o) { return '<option value="' + o[0] + '"' + ((sized(p) ? p.shape : "") === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
+        "</select></div></div>" +
+        (p.shape === "rect" ? sizeRow(i, "w", "Width", "Along X") + sizeRow(i, "l", "Length", "Along Y") : p.shape === "circle" ? sizeRow(i, "d", "Diameter", "") : "") +
+        '<label class="switchrow" title="On: the plane goes through other planes and cuts on past the line where they meet (as planes did before). Off: it stops at that line">' +
+        '<input type="checkbox" data-i="' + i + '" data-k="intersect"' + (p.intersect ? " checked" : "") + "> Intersectable: goes through other planes</label></details>" +
         '<div class="parts" id="parts' + i + '"></div></div></div>';
     }).join("");
     $("mods").innerHTML = S.mods.length ? '<div class="note">From modifiers (move them in Orca): ' + S.mods.map(function (m) {
@@ -11761,6 +18238,111 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     var t = rad(num(p.tilt, 0)), d = rad(num(p.dir, 0)); return [Math.sin(t) * Math.cos(d), Math.sin(t) * Math.sin(d), Math.cos(t)];
   }
   function tiltLimit() { return 80; }  // planes you place aren't held to the head's limits: you get a warning instead
+  // owner: planes don't go through each other. Where two meet, each stops at their line, keeping the side its
+  // centre is on, in the view and when slicing (cutplanes.plane_reaches); an "Intersectable" plane goes through.
+  // Sized planes meet only where their shapes both reach the line, and a plane that stopped meets nothing past it.
+  function sideOf(o, n, q) { return n[0] * (q[0] - o[0]) + n[1] * (q[1] - o[1]) + n[2] * (q[2] - o[2]); }
+  function originOf(p) { return [num(p.x, 0), num(p.y, 0), num(p.z, 0)]; }
+  function crossing(i, j) {  // planes i and j, both on, not parallel
+    var a = S.planes[i], b = S.planes[j]; if (!a || !b || a.enabled === false || b.enabled === false) return false;
+    var na = normalOf(a), nb = normalOf(b), c = [na[1] * nb[2] - na[2] * nb[1], na[2] * nb[0] - na[0] * nb[2], na[0] * nb[1] - na[1] * nb[0]];
+    return Math.hypot(c[0], c[1], c[2]) > 1e-4;
+  }
+  function clipTo(poly, o, n, keep) {  // the part of a polygon on one side (keep: +1 / -1) of a plane
+    var out = [];
+    for (var k = 0; k < poly.length; k++) {
+      var p0 = poly[k], p1 = poly[(k + 1) % poly.length], d0 = keep * sideOf(o, n, p0), d1 = keep * sideOf(o, n, p1);
+      if (d0 >= 0) out.push(p0);
+      if ((d0 >= 0) !== (d1 >= 0)) { var t = d0 / (d0 - d1); out.push([p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]), p0[2] + t * (p1[2] - p0[2])]); }
+    }
+    return out;
+  }
+  function stdHalf() { var sz = S.size || [10, 10, 10]; return Math.max(sz[0], sz[1], sz[2]) * 0.62 + 2; }
+  function sized(p) { return !!p && (p.shape === "rect" || p.shape === "circle"); }
+  function planeAxes(n) {  // its edges as drawn: along X and along Y, lifted onto the plane (cutplanes.plane_axes)
+    var nz = Math.max(1e-6, n[2]), u = [1, 0, -n[0] / nz], v = [0, 1, -n[1] / nz];
+    var lu = Math.hypot(u[0], u[1], u[2]), lv = Math.hypot(v[0], v[1], v[2]);
+    return [[u[0] / lu, u[1] / lu, u[2] / lu], [v[0] / lv, v[1] / lv, v[2] / lv]];
+  }
+  function outlineOf(p, half) {  // the plane's outline: its shape, or the standard square (cutplanes.shape_outline)
+    var o = originOf(p), n = normalOf(p), ax = planeAxes(n), u = ax[0], v = ax[1];
+    if (p.shape === "circle") {
+      var ln = Math.hypot(n[0], n[1], n[2]) || 1, w = [(n[1] * u[2] - n[2] * u[1]) / ln, (n[2] * u[0] - n[0] * u[2]) / ln, (n[0] * u[1] - n[1] * u[0]) / ln];
+      var r = num(p.d, 0) / 2, out = [];
+      for (var k = 0; k < 64; k++) {
+        var c = r * Math.cos(k * Math.PI / 32), sn = r * Math.sin(k * Math.PI / 32);
+        out.push([o[0] + c * u[0] + sn * w[0], o[1] + c * u[1] + sn * w[1], o[2] + c * u[2] + sn * w[2]]);
+      }
+      return out;
+    }
+    var a = p.shape === "rect" ? num(p.w, 0) / 2 : (half != null ? half : stdHalf()), b = p.shape === "rect" ? num(p.l, 0) / 2 : a;
+    return [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(function (c) {
+      return [o[0] + c[0] * a * u[0] + c[1] * b * v[0], o[1] + c[0] * a * u[1] + c[1] * b * v[1], o[2] + c[0] * a * u[2] + c[1] * b * v[2]]; });
+  }
+  function chordOn(poly, ob, nb, d) {  // where an outline crosses a plane, as a stretch [lo, hi] along their line d
+    var lo = Infinity, hi = -Infinity;
+    for (var k = 0; k < poly.length; k++) {
+      var p0 = poly[k], p1 = poly[(k + 1) % poly.length], s0 = sideOf(ob, nb, p0), s1 = sideOf(ob, nb, p1);
+      if ((s0 >= 0) === (s1 >= 0)) continue;
+      var t = s0 / (s0 - s1), at = 0;
+      for (var c = 0; c < 3; c++) at += (p0[c] + t * (p1[c] - p0[c])) * d[c];
+      lo = Math.min(lo, at); hi = Math.max(hi, at);
+    }
+    return lo <= hi ? [lo, hi] : null;
+  }
+  function shapesMeet(i, j) {  // two crossing planes' shapes both reach their line (a standard one: all of it)
+    var a = S.planes[i], b = S.planes[j];
+    if (!sized(a) && !sized(b)) return true;
+    var na = normalOf(a), nb = normalOf(b), d = [na[1] * nb[2] - na[2] * nb[1], na[2] * nb[0] - na[0] * nb[2], na[0] * nb[1] - na[1] * nb[0]];
+    var ia = sized(a) ? chordOn(outlineOf(a), originOf(b), nb, d) : [-Infinity, Infinity];
+    var ib = sized(b) ? chordOn(outlineOf(b), originOf(a), na, d) : [-Infinity, Infinity];
+    return !!ia && !!ib && Math.max(ia[0], ib[0]) < Math.min(ia[1], ib[1]) - 1e-6;
+  }
+  function stopAt(poly, i, j) {  // plane i (outline poly) stopped by plane j: the side of j its centre is on
+    var ob = originOf(S.planes[j]), nb = normalOf(S.planes[j]);
+    return clipTo(poly, ob, nb, sideOf(ob, nb, originOf(S.planes[i])) >= 0 ? 1 : -1);
+  }
+  function liveOutline(i, meet, skip) {  // plane i as it is, stopped by every plane it meets but skip
+    var p = S.planes[i], poly = outlineOf(p, sized(p) ? null : 40 * stdHalf());  // a standard plane: unbounded
+    if (p.intersect) return poly;
+    meet.forEach(function (m) { var j = m[0] === i ? m[1] : m[1] === i ? m[0] : -1;
+      if (j >= 0 && j !== skip && poly.length >= 3) poly = stopAt(poly, i, j); });
+    return poly;
+  }
+  // Two planes meet only where their line crosses both as they are, each already stopped by the others: past the
+  // line where a plane stops it is gone, and a plane crossing where it would have gone on isn't stopped there (R92,
+  // no "ghost planes"; as cutplanes.plane_reaches)
+  function meetings() {
+    var pairs = [];
+    for (var i = 0; i < S.planes.length; i++)
+      for (var j = i + 1; j < S.planes.length; j++) if (crossing(i, j) && shapesMeet(i, j)) pairs.push([i, j]);
+    var meet = pairs.slice();
+    for (var it = 0; it < 2 * S.planes.length + 2; it++) {
+      var now = pairs.filter(function (m) {
+        var a = S.planes[m[0]], b = S.planes[m[1]], na = normalOf(a), nb = normalOf(b);
+        var d = [na[1] * nb[2] - na[2] * nb[1], na[2] * nb[0] - na[0] * nb[2], na[0] * nb[1] - na[1] * nb[0]];
+        var pa = liveOutline(m[0], meet, m[1]), pb = liveOutline(m[1], meet, m[0]);
+        if (pa.length < 3 || pb.length < 3) return false;
+        var ia = chordOn(pa, originOf(b), nb, d), ib = chordOn(pb, originOf(a), na, d);
+        return !!ia && !!ib && Math.max(ia[0], ib[0]) < Math.min(ia[1], ib[1]) - 1e-6;
+      });
+      var same = now.length === meet.length && now.every(function (m, k) { return m === meet[k]; });
+      meet = now;
+      if (same) break;
+    }
+    return meet;
+  }
+  function meets(i, j) {  // whether planes i and j meet (and so stop each other)
+    return meetings().some(function (m) { return (m[0] === i && m[1] === j) || (m[0] === j && m[1] === i); });
+  }
+  function clipPlane(i, poly) {
+    if (S.planes[i].intersect) return poly;  // goes through the others
+    meetings().forEach(function (m) {
+      var j = m[0] === i ? m[1] : m[1] === i ? m[0] : -1;
+      if (j >= 0 && poly.length >= 3) poly = stopAt(poly, i, j);
+    });
+    return poly;
+  }
   function setNormal(p, n) {  // a normal (a picked face) -> the two angles; true when they had to be limited
     var l = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) || 1;
     var nz = Math.max(1e-9, n[2] / l), ax = Math.atan(-n[1] / l / nz) * 180 / Math.PI, ay = Math.atan(n[0] / l / nz) * 180 / Math.PI;
@@ -11784,16 +18366,17 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   function updateHint() {
     var h = $("hint"); if (!h) return;
     if (S.pick) h.textContent = "Click a face: the plane lies on it. Esc to cancel.";
-    else if (S.planes.length) h.textContent = "Plane " + (S.sel + 1) + ": drag the arrows to raise it, the red / green rings to turn it, ● to slide it";
-    else h.textContent = "Drag to turn · scroll to zoom · Shift-drag to move";
+    else if (S.planes.length) h.textContent = "Plane " + (S.sel + 1) + ": drag the arrows to raise it, the red / green rings to turn it, ● to slide it · double-click a face: the plane lies on it";
+    else h.textContent = "Drag to turn · scroll to zoom · Shift-drag to move · double-click a face to cut along it";
   }
   function planeColor(i) {
     var info = S.pv && S.pv.planes && S.pv.planes[i], slot = info && info.parts[0] ? info.parts[0].slot : (S.mods.length + i + 1);
     return colorOf(slot) || "#999";
   }
-  var BUILDS = [["plane", "Same as the plane"], ["lean", "Follow its lean"], ["vertical", "Flat layers"], ["custom", "Custom"]];
+  // "vertical" (flat layers) is a part's Cut box unticked: kept flat, it waits for the plane's cut parts
+  var BUILDS = [["plane", "Same as the plane"], ["lean", "Follow its lean"], ["custom", "Custom"]];
   function buildParts() {
-    var info = (S.pv && S.pv.planes) || [];
+    var info = (S.pv && S.pv.planes) || [], ae = document.activeElement, refocus = ae && ae.classList && ae.classList.contains("fpick") ? ae.getAttribute("data-fil") : null;
     S.planes.forEach(function (p, i) {
       var el = $("parts" + i), meta = $("meta" + i); if (!el) return;
       var pi = info[i];
@@ -11802,20 +18385,94 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       if (pi.off) { el.innerHTML = '<div class="lbl">Off: kept, but not used when slicing.</div>'; if (meta) meta.textContent = "off"; return; }
       if (!pi.parts.length) { el.innerHTML = '<div class="lbl">This plane doesn’t cut the object.</div>'; if (meta) meta.textContent = ""; return; }
       if (meta) meta.textContent = pi.parts.length + (pi.parts.length > 1 ? " parts" : " part");
-      el.innerHTML = '<div class="lbl">Build direction of each part</div>' + pi.parts.map(function (q, j) {
+      el.innerHTML = '<div class="lbl">Build direction of each part' + (pi.parts.length > 1 ? " · untick one to keep it flat" : "") + "</div>" + pi.parts.map(function (q, j) {
         var b = p.split === false ? (p.build || "plane") : q.build || "plane", kind = typeof b === "object" ? "custom" : b;
         var lean = q.lean ? "the part leans " + fmt(q.lean[0], 0) + "°" + (q.lean[0] > 0.5 ? " " + leanWord(q.lean[1]) : "") : "";
-        var layers = q.tilt > 0.5 ? "its layers " + fmt(q.tilt, 0) + "° " + leanWord(q.dir) : "flat layers";
+        var flat = kind === "vertical", many = pi.parts.length > 1;
+        var layers = flat ? "kept flat: flat layers, they wait for the cut parts" : q.tilt > 0.5 ? "its layers " + fmt(q.tilt, 0) + "° " + leanWord(q.dir) : "flat layers";
         var ct = typeof b === "object" ? b : {tilt: Math.round(q.tilt), dir: Math.round(q.dir)};
-        return '<div class="part"><div class="pn"><span class="sw" style="background:' + (colorOf(q.slot) || "#999") + '"></span>' +
-          (pi.parts.length > 1 ? "Part " + String.fromCharCode(97 + j) : "Above the plane") + "<small>" + [lean, layers].filter(Boolean).join(" · ") + "</small></div>" +
-          '<select data-part="' + i + ":" + j + '" aria-label="Build direction">' + BUILDS.map(function (o) {
-            return '<option value="' + o[0] + '"' + (o[0] === kind ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>" +
+        return '<div class="part' + (flat ? " flat" : "") + '"><div class="pn">' +
+          (many ? '<label class="cutp" title="Untick: this part stays in flat layers, as if the plane didn’t cut it. Its layers wait for the cut parts, so the head doesn’t hit a taller neighbour.">' +
+            '<input type="checkbox" data-cut="' + i + ":" + j + '"' + (flat ? "" : " checked") + ' aria-label="Cut part ' + String.fromCharCode(97 + j) + '"></label>' : "") +
+          '<span class="sw" style="background:' + (colorOf(q.slot) || "#999") + '"></span>' +
+          (many ? "Part " + String.fromCharCode(97 + j) : "Above the plane") + "<small>" + [lean, layers].filter(Boolean).join(" · ") + "</small></div>" +
+          '<select data-part="' + i + ":" + j + '" aria-label="Build direction"' + (flat ? " disabled" : "") + ">" + BUILDS.map(function (o) {
+            return '<option value="' + o[0] + '"' + (o[0] === kind ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
+            (flat ? '<option value="vertical" selected>Flat layers</option>' : "") + "</select>" +
+          (S.filaments && S.filaments.length > 1 ? '<div class="fil">Filament ' + filPicker(i, j, q.filament) + "</div>" : "") +
           (kind === "custom" ? '<div class="custom">Tilt <input type="number" data-pc="' + i + ":" + j + ':tilt" min="0" max="85" step="1" value="' + ct.tilt + '">° towards ' +
             '<input type="number" data-pc="' + i + ":" + j + ':dir" min="0" max="359" step="15" value="' + ct.dir + '">°</div>' : "") + "</div>";
       }).join("");
     });
+    if (refocus) { var rb = document.querySelector('button.fpick[data-fil="' + refocus + '"]'); if (rb) rb.focus(); }
+    if (fm.key) {  // the filament menu stays with its (rebuilt) button
+      var nb = document.querySelector('button.fpick[data-fil="' + fm.key + '"]');
+      if (nb) { fm.btn = nb; nb.setAttribute("aria-expanded", "true"); placeFil(); } else closeFil(false);
+    }
   }
+  // ------------------------------------------------------------ filament picker: Orca's chips (the colour, its number)
+  function filColour(f) { var c = String(S.filaments[f - 1] || "").trim(); return /^#[0-9a-fA-F]{6}/.test(c) ? c.slice(0, 7) : "#888888"; }
+  function chipInk(hex) {  // white numbers on dark and middling colours, black on light ones, as Orca draws them
+    var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#000000" : "#ffffff";
+  }
+  function filName(f) { return f ? String((S.filamentNames || [])[f - 1] || "") : ""; }
+  function chipHtml(f) {
+    if (!f) return '<span class="chip auto">as in Orca</span>';
+    var c = filColour(f), nm = filName(f);
+    return '<span class="chip" style="background:' + c + ";color:" + chipInk(c) + '">' + f + "</span>" +
+      (nm ? '<span class="fname">' + esc(nm) + "</span>" : "");  // no tooltip: it covered the menu (real Orca)
+  }
+  function filPicker(i, j, f) {
+    return '<button type="button" class="fpick" data-fil="' + i + ":" + j + '" data-v="' + (f || "") + '" aria-haspopup="listbox" aria-expanded="false" ' +
+      'aria-label="Filament: ' + (f ? esc(f + (filName(f) ? " " + filName(f) : "")) : "as in Orca") + '">' + chipHtml(f) + "</button>";
+  }
+  var fm = {btn: null, key: ""};
+  function openFil(btn) {
+    var m = $("fmenu"), cur = btn.getAttribute("data-v") || "";
+    m.innerHTML = [0].concat(S.filaments.map(function (c, f) { return f + 1; })).map(function (f) {
+      var v = f ? String(f) : "";
+      return '<div role="option" tabindex="-1" data-v="' + v + '" aria-selected="' + (v === cur) + '">' + chipHtml(f) + "</div>"; }).join("");
+    fm.btn = btn; fm.key = btn.getAttribute("data-fil"); btn.setAttribute("aria-expanded", "true");
+    m.hidden = false; placeFil();
+    (m.querySelector('[aria-selected="true"]') || m.firstChild).focus();
+  }
+  function placeFil() {
+    var m = $("fmenu"), r = fm.btn.getBoundingClientRect(), h = m.offsetHeight, top = r.bottom + 2;
+    if (top + h > window.innerHeight - 4 && r.top - h - 2 > 4) top = r.top - h - 2;  // no room below: open upwards
+    m.style.left = Math.max(4, Math.min(r.left, window.innerWidth - m.offsetWidth - 4)) + "px"; m.style.top = top + "px";
+  }
+  function closeFil(refocus) {
+    var m = $("fmenu"), b = fm.btn; if (m.hidden) return;
+    m.hidden = true; fm.btn = null; fm.key = "";
+    if (b) { b.setAttribute("aria-expanded", "false"); if (refocus && document.body.contains(b)) b.focus(); }
+  }
+  function chooseFil(v) {
+    var key = fm.key; closeFil(false); if (!key) return;
+    var a = key.split(":"); setPartFil(+a[0], +a[1], v);
+    var nb = document.querySelector('button.fpick[data-fil="' + key + '"]'); if (nb) nb.focus();
+  }
+  document.addEventListener("click", function (ev) {
+    var t = ev.target, opt = t.closest ? t.closest('#fmenu [role="option"]') : null;
+    if (opt) { chooseFil(opt.getAttribute("data-v")); return; }
+    var b = t.closest ? t.closest("button.fpick") : null;
+    if (b) { var again = fm.btn === b; closeFil(false); if (!again) openFil(b); return; }
+    if (!(t.closest && t.closest("#fmenu"))) closeFil(false);
+  });
+  document.addEventListener("keydown", function (ev) {
+    var t = ev.target, k = ev.key;
+    if (t.classList && t.classList.contains("fpick") && (k === "ArrowDown" || k === "ArrowUp" || k === "Enter" || k === " ")) { ev.preventDefault(); openFil(t); return; }
+    var m = $("fmenu"); if (m.hidden || !(t.closest && t.closest("#fmenu"))) return;
+    var os = Array.prototype.slice.call(m.querySelectorAll('[role="option"]')), at = os.indexOf(t);
+    if (k === "ArrowDown" || k === "ArrowUp" || k === "Home" || k === "End") {
+      ev.preventDefault();
+      os[k === "Home" ? 0 : k === "End" ? os.length - 1 : Math.max(0, Math.min(os.length - 1, at + (k === "ArrowDown" ? 1 : -1)))].focus();
+    } else if (k === "Enter" || k === " ") { ev.preventDefault(); chooseFil(t.getAttribute("data-v")); }
+    else if (k === "Escape") { ev.preventDefault(); ev.stopPropagation(); closeFil(true); }
+    else if (k === "Tab") closeFil(false);
+  });
+  window.addEventListener("resize", function () { if (fm.btn) placeFil(); });
+  document.addEventListener("scroll", function () { if (fm.btn) placeFil(); }, true);
   function setPartBuild(i, j, b) {
     var p = S.planes[i], q = S.pv && S.pv.planes[i] && S.pv.planes[i].parts[j];
     if (!q) return;
@@ -11825,6 +18482,21 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     p.parts.forEach(function (e) { if (e.at && q.at && Math.abs(e.at[0] - q.at[0]) + Math.abs(e.at[1] - q.at[1]) + Math.abs(e.at[2] - q.at[2]) < 0.01) hit = e; });
     if (hit) hit.build = b; else p.parts.push({at: q.at, build: b});
     q.build = b; changed(); buildParts();
+  }
+  function setPartFil(i, j, f) {
+    var p = S.planes[i], q = S.pv && S.pv.planes[i] && S.pv.planes[i].parts[j];
+    if (!q) return;
+    f = parseInt(f, 10) || 0;
+    if (p.split === false) {
+      if (f) p.filament = f; else delete p.filament;
+    } else {
+      p.parts = p.parts || [];
+      var hit = null;
+      p.parts.forEach(function (e) { if (e.at && q.at && Math.abs(e.at[0] - q.at[0]) + Math.abs(e.at[1] - q.at[1]) + Math.abs(e.at[2] - q.at[2]) < 0.01) hit = e; });
+      if (!hit) { hit = {at: q.at, build: q.build || "plane"}; p.parts.push(hit); }
+      if (f) hit.filament = f; else delete hit.filament;
+    }
+    q.filament = f; slotFil = null; changed(); buildParts(); legend();
   }
   function renderWarnings() {
     var w = (S.pv && S.pv.warnings) || [];
@@ -11846,9 +18518,10 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   // ------------------------------------------------------------ inputs
   document.addEventListener("input", function (ev) {
     var t = ev.target, i = t.getAttribute("data-i"), k = t.getAttribute("data-k");
-    if (i != null && k && k !== "split") {
+    if (i != null && k && k !== "split" && k !== "shape" && k !== "intersect" && k !== "enabled") {
       var v = Number(t.value); if (!isFinite(v)) return;
       var pl0 = S.planes[+i];
+      if (k === "w" || k === "l" || k === "d") { if (!(v > 0)) return; v = Math.max(1, v); }
       if (k === "ax" || k === "ay") { var a0 = anglesOf(pl0); setAngles(pl0, k === "ax" ? v : a0[0], k === "ay" ? v : a0[1]); angleHint(+i); }
       else pl0[k] = v;
       document.querySelectorAll('[data-i="' + i + '"][data-k="' + k + '"]').forEach(function (o) { if (o !== t && o.tagName === "INPUT") o.value = v; });
@@ -11864,11 +18537,25 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   document.addEventListener("change", function (ev) {
     var t = ev.target;
     if (t.getAttribute("data-k") === "split") { S.planes[+t.getAttribute("data-i")].split = t.checked; changed(); return; }
+    if (t.getAttribute("data-k") === "shape") {  // a new shape starts at the size the standard plane is drawn
+      var sp = S.planes[+t.getAttribute("data-i")], size = Math.round(2 * stdHalf()), to = t.value;
+      ["shape", "w", "l", "d"].forEach(function (k) { if (to !== "rect" || (k !== "w" && k !== "l")) delete sp[k]; });
+      if (to === "rect") { sp.shape = "rect"; if (!(num(sp.w, 0) > 0)) sp.w = size; if (!(num(sp.l, 0) > 0)) sp.l = size; }
+      else if (to === "circle") { sp.shape = "circle"; sp.d = size; }
+      buildCards(); changed(); return;
+    }
+    if (t.getAttribute("data-k") === "intersect") {
+      var xp = S.planes[+t.getAttribute("data-i")];
+      if (t.checked) xp.intersect = true; else delete xp.intersect;
+      changed(); return;
+    }
     if (t.getAttribute("data-k") === "enabled") {
       var ep = S.planes[+t.getAttribute("data-i")];
       if (t.checked) delete ep.enabled; else ep.enabled = false;
       changed(); return;
     }
+    var pcut = t.getAttribute("data-cut");
+    if (pcut) { var ac = pcut.split(":"); setPartBuild(+ac[0], +ac[1], t.checked ? "plane" : "vertical"); return; }
     var pa = t.getAttribute("data-part");
     if (pa) {
       var a = pa.split(":"), v = t.value, q = S.pv.planes[+a[0]].parts[+a[1]];
@@ -11968,6 +18655,10 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       var a1 = P(g, -B, 0), a2 = P(g, B, 0), b1 = P(-B, g, 0), b2 = P(B, g, 0);
       ctx.beginPath(); ctx.moveTo(a1[0], a1[1]); ctx.lineTo(a2[0], a2[1]); ctx.moveTo(b1[0], b1[1]); ctx.lineTo(b2[0], b2[1]); ctx.stroke();
     }
+    // the X, Y and Z axes at the plate's front-left corner, as Orca draws them at the bed's origin; over the part
+    // when that corner is nearer than the part's middle
+    var axesOver = P(-B, -B, 0)[2] < P(0, 0, zc)[2];
+    if (!axesOver) plateAxes(ctx, P, B);
     // mesh
     var v = S.mesh.v, f = S.mesh.f, nrm = S.mesh.n, nv = v.length / 3, nf = f.length / 3;
     var X = new Float32Array(nv), Y = new Float32Array(nv), D = new Float32Array(nv);
@@ -11998,6 +18689,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       ctx.beginPath(); ctx.moveTo(X[a], Y[a]); ctx.lineTo(X[b], Y[b]); ctx.lineTo(X[c], Y[c]); ctx.closePath();
       ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = fill; ctx.lineWidth = 0.6; ctx.stroke();
     }
+    if (axesOver) plateAxes(ctx, P, B);
     // planes
     var half = Math.max(sz[0], sz[1], sz[2]) * 0.62 + 2;
     // the plane drawn like a table top: its edges run along X and Y and only rise or fall with the two
@@ -12010,8 +18702,10 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       });
     }
     S.quads = [];
-    function quad(x, y, z, n, colour, dashed, selected) {
-      var corners = quadCorners(x, y, z, n), pts = corners.map(function (q) { return P(q[0], q[1], q[2]); });
+    function quad(x, y, z, n, colour, dashed, selected, i) {
+      var corners = i != null ? outlineOf(S.planes[i], half) : quadCorners(x, y, z, n);
+      if (i != null && S.planes[i].enabled !== false) corners = clipPlane(i, corners);  // stops where it meets another
+      var pts = corners.map(function (q) { return P(q[0], q[1], q[2]); });
       S.quads.push(corners);
       ctx.beginPath(); pts.forEach(function (pp, j) { if (j) ctx.lineTo(pp[0], pp[1]); else ctx.moveTo(pp[0], pp[1]); }); ctx.closePath();
       ctx.globalAlpha = 0.16; ctx.fillStyle = colour; ctx.fill(); ctx.globalAlpha = 0.85;
@@ -12019,7 +18713,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       var pc = P(x, y, z); ctx.beginPath(); ctx.arc(pc[0], pc[1], 3.2, 0, 2 * Math.PI); ctx.fillStyle = colour; ctx.fill();
       return pc;
     }
-    S.centres = S.planes.map(function (pl, i) { return quad(num(pl.x, 0), num(pl.y, 0), num(pl.z, 0), normalOf(pl), pl.enabled === false ? "#9a9a9a" : planeColor(i), false, i === S.sel && !S.pick); });
+    S.centres = S.planes.map(function (pl, i) { return quad(num(pl.x, 0), num(pl.y, 0), num(pl.z, 0), normalOf(pl), pl.enabled === false ? "#9a9a9a" : planeColor(i), false, i === S.sel && !S.pick, i); });
     S.mods.forEach(function (m) { var t = rad(num(m.tilt, 0)), d = rad(num(m.dir, 0));
       quad(m.x, m.y, m.z, [Math.sin(t) * Math.cos(d), Math.sin(t) * Math.sin(d), Math.cos(t)], colorOf(1), true); });
     // build directions
@@ -12033,10 +18727,42 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       ctx.beginPath(); ctx.arc(a0[0], a0[1], 2.6, 0, 2 * Math.PI); ctx.fill();
     });
     drawHandles(ctx, P, diag, dk);
+    cornerAxes(ctx, H);
+  }
+  // Orca's axis colours (its 3D view and view cube): X red, Y green, Z blue
+  var AXES = [["X", [1, 0, 0], "#ff3c5b"], ["Y", [0, 1, 0], "#64c818"], ["Z", [0, 0, 1], "#2f88e9"]];
+  function plateAxes(ctx, P, B) {
+    var L = B * 0.5, o = P(-B, -B, 0);
+    ctx.lineWidth = 2; ctx.lineCap = "butt";
+    AXES.forEach(function (a) {
+      var e = P(-B + L * a[1][0], -B + L * a[1][1], L * a[1][2]);
+      ctx.strokeStyle = a[2]; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(e[0], e[1]); ctx.stroke();
+    });
+  }
+  // the axes again in the view's bottom-left corner, labelled and turning with the view (Orca's view cube)
+  function cornerAxes(ctx, H) {
+    var k = S.cam, ox = 30, oy = H - 30, L = 21;
+    var arms = AXES.map(function (a) {
+      var d = a[1], xr = d[0] * k.cy - d[1] * k.sy, yr = d[0] * k.sy + d[1] * k.cy;
+      return {a: a, x: xr, y: -(yr * k.sp + d[2] * k.cp), depth: yr * k.cp - d[2] * k.sp};
+    });
+    arms.sort(function (p, q) { return q.depth - p.depth; });  // the far ones first
+    ctx.fillStyle = dark() ? "rgba(38,38,42,0.78)" : "rgba(255,255,255,0.72)";  // a backing, as Orca's cube has
+    ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(3, H - 63, 60, 60, 6); else ctx.rect(3, H - 63, 60, 60); ctx.fill();
+    ctx.lineWidth = 2.5; ctx.lineCap = "round"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = "600 11px " + getComputedStyle(document.body).fontFamily;
+    arms.forEach(function (m) {
+      ctx.strokeStyle = m.a[2]; ctx.fillStyle = m.a[2];
+      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox + L * m.x, oy + L * m.y); ctx.stroke();
+      var r = Math.hypot(m.x, m.y);
+      if (r > 0.2) ctx.fillText(m.a[0], ox + (L + 8) * m.x / Math.max(r, 0.6), oy + (L + 8) * m.y / Math.max(r, 0.6));
+      else ctx.fillText(m.a[0], ox + 9, oy - 9);  // pointing at you: its letter beside the middle
+    });
+    ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
   }
   // ------------------------------------------------------------ gizmo (Unlayered-style handles)
   // blue arrows: height; red ring: turn around X; green ring: turn around Y; grey ball: slide
-  var HANDLE = {move: "#8c969b", height: "#3d8bfd", rx: "#e05555", ry: "#4caf50", stick: "#e8c547"};
+  var HANDLE = {move: "#8c969b", height: "#3d8bfd", rx: RING.rx, ry: RING.ry, stick: "#e8c547"};
   function handleLen() { return Math.max(4, (S.cam ? S.cam.diag : 20) * 0.22); }
   // a ring's plane (two unit directions; its angles run from e1 towards e2). The red ring turns the plane about its
   // own left-right line (so its left-right slope stays), the green one about its own front-back line.
@@ -12232,14 +18958,18 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   cv.addEventListener("pointerup", function () { if (drag && drag.handle) preview(true); drag = null; S.dragging = ""; showTip(null); cv.classList.remove("drag"); render(); });
   cv.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
   cv.addEventListener("wheel", function (ev) { ev.preventDefault(); S.view.zoom = Math.max(0.3, Math.min(8, S.view.zoom * Math.exp(-ev.deltaY * 0.0015))); render(); }, {passive: false});
-  cv.addEventListener("dblclick", function () { setView("iso"); });
+  // double-click a face of the part: the selected plane (a new one if none) lies on it; off the part: the 3D view
+  cv.addEventListener("dblclick", function (ev) { var m = local(ev); if (S.mesh && pickFace(m[0], m[1])) return; setView("iso"); });
   if (window.ResizeObserver) new ResizeObserver(render).observe($("view")); else window.addEventListener("resize", render);
   if (window.matchMedia) try { window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () { legend(); render(); }); } catch (e) {}
+  if (window.MutationObserver) new MutationObserver(function () { legend(); render(); })  // Orca switched light / dark
+    .observe(document.documentElement, {attributes: true, attributeFilter: ["data-orca-theme"]});
 
   status("");
   send({cmd: "hello"});
   window.__cp = {state: S, onMessage: onMessage, pickFace: pickFace, select: select, setPick: setPick, anglesOf: anglesOf,
-    normalFromAngles: normalFromAngles, ringAngle: ringAngle, hitHandle: hitHandle};
+    normalFromAngles: normalFromAngles, ringAngle: ringAngle, hitHandle: hitHandle, rings: RING, colorOf: colorOf,
+    palette: PALETTE, undo: undo, sideOf: sideOf, outlineOf: outlineOf, meets: meets, history: function () { return hist.stack.length; }};
 })();
 </script>
 </body></html>
@@ -12253,95 +18983,157 @@ _ASSETS['ui/settings.html'] = r'''
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Non-planar settings</title>
 <style>
-:root { --bg: var(--orca-bg, #ffffff); --fg: var(--orca-fg, #1f2328); --muted: var(--orca-muted, #656d76);
-  --accent: var(--orca-accent, #009688); --accent-fg: var(--orca-accent-fg, #ffffff); --border: var(--orca-border, #d0d7de);
-  --soft: color-mix(in srgb, var(--accent) 10%, var(--bg)); --part: color-mix(in srgb, var(--accent) 16%, var(--bg));
-  --warn: #a35f00; --bad: #c62828; --ok: #2e7d32; color-scheme: light dark; --scroll: #8a8f92;
+/* Orca's own look (OrcaSlicer 2.5: its web palette in resources/web/include/global.css and its settings panel,
+   measured): tabs, section titles with Orca's icons (OrcaSlicer, AGPL-3.0), value boxes with the unit inside,
+   combos, check boxes, buttons. The pictures keep their own colours (--pv-*), as before. */
+:root { color-scheme: light dark;
+  --bg: #ffffff; --bg2: #f4f4f4; --fg: #262e30; --label: #363636; --muted: #6b6b6b; --tab: #6b6b6c; --dis: #acacac;
+  --accent: #009688; --fill: #009688; --fill-h: #26a69a; --accent-fg: #fefefe; --border: #dbdbdb; --rule: #eeeeee;
+  --tabline: #cecece; --btn: #dfdfdf; --btn-h: #d4d4d4; --pill: #d9d9d9; --pill-fg: #727272; --soft: #e5f0ee;
+  --warn: #f07e4a; --warn-bg: rgba(240,126,74,.12); --bad: #e14747; --bad-bg: rgba(225,71,71,.11); --ok: #009688; --scroll: #8a8f92;
+  --font: "HarmonyOS Sans SC", var(--orca-font, system-ui, "Segoe UI", Roboto, sans-serif);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='11.5 6.5 6.5 9.5 1.5 6.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cpolyline points='12 5 5.5 10 2.5 6.5' style='fill:none;stroke:%23fff;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --pv-fg: var(--orca-fg, #1f2328); --pv-muted: var(--orca-muted, #656d76); --pv-accent: var(--orca-accent, #009688); --pv-warn: #a35f00;
   --line: rgba(127,127,127,.26); --line2: rgba(127,127,127,.13);
-  --pv-top: #f8fbfc; --pv-bot: #e6edf0; --bed-top: #cfd8dd; --bed-bot: #aab7be; --part-fill: rgba(110,130,140,.10);
-  --outline: rgba(40,55,62,.45); --pill-bg: rgba(255,255,255,.94);
-  --bead: #b4bfc6; --bead-hi: #e4eaee; --bead-np: #23a796; --bead-np-hi: #9be4da; --bead-shell: #00796b; --bead-shell-hi: #5fcfc0;
-  --sink: #b9c3c8; --metal-edge: rgba(40,50,55,.55); --sock: #e2834f; --brass: #d7ad4f; }
-@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]):not([data-orca-theme="light"]) { --bg: var(--orca-bg, #1e1e1e); --fg: var(--orca-fg, #e6e6e6);
-  --muted: var(--orca-muted, #9aa0a6); --border: var(--orca-border, #3c3c3c); --scroll: #6e7477; --bad: #ef6c6c; --ok: #66bb6a; --warn: #ffb74d;
-    --pv-top: #30373a; --pv-bot: #23282b; --bed-top: #50595e; --bed-bot: #3a4246; --part-fill: rgba(200,215,220,.06);
-    --outline: rgba(225,235,238,.35); --pill-bg: rgba(36,41,43,.94);
-    --bead: #5c676d; --bead-hi: #85929a; --bead-np: #1c9384; --bead-np-hi: #5fd0c2; --bead-shell: #2bb8a7; --bead-shell-hi: #8ff0e3;
-    --sink: #79858b; --metal-edge: rgba(0,0,0,.5); --sock: #c86c3c; --brass: #c79b3e; } }
-:root[data-theme="dark"], :root[data-orca-theme="dark"] { --bg: var(--orca-bg, #1e1e1e); --fg: var(--orca-fg, #e6e6e6); --muted: var(--orca-muted, #9aa0a6); --scroll: #6e7477;
-  --border: var(--orca-border, #3c3c3c); --bad: #ef6c6c; --ok: #66bb6a; --warn: #ffb74d;
-    --pv-top: #30373a; --pv-bot: #23282b; --bed-top: #50595e; --bed-bot: #3a4246; --part-fill: rgba(200,215,220,.06);
-    --outline: rgba(225,235,238,.35); --pill-bg: rgba(36,41,43,.94);
-    --bead: #5c676d; --bead-hi: #85929a; --bead-np: #1c9384; --bead-np-hi: #5fd0c2; --bead-shell: #2bb8a7; --bead-shell-hi: #8ff0e3;
-    --sink: #79858b; --metal-edge: rgba(0,0,0,.5); --sock: #c86c3c; --brass: #c79b3e; }
+  --pv-top: #f8fbfc; --pv-bot: #e6edf0; --bed-top: #cfd8dd; --bed-bot: #aab7be;
+  --pill-bg: rgba(255,255,255,.94);
+  --sink: #b9c3c8; --metal-edge: rgba(40,50,55,.55); --sock: #e2834f; --brass: #d7ad4f; --mi-line: #7e8b91; --mi-np: #009688; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]):not([data-orca-theme="light"]) {
+  --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a; --fill: #00675b; --fill-h: #008172;
+  --border: #4a4a51; --rule: #4c4c55; --tabline: #54545b; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d; --soft: #283232;
+  --warn-bg: rgba(240,126,74,.16); --bad-bg: rgba(225,71,71,.16); --scroll: #6e7477;
+    --pv-fg: var(--orca-fg, #e6e6e6); --pv-muted: var(--orca-muted, #9aa0a6); --pv-warn: #ffb74d;
+    --pv-top: #30373a; --pv-bot: #23282b; --bed-top: #50595e; --bed-bot: #3a4246;
+    --pill-bg: rgba(36,41,43,.94);
+    --sink: #79858b; --metal-edge: rgba(0,0,0,.5); --sock: #c86c3c; --brass: #c79b3e; --mi-line: #a7b1b5; --mi-np: #13a596; } }
+:root[data-theme="dark"], :root[data-orca-theme="dark"] {
+  --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a; --fill: #00675b; --fill-h: #008172;
+  --border: #4a4a51; --rule: #4c4c55; --tabline: #54545b; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d; --soft: #283232;
+  --warn-bg: rgba(240,126,74,.16); --bad-bg: rgba(225,71,71,.16); --scroll: #6e7477;
+    --pv-fg: var(--orca-fg, #e6e6e6); --pv-muted: var(--orca-muted, #9aa0a6); --pv-warn: #ffb74d;
+    --pv-top: #30373a; --pv-bot: #23282b; --bed-top: #50595e; --bed-bot: #3a4246;
+    --pill-bg: rgba(36,41,43,.94);
+    --sink: #79858b; --metal-edge: rgba(0,0,0,.5); --sock: #c86c3c; --brass: #c79b3e; --mi-line: #a7b1b5; --mi-np: #13a596; }
 * { box-sizing: border-box; }
 /* a scroll bar as dark as the Cut planes tab's (Windows drew the page's own one very light) */
 html { scrollbar-color: var(--scroll) var(--bg); scrollbar-gutter: stable; }  /* same width with or without a scroll bar */
 [hidden] { display: none !important; }  /* the footer and other flex / grid boxes too */
-body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--orca-font, system-ui, sans-serif); }
-main { padding: 10px 14px 72px; max-width: 680px; }
-h1 { font-size: 15px; margin: 0 0 2px; } .sub { color: var(--muted); margin: 0 0 8px; }
-h2 { font-size: 13px; margin: 0 0 6px; } h3 { font-size: 13px; margin: 0 0 4px; }
-nav.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); margin: 0 0 10px; overflow-x: auto; scrollbar-width: none; }
-nav.tabs button { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 7px 8px; color: var(--muted);
-  font: inherit; cursor: pointer; white-space: nowrap; }
-nav.tabs button[aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
-section.box { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 0 0 10px; min-width: 0; }
-.intro { color: var(--muted); margin: 0 0 8px; }
-.modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-bottom: 10px; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 13px/1.45 var(--font); }
+main { padding: 0 12px 72px; max-width: 680px; }
+/* Orca's band (Printer / Filament / Process): grey, its icon, the title, the Global / Objects pill */
+.band { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 -12px 8px; padding: 5px 12px 5px 8px; min-height: 34px; background: var(--bg2); }
+h1 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 15px; font-weight: 400; color: var(--fg); white-space: nowrap; }
+.band .build { margin-left: auto; font-size: 11px; color: var(--muted); }
+.sub { color: var(--muted); margin: 0 0 8px; font-size: 12.5px; }
+[data-icon]::before { content: ""; flex: none; width: 16px; height: 16px; background: center / contain no-repeat; }
+/* section titles: bold, Orca's icon before, a thin line after */
+h2 { display: flex; align-items: center; gap: 6px; margin: 12px 0 4px; min-height: 24px; font-size: 15px; font-weight: 700; color: var(--label); }
+section.box > h2::after, .card-h::after { content: ""; flex: 1 1 12px; height: 1px; background: var(--rule); margin-left: 4px; }
+h3 { font-size: 14px; margin: 10px 0 4px; color: var(--label); }
+section.box { margin: 0 0 6px; min-width: 0; }
+section.box > :not(h2):not(.card-h):not(.modes) { margin-left: 22px; }  /* under the title, as Orca's rows */
+nav.tabs { display: flex; border-bottom: 1px solid var(--tabline); margin: 2px -12px 4px; padding: 0 12px; overflow-x: auto; scrollbar-width: none; }
+/* Orca 2.5.3's tabs, measured: 25 px between the words; the chosen one bold with a 3 px teal bar, rounded ends,
+   4 px wider than the word on each side, standing on the grey line (not over it), 3 px under the letters */
+nav.tabs button { position: relative; background: none; border: 0; margin: 0 17px 0 0; padding: 6px 4px; color: var(--tab);
+  font: 15px var(--font); cursor: pointer; white-space: nowrap; }
+nav.tabs button:hover { color: var(--label); }
+nav.tabs button[aria-selected="true"] { color: var(--label); font-weight: 700; }
+nav.tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 3px; border-radius: 1.5px; background: var(--accent); }
+.intro { color: var(--muted); margin: 0 0 8px; font-size: 12.5px; }
+.modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0 4px; }
 @media (max-width: 400px) { .modes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.mode { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px 7px; cursor: pointer; background: none; color: inherit;
-  text-align: left; font: inherit; min-width: 0; }
+.mode { border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px 7px; cursor: pointer; background: var(--bg); color: inherit;
+  text-align: left; font: inherit; min-width: 0; display: flex; flex-direction: column; justify-content: flex-start; }
+.mode:hover { border-color: var(--accent); }
 .mode svg { display: block; width: 100%; height: 50px; margin-bottom: 3px; }
-.mode b { display: block; } .mode span { color: var(--muted); font-size: 12px; }
+/* the mode icons: outlines in the manner of Orca's toolbar icons, the bent layers in teal */
+svg .mi { fill: none; stroke: var(--mi-line); stroke-linecap: round; stroke-linejoin: round; }
+svg .mi.np { stroke: var(--mi-np); }
+svg .mi.pv-bedline { stroke: var(--mi-line); stroke-opacity: 1; stroke-width: 1.3; }
+svg .mi.sup { stroke-width: .9; stroke-opacity: .6; stroke-dasharray: 2 2; }
+svg .mi.iron { stroke-width: 1.2; stroke-dasharray: 3 2.5; }
+.mode b { display: block; color: var(--fg); } .mode span { color: var(--muted); font-size: 12px; }
 .mode[aria-pressed="true"] { border-color: var(--accent); background: var(--soft); box-shadow: inset 0 0 0 1px var(--accent); }
-.pick { padding: 14px 12px; border: 1px dashed var(--border); border-radius: 8px; color: var(--muted); text-align: center; }
+.pick { padding: 14px 12px; border-radius: 4px; background: var(--bg2); color: var(--muted); text-align: center; margin-top: 6px; }
 .figure { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: start; }
 /* an extra: its picture as big as a mode's, the text beside it, its settings full width below */
 .xfig > div:first-child { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; align-items: center; margin: 2px 0 8px; }
 .xfig .preview { width: 150px; height: 75px; } .xfig .cap { margin: 0; }
-.cap { color: var(--muted); font-size: 12px; margin: 4px 0 0; }
-.row { display: grid; grid-template-columns: minmax(0, 1fr) 120px; gap: 8px; align-items: center; padding: 3px 0; }
-.row label { min-width: 0; } .row .help { display: block; color: var(--muted); font-size: 11.5px; }
-input[type=number], select, textarea { width: 100%; padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px;
-  background: var(--bg); color: var(--fg); font: inherit; }
-input[type=checkbox] { justify-self: start; width: 16px; height: 16px; accent-color: var(--accent); }
+/* the extras' pictures drawn as the mode cards are: outlines on the page, a card's border round them */
+.preview.outline { background: none; border: 1px solid var(--border); border-radius: 4px; }
+.cap { color: var(--muted); font-size: 12.5px; margin: 2px 0 4px; }
+/* Orca's rows: the label, then a box 132 px wide with the unit inside; the explanation on hover */
+.row { display: grid; grid-template-columns: minmax(0, 1fr) 132px; column-gap: 10px; align-items: center; min-height: 32px; padding: 1px 14px 1px 0; }
+.row > label { min-width: 0; color: var(--label); font-size: 14px; line-height: 1.3; }
+input[type=number], input[type=text], select, textarea { width: 100%; height: 30px; margin: 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 0;
+  background-color: var(--bg); color: var(--fg); font: 14px var(--font); outline: none; }
+input[type=number]:hover, input[type=number]:focus, select:hover, select:focus, textarea:hover, textarea:focus { border-color: var(--accent); }
+input[type=number] { appearance: textfield; -moz-appearance: textfield; }
+input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+input:disabled, select:disabled { color: var(--dis); }
 input:invalid { border-color: var(--bad); }
-details { margin-top: 6px; } summary { cursor: pointer; color: var(--accent); }
-textarea { min-height: 180px; font-family: ui-monospace, monospace; font-size: 12px; }
-.note { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
-.callout { font-size: 12px; margin-top: 8px; padding: 6px 8px; background: var(--soft); border-radius: 6px; }
-.callout.warn { color: var(--warn); }
-.pipe { margin: 0 0 8px; padding: 7px 9px; border-radius: 6px; background: color-mix(in srgb, var(--bad) 12%, var(--bg)); color: var(--bad); font-size: 12px; }
-.pipe button { margin-left: 6px; padding: 3px 10px; }
-.lastrun { margin: 0 0 8px; padding: 6px 9px; border-radius: 6px; background: var(--soft); font-size: 12px; }
+.num { position: relative; display: block; min-width: 0; }
+.num .unit { position: absolute; right: 7px; bottom: 6px; font-size: 11px; line-height: 1; color: var(--muted); pointer-events: none; white-space: nowrap; }
+select { appearance: none; -webkit-appearance: none; padding: 0 6px 0 24px; cursor: pointer; text-overflow: ellipsis;
+  background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
+textarea { display: block; height: auto; min-height: 180px; padding: 6px; font: 12px ui-monospace, monospace; }
+section.box > textarea { width: calc(100% - 22px); }
+/* (R103) a box in its own cell, as the Cut planes tool's are in their labels: as a grid item of its row Orca 2.5.4 on
+   Windows drew it 18 px wide and 15 px tall. Its size is held both ways too (min = max). */
+.cbcell { justify-self: start; display: inline-flex; align-items: center; line-height: 0; }
+input[type=checkbox] { appearance: none; -webkit-appearance: none; justify-self: start; flex: none; position: relative; width: var(--cb, 15px); height: var(--cb, 15px); margin: 0;
+  min-width: var(--cb, 15px); max-width: var(--cb, 15px); min-height: var(--cb, 15px); max-height: var(--cb, 15px); padding: 0;
+  border: 1px solid var(--border); border-radius: 0; background: var(--bg) center / contain no-repeat; background-origin: border-box; cursor: pointer; }
+input[type=checkbox]:hover { border-color: var(--accent); }
+input[type=checkbox]:checked { border-color: var(--accent); background-color: var(--accent); background-image: var(--tick); }
+input[type=checkbox]:disabled { opacity: .45; cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+input[type=number]:focus-visible, select:focus-visible, textarea:focus-visible { outline: none; }
+details { margin-top: 4px; }
+summary { cursor: pointer; color: var(--accent); list-style: none; display: inline-flex; align-items: center; gap: 2px; padding: 4px 0; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: ""; flex: none; width: 16px; height: 16px; background: var(--chevron) center / 16px 16px no-repeat; transform: rotate(-90deg); }
+details[open] > summary::before { transform: none; }
+.note { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+.callout, .head { font-size: 12.5px; margin: 8px 0 0; padding: 7px 10px; background: var(--bg2); border-radius: 4px; }
+.callout.warn { background: var(--warn-bg); box-shadow: inset 3px 0 0 var(--warn); }
+.pipe { margin: 0 0 8px; padding: 8px 10px; border-radius: 4px; background: var(--bad-bg); box-shadow: inset 3px 0 0 var(--bad); font-size: 12.5px; }
+.pipe button { margin-left: 6px; }
+.lastrun { margin: 0 0 8px; padding: 7px 10px; border-radius: 4px; background: var(--bg2); font-size: 12.5px; }
 .lastrun.none { color: var(--muted); }
-h1 .build { font-weight: 400; font-size: 11px; color: var(--muted); }
-.extras-h { margin: 14px 0 8px; font-size: 14px; }
-.scope { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 0 0 6px; }
-.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
-.seg button { border: 0; background: none; color: var(--fg); padding: 4px 12px; font: inherit; cursor: pointer; }
-.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-fg); }
-.scope select { width: auto; min-width: 140px; max-width: 220px; }
-button.small { padding: 3px 8px; font-size: 12px; }
+.lastrun .runmore { border: 0; padding: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; white-space: nowrap; }
+.lastrun .runmore:hover { text-decoration: underline; }
+.scope { display: flex; align-items: center; }
+.seg { display: inline-flex; height: 22px; border-radius: 11px; background: var(--pill); }
+.seg button { border: 0; border-radius: 11px; background: none; color: var(--pill-fg); padding: 0 10px; font: 13px/22px var(--font); cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--fill); color: var(--accent-fg); }
+.objrow { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; }
+.objrow select { width: auto; flex: 1 1 auto; min-width: 0; max-width: 260px; }
 #scopeNote { margin: 0 0 8px; }
 .row.own { box-shadow: inset 3px 0 0 var(--accent); padding-left: 8px; }
-details.help { margin: 0 0 10px; } details.help > summary { font-weight: 600; margin-bottom: 8px; }
-#tab-tool iframe { display: block; width: 100%; border: 0; border-radius: 8px; background: var(--bg); }
+.row.dim { opacity: .5; }
+details.help { margin: 2px 0 10px; } details.help > summary { font-weight: 600; margin-bottom: 4px; }
+#tab-tool iframe { display: block; width: 100%; border: 0; background: var(--bg); }
 .mode .tag { float: right; font-size: 10.5px; color: var(--accent); }
-.head { font-size: 12px; margin-top: 6px; padding: 6px 8px; background: var(--soft); border-radius: 6px; }
 .msgs { font-size: 12px; white-space: pre-wrap; color: var(--muted); max-height: 180px; overflow: auto; }
 ol.steps { margin: 4px 0 8px; padding-left: 20px; } ol.steps li { margin: 2px 0; }
-table.mods { width: 100%; border-collapse: collapse; font-size: 12px; }
-table.mods td { border-top: 1px solid var(--border); padding: 4px 4px; vertical-align: top; }
+table.mods { width: calc(100% - 22px); border-collapse: collapse; font-size: 12px; }
+table.mods td { border-top: 1px solid var(--rule); padding: 4px 4px; vertical-align: top; }
 table.mods code { font-size: 12px; word-break: break-word; }
-table.mods button { font-size: 11px; padding: 2px 6px; }
-.card-h { display: flex; align-items: baseline; gap: 8px; } .card-h .avail { color: var(--muted); font-size: 12px; }
-footer { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 8px; align-items: center; padding: 8px 14px;
+.card-h { display: flex; align-items: center; gap: 8px; margin: 12px 0 4px; } .card-h h2 { margin: 0; flex: none; }
+.card-h .avail { color: var(--muted); font-size: 12px; min-width: 0; }
+footer { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 10px; align-items: center; padding: 8px 12px;
   box-sizing: border-box; height: 49px;  /* the same bar on every tab, the Cut planes tab too */
-  background: var(--bg); border-top: 1px solid var(--border); }
-button.primary { background: var(--accent); color: var(--accent-fg); border: 1px solid var(--accent); border-radius: 5px; padding: 6px 14px; font: inherit; cursor: pointer; }
-button.plain { background: none; color: var(--fg); border: 1px solid var(--border); border-radius: 5px; padding: 6px 10px; font: inherit; cursor: pointer; }
+  background: var(--bg); border-top: 1px solid var(--rule); }
+/* Orca's buttons: the main one teal, the others grey; small ones round */
+button.primary, button.plain { height: 32px; min-width: 74px; padding: 0 14px; border: 0; border-radius: 4px; font: 14px var(--font); cursor: pointer; }
+button.primary { background: var(--fill); color: var(--accent-fg); } button.primary:hover { background: var(--fill-h); }
+button.plain { background: var(--btn); color: var(--fg); } button.plain:hover { background: var(--btn-h); }
+button.primary:disabled, button.plain:disabled { opacity: .5; cursor: default; }
+button.small, .pipe button, table.mods button { height: 24px; min-width: 0; padding: 0 11px; border-radius: 12px; font-size: 13px; }
+#applyRaw { margin-top: 6px; }
 #status, #toolStatus { flex: 1; font-size: 12px; line-height: 1.3; min-width: 0; } #status.bad, #toolStatus.bad { color: var(--bad); }
 #status.ok, #toolStatus.ok { color: var(--ok); }
 /* the Cut planes tab: the same Save bar, its Save and status the tool's */
@@ -12349,84 +19141,123 @@ button.plain { background: none; color: var(--fg); border: 1px solid var(--borde
 body.tool-open #toolSave { display: inline-block; }
 footer button { height: 32px; box-sizing: border-box; } body.tool-open #toolStatus { display: block; }
 body.tool-open main { padding-bottom: 56px; }
+/* the pictures */
 .preview { width: 100%; max-width: 340px; height: auto; display: block; border-radius: 8px; background: var(--pv-bot); border: 1px solid var(--line2); }
-.legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; color: var(--muted); margin: 6px 0 2px; }
-.sw { display: inline-block; width: 16px; height: 6px; border-radius: 3px; vertical-align: middle; margin-right: 5px; }
-.sw.dash { height: 0; border-radius: 0; border-top: 2px dashed; }
 .g-bg0 { stop-color: var(--pv-top); } .g-bg1 { stop-color: var(--pv-bot); }
 .g-bed0 { stop-color: var(--bed-top); } .g-bed1 { stop-color: var(--bed-bot); }
 .g-sh0 { stop-color: #000; stop-opacity: .26; } .g-sh1 { stop-color: #000; stop-opacity: 0; }
-.g-env0 { stop-color: var(--accent); stop-opacity: .30; } .g-env1 { stop-color: var(--accent); stop-opacity: .07; }
-.pv-part { fill: var(--part-fill); }
-.pv-outline { fill: none; stroke: var(--outline); stroke-width: 1.1; stroke-linejoin: round; }
-.bd { fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.bd-p { stroke: var(--bead); } .bd-n { stroke: var(--bead-np); } .bd-s { stroke: var(--bead-shell); }
-.hl { fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.hl-p { stroke: var(--bead-hi); } .hl-n { stroke: var(--bead-np-hi); } .hl-s { stroke: var(--bead-shell-hi); }
-.pv-iron { fill: none; stroke: var(--bead-shell); stroke-width: 1.3; stroke-dasharray: 3 2.5; stroke-linecap: round; }
-.pv-cut { fill: none; stroke: var(--warn); stroke-width: 1.8; stroke-dasharray: 6 4; stroke-linecap: round; }
+.g-env0 { stop-color: var(--pv-accent); stop-opacity: .30; } .g-env1 { stop-color: var(--pv-accent); stop-opacity: .07; }
+.pv-cut { fill: none; stroke: var(--pv-warn); stroke-width: 1.8; stroke-dasharray: 6 4; stroke-linecap: round; }
 .pv-bedline { stroke: #fff; stroke-opacity: .35; stroke-width: 1; }
-.pv-sup { fill: none; stroke: var(--bead); stroke-opacity: .7; stroke-width: 1.2; stroke-dasharray: 1.5 2.5; }
 .pill rect { fill: var(--pill-bg); stroke: var(--line); stroke-width: 1; }
-.pill text { fill: var(--fg); font-size: 10px; font-weight: 550; }
-.pv-mark { stroke: var(--fg); stroke-opacity: .45; stroke-width: 1; stroke-dasharray: 2 2.5; fill: none; }
-.pv-arrow { stroke: var(--warn); stroke-width: 2; fill: none; stroke-linecap: round; }
-.pv-arrowhead { fill: var(--warn); }
-.pv-env { stroke: var(--accent); stroke-width: 1.4; stroke-linejoin: round; }
-.pv-allow { stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 1.5 3.5; stroke-linecap: round; fill: none; }
-.pv-arc { fill: none; stroke: var(--fg); stroke-opacity: .55; stroke-width: 1.1; }
-.pv-gantry { stroke: var(--warn); stroke-width: 2.2; stroke-dasharray: 8 4; stroke-linecap: round; }
-.pv-side { fill: var(--muted); font-size: 10.5px; font-weight: 600; }
+.pill text { fill: var(--pv-fg); font-size: 10px; font-weight: 550; }
+.pv-env { stroke: var(--pv-accent); stroke-width: 1.4; stroke-linejoin: round; }
+.pv-allow { stroke: var(--pv-accent); stroke-width: 1.5; stroke-dasharray: 1.5 3.5; stroke-linecap: round; fill: none; }
+.pv-arc { fill: none; stroke: var(--pv-fg); stroke-opacity: .55; stroke-width: 1.1; }
+.pv-gantry { stroke: var(--pv-warn); stroke-width: 2.2; stroke-dasharray: 8 4; stroke-linecap: round; }
+.pv-side { fill: var(--pv-muted); font-size: 10.5px; font-weight: 600; }
+.pv-axis { fill: none; stroke-width: 2; stroke-linecap: round; }
+.pv-ax-x { stroke: #e0524a; } .pv-ax-y { stroke: #3c9a48; }
+text.pv-ax-x, path.pv-eye.pv-ax-x { fill: #e0524a; stroke: none; } text.pv-ax-y, path.pv-eye.pv-ax-y { fill: #3c9a48; stroke: none; }
+.pv-axname { font-size: 10px; font-weight: 700; }
+.pv-inset-bed { fill: var(--bed-top); stroke: var(--bed-bot); stroke-width: 1; }
+.pv-inset-tip { fill: var(--brass); stroke: var(--metal-edge); stroke-width: .8; }
+.pv-beam { fill: var(--sink); stroke: var(--pv-warn); stroke-width: 1.4; }
+.he-plate { fill: var(--sink); stroke: var(--metal-edge); stroke-width: .8; opacity: .85; }
 .he-sink { fill: var(--sink); stroke: var(--metal-edge); stroke-width: .8; }
 .he-fin { stroke: var(--metal-edge); stroke-width: .9; opacity: .7; }
 .he-metal { fill: var(--sink); stroke: var(--metal-edge); stroke-width: .8; }
 .he-sock { fill: var(--sock); stroke: var(--metal-edge); stroke-width: .8; }
 .he-brass, .he-tip { fill: var(--brass); stroke: var(--metal-edge); stroke-width: .8; }
 svg text { font-family: var(--orca-font, system-ui, sans-serif); }
-.tool-h { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; } .tool-ic { width: 40px; height: 40px; flex: none; }
-.ic-base { fill: var(--bead); } .ic-part { fill: var(--bead-np); } .ic-plane { stroke: var(--warn); stroke-width: 2.4; stroke-dasharray: 4 3; stroke-linecap: round; }
-@media (max-width: 460px) { .figure { grid-template-columns: minmax(0, 1fr); } .row { grid-template-columns: minmax(0, 1fr) 96px; } }
-</style></head>
+@media (max-width: 460px) { .figure { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 380px) { .row { grid-template-columns: minmax(0, 1fr) 110px; } }
+/* Orca's section icons (OrcaSlicer resources/images, AGPL-3.0) */
+[data-icon="process"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='1.375 7 0.5 7.5 7.5 11.5 14.5 7.5 13.625 7' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolygon points='14.5 4.5 7.5 8.5 0.5 4.5 7.5 0.5 14.5 4.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='1.375 10 0.5 10.5 7.5 14.5 14.5 10.5 13.625 10' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="layers"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M2.5.5H.5m2,14H.5m1-1V1.5' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cpath d='M.5,16.5h16m0-3h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,13.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,9.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,5.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,1.5Z' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="contour"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cline x1='2.5' y1='14.5' x2='16.5' y2='14.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='2.5' y1='16.5' x2='16.5' y2='16.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='12.5' x2='2.67' y2='12.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='10.5' x2='3.19' y2='10.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='4.11' y1='8.5' x2='16.5' y2='8.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='6.5' x2='5.56' y2='6.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='7.87' y1='4.5' x2='16.5' y2='4.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='12.92' y1='2.5' x2='16.5' y2='2.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cpath d='M.5,16.5v-2C.5,6.77,6.77.5,14.5.5h2' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3C/svg%3E"); }
+/* the owner's picks, drawn in Orca's icon style (18 units, 1 px lines, grey with teal): Cut planes a box cut by a
+   slanted dashed plane, Curved bottoms a vault whose shells follow the arch, Waves three waves in a frame */
+[data-icon="waves"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M1.5,.5h14a1,1,0,0,1,1,1v14a1,1,0,0,1-1,1H1.5a1,1,0,0,1-1-1V1.5A1,1,0,0,1,1.5.5Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M0.5,4.5c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M0.5,8.5c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M0.5,12.5c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="bridge"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M13.5,7.5v9h3V1.5a1,1,0,0,0-1-1H1.5a1,1,0,0,0-1,1v15h3v-9' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='3.5' y1='3.5' x2='3.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='5.5' y1='3.5' x2='5.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='7.5' y1='3.5' x2='7.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='9.5' y1='3.5' x2='9.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='11.5' y1='3.5' x2='11.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='13.5' y1='3.5' x2='13.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='3.5' y1='3.5' x2='13.5' y2='3.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='3.5' y1='7.5' x2='13.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="head"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='7' y='10' width='3' height='1' style='fill:%23009688'/%3E%3Crect x='7' y='16' width='3' height='1' style='fill:%23009688'/%3E%3Crect x='8' y='11' width='1' height='5' style='fill:%23009688'/%3E%3Cline x1='0.5' y1='3.5' x2='5.5' y2='3.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cline x1='11.5' y1='3.5' x2='16.5' y2='3.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Crect x='5.5' y='0.5' width='6' height='7' rx='1' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Ccircle cx='8.5' cy='4.5' r='1' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='7.5 7.5 8.5 8.5 8.5 8.5 9.5 7.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='0.5' y1='16.5' x2='5.5' y2='16.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cline x1='11.5' y1='16.5' x2='16.5' y2='16.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="bottoms"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M.5,16.5V1.5a1,1,0,0,1,1-1h14a1,1,0,0,1,1,1v15h-3v-3a5,5,0,0,0-10,0v3Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M3.5,11.5a5,5,0,0,1,10,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M3.5,9.5a5,5,0,0,1,10,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M3.5,4.5h10M3.5,2.5h10' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="cut"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M1.5,.5h14a1,1,0,0,1,1,1v14a1,1,0,0,1-1,1H1.5a1,1,0,0,1-1-1V1.5A1,1,0,0,1,1.5.5Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M.5,13.5 16.5,5.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2.6 2.2'/%3E%3C/svg%3E"); }
+[data-icon="object"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cline x1='16.5' y1='13.5' x2='14.5' y2='13.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cline x1='11.5' y1='13.5' x2='0.5' y2='13.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Crect x='11.5' y='10.5' width='3' height='6' rx='1' transform='translate(26 27) rotate(-180)' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='0.5' y1='3.5' x2='2.5' y2='3.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cline x1='5.5' y1='3.5' x2='16.5' y2='3.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Crect x='2.5' y='0.5' width='3' height='6' rx='1' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="support"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M2.5,4.5v10m2-10v10m2-10H.5v10h6Z' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M16.5,1.5v12a1,1,0,0,1-1,1h-4v-9a1,1,0,0,0-1-1H.5v-3a1,1,0,0,1,1-1h14A1,1,0,0,1,16.5,1.5Zm-16,15h16' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="limits"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cline x1='6.5' y1='1.5' x2='8.5' y2='0.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='10.5' y1='1.5' x2='8.5' y2='0.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='10.5' y1='1.5' x2='8.5' y2='2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='6.5' y1='1.5' x2='8.5' y2='2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='10.5' y1='4.5' x2='8.5' y2='5.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='6.5' y1='4.5' x2='8.5' y2='5.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='6.5' y1='1.5' x2='6.5' y2='4.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='10.5' y1='1.5' x2='10.5' y2='4.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='8.5' y1='2.5' x2='8.5' y2='5.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='8.5' y1='8.5' x2='8.5' y2='14.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='12.567 4.533 14.5 5.5 14.5 11.5 8.5 14.5 2.5 11.5 2.5 5.5 4.5 4.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='12.5 2.5 16.5 4.5 16.5 12.5 8.5 16.5 0.5 12.5 0.5 11.5 0.5 4.5 4.5 2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='2.5 5.5 8.5 8.5 14.5 5.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="info"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='0.5' y='0.5' width='16' height='16' rx='1' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M6.5,2.5h8m-8,2h4m-4,3h8m-8,2h4m-4,5h4m-4-2h8' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cpath d='M3.5,4.5h0a1,1,0,0,1-1-1h0a1,1,0,0,1,1-1h0a1,1,0,0,1,1,1h0A1,1,0,0,1,3.5,4.5Zm1,4h0a1,1,0,0,0-1-1h0a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h0A1,1,0,0,0,4.5,8.5Zm0,5h0a1,1,0,0,0-1-1h0a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h0A1,1,0,0,0,4.5,13.5Z' style='fill:none;stroke:%23009688;stroke-miterlimit:10'/%3E%3C/svg%3E"); }
+[data-icon="json"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cline x1='9.5' y1='3.5' x2='7.5' y2='13.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='12.5 12.5 16.5 8.5 12.5 4.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='4.5 4.5 0.5 8.5 4.5 12.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M.5,13.5v2a1,1,0,0,0,1,1h14a1,1,0,0,0,1-1v-2' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M16.5,3.5v-2a1,1,0,0,0-1-1H1.5a1,1,0,0,0-1,1v2' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="extras"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M2.21,9.77c1.38.44,3.46.73,5.79.73,4.14,0,7.5-.9,7.5-2s-3.36-2-7.5-2S.5,7.4.5,8.5c0,.48.64.93,1.71,1.27' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round;stroke-width:.8px;'/%3E%3Ccircle cx='1.5' cy='8.5' r='1' style='fill:%23009688;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;'/%3E%3Cpath d='M12,12.88c-.3-1.41-1.1-3.36-2.26-5.38C7.66,3.91,5.21,1.45,4.25,2c-.96.55-.05,3.91,2.02,7.5s4.53,6.05,5.48,5.5c.42-.24.48-1.02.25-2.12' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round;stroke-width:.8px;'/%3E%3Ccircle cx='11.25' cy='14.13' r='1' style='fill:%23009688;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;'/%3E%3Cpath d='M9.79,2.85c-1.07.97-2.36,2.63-3.52,4.65-2.07,3.59-2.97,6.94-2.02,7.5.95.56,3.41-1.91,5.48-5.5s2.97-6.94,2.02-7.5c-.42-.24-1.12.09-1.96.85' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round;stroke-width:.8px;'/%3E%3Ccircle cx='11.25' cy='2.87' r='1' style='fill:%23009688;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;'/%3E%3C/svg%3E"); }
+/* (R105) the dropdowns keep Orca's arrow and square corners even if Orca's own sheet for plugin pages (its "select"
+   rule) comes after this one under another name */
+:root select { appearance: none; -webkit-appearance: none; border-radius: 0; padding-left: 24px; background-color: var(--bg);
+  background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
+:root select:hover, :root select:focus { border-color: var(--accent); }
+</style>
+<script>
+// (R105) Orca adds a sheet of its own to a plugin's docked panel (<style id="orca-plugin-defaults">: inputs, dropdowns
+// and buttons padded, on its background, with rounded corners), and it can land after this page's styles and win:
+// it took the arrow off every dropdown (Orca 2.5.4) and made the toggle boxes 18 x 15 (R103). This page styles all of
+// that itself, so the sheet is switched off wherever and whenever it lands.
+(function () {
+  function off() { var s = document.getElementById("orca-plugin-defaults"); if (s && s.media !== "not all") s.media = "not all"; }
+  off();
+  if (window.MutationObserver) new MutationObserver(off).observe(document.documentElement, {childList: true, subtree: true});
+  document.addEventListener("DOMContentLoaded", off);
+})();
+</script></head>
 <body>
 <main>
-  <h1>Non-planar settings <span class="build" id="build"></span></h1>
-  <p class="sub" id="where"></p>
-  <p class="lastrun" id="lastRun" hidden></p>
-  <div class="pipe" id="pipe" role="alert" hidden>Orca isn't running Non-planar when it slices: it isn't selected in this process preset (Process → Others → Slicing pipeline plugin, shown in Advanced mode). Saving selects it, or: <button type="button" class="primary" id="pipeSelect">Select it</button></div>
-  <div class="scope" id="scopeBar">
-    <div class="seg" role="group" aria-label="Settings for"><button type="button" data-scope="global">Global</button><button type="button" data-scope="object">Object</button></div>
+  <div class="band"><h1 data-icon="process">Non-planar settings</h1>
+    <div class="scope" id="scopeBar">
+      <div class="seg" role="group" aria-label="Settings for"><button type="button" data-scope="global">Global</button><button type="button" data-scope="object">Object</button></div>
+    </div><span class="build" id="build"></span></div>
+  <div class="objrow" id="objRow" hidden>
     <select id="scopeObj" aria-label="Object" hidden></select>
     <button type="button" class="plain small" id="scopeReset" hidden>Reset to global</button>
   </div>
+  <p class="sub" id="where"></p>
+  <p class="lastrun" id="lastRun" hidden></p>
+  <div class="pipe" id="pipe" role="alert" hidden>Orca isn't running Non-planar when it slices: it isn't selected in this process preset (Process → Others → Slicing pipeline plugin, shown in Advanced mode). Saving selects it, or: <button type="button" class="primary" id="pipeSelect">Select it</button></div>
   <p class="note" id="scopeNote" hidden></p>
   <nav class="tabs" role="tablist" aria-label="Settings">
     <button role="tab" data-tab="layers" aria-selected="true">Layers</button>
-    <button role="tab" data-tab="head" aria-selected="false">Print head</button>
     <button role="tab" data-tab="tool" aria-selected="false" id="toolTabBtn">Cut planes</button>
+    <button role="tab" data-tab="head" aria-selected="false">Print head</button>
     <button role="tab" data-tab="advanced" aria-selected="false">Advanced</button>
   </nav>
 
   <div class="tab" id="tab-layers" role="tabpanel">
+    <section class="box"><h2 data-icon="layers">Layer shape</h2>
     <p class="intro">Pick how the layers are shaped. Its settings show up once you pick one.</p>
-    <div class="modes" id="modes" role="group" aria-label="Mode"></div>
+    <div class="modes" id="modes" role="group" aria-label="Mode"></div></section>
     <div id="modeBox">
+      <section class="box" id="modeSec"><h2 data-icon="extras" id="modeTitle"></h2>
       <p class="cap" id="modeCap"></p>
-      <div id="modeFields"></div><details id="moreBox"><summary>More settings</summary><div id="moreFields"></div></details>
+      <div class="xfig" id="ohFig" hidden><div><svg id="pvOverhangs" class="preview outline" viewBox="0 0 150 75" role="img" aria-label="Arcs or waves, seen from above"></svg>
+        <p class="cap" id="ohCap"></p></div></div>
+      <div id="modeFields"></div><details id="moreBox"><summary>More settings</summary><div id="moreFields"></div></details></section>
+      <section class="box" id="contourBox"><h2 data-icon="contour">Z contouring</h2>
+        <p class="cap">Where a layer meets the part's real top at an angle, its top surface ends in small steps. With this on,
+          top-surface points move up or down within their layer to the real top. Orca's own Z contouring (Quality) smooths flat
+          layers only: in these layers the plugin prints its moves at their layer.</p>
+        <div id="contourFields"></div></section>
       <p class="callout" id="modeTip"></p>
       <p class="note" id="planesNote"></p>
     </div>
     <div id="extrasBox" hidden>
-      <h2 class="extras-h">Extras</h2>
-    <section class="box"><div class="card-h"><h2>Curved bottoms</h2><span class="avail">also with Curved tops</span></div>
-      <div class="xfig"><div><svg id="pvBottoms" class="preview" viewBox="0 0 300 150" role="img" aria-label="Curved bottoms"></svg>
+    <section class="box"><div class="card-h"><h2 data-icon="bottoms">Curved bottoms</h2><span class="avail">also with Curved tops, Helical</span></div>
+      <div class="xfig"><div><svg id="pvBottoms" class="preview outline" viewBox="0 0 150 75" role="img" aria-label="Curved bottoms"></svg>
         <p class="cap">The first shells over a gently curved underside on support (a vault, a lid) follow it instead of flat steps. Needs supports: Enable support in Orca.</p></div>
-        <div id="bottomFields"></div></div></section>
-    <section class="box"><div class="card-h"><h2>Waves</h2><span class="avail">top shells and infill also with Curved tops</span></div>
-      <div class="xfig"><div><svg id="pvWaves" class="preview" viewBox="0 0 300 150" role="img" aria-label="Waves"></svg>
+        <div><div id="bottomFields"></div>
+        <p class="note" id="ifaceNote" hidden>Curved support interface: only under curved bottom shells. Set Curved bottom shells to Automatic (with Enable support on in Orca) to use it.</p></div></div></section>
+    <section class="box"><div class="card-h"><h2 data-icon="waves">Waves</h2><span class="avail">top shells and infill also with Curved tops, Helical</span></div>
+      <div class="xfig"><div><svg id="pvWaves" class="preview outline" viewBox="0 0 150 75" role="img" aria-label="Waves"></svg>
         <p class="cap" id="wavesCap"></p></div>
         <div id="waveFields"></div></div></section>
-    <section class="box"><div class="card-h"><h2>Catenary bridges</h2><span class="avail">also with Curved tops</span></div>
-      <div class="xfig"><div><svg id="pvBridges" class="preview" viewBox="0 0 300 150" role="img" aria-label="Catenary bridges"></svg>
+    <section class="box"><div class="card-h"><h2 data-icon="bridge">Catenary bridges</h2><span class="avail">also with Curved tops, Helical</span></div>
+      <div class="xfig"><div><svg id="pvBridges" class="preview outline" viewBox="0 0 150 75" role="img" aria-label="Catenary bridges"></svg>
         <p class="cap">Bridge lines are laid along the curve they sag into anyway, anchored at both ends; the layer above gets more plastic over the dip.</p></div>
         <div id="bridgeFields"></div></div></section>
     </div>
@@ -12434,23 +19265,22 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   </div>
 
   <div class="tab" id="tab-head" role="tabpanel" hidden>
-    <section class="box"><h2>Measure your print head</h2>
+    <section class="box"><h2 data-icon="head">Measure your print head</h2>
       <p class="intro">With the nozzle touching the bed, hold a straight edge against the nozzle tip. On each side, find the steepest
         line that still clears the heater block, sock, fan duct and anything else, and read its angle from the bed
         (90° = flush with the nozzle). Every mode is checked against this shape.</p>
       <div class="figure"><div><svg id="headX" class="preview" viewBox="0 0 240 150" role="img" aria-label="Front view of the head"></svg><p class="cap">From the front: left (−X) and right (+X)</p></div>
-        <div><svg id="headY" class="preview" viewBox="0 0 240 150" role="img" aria-label="Side view of the head"></svg><p class="cap">From the side: front (−Y) and back (+Y)</p></div></div>
+        <div><svg id="headY" class="preview" viewBox="0 0 240 150" role="img" aria-label="Side view of the head"></svg><p class="cap">From the right side: front (−Y) and back (+Y)</p></div></div>
     </section>
-    <section class="box"><div id="headFields"></div>
+    <section class="box"><h2 data-icon="limits">Clearance</h2><div id="headFields"></div>
       <details id="sidesBox"><summary>One angle per side</summary><div id="sideFields"></div></details>
       <div class="head" id="headSummary">Measure with the nozzle on the bed: the steepest line from the tip that clears the head on each side.</div></section>
   </div>
 
   <div class="tab" id="tab-tool" role="tabpanel" hidden>
     <details class="help" id="toolHelp"><summary>Explanation: cut planes and settings for one object</summary>
-    <section class="box"><div class="tool-h"><svg viewBox="0 0 40 40" aria-hidden="true" class="tool-ic"><rect x="11" y="22" width="14" height="13" rx="2" class="ic-base"/>
-        <path d="M13 22l6-14h7l-6 14z" class="ic-part"/><path d="M4 23l32-4" class="ic-plane"/></svg><h2>Cut planes tool</h2></div><p class="intro">Tilted layers where you want them: a plane through the part, and everything above it leans.</p>
-      <div class="figure"><div><svg id="pvPlanes" class="preview" viewBox="0 0 300 170" role="img" aria-label="A cut plane"></svg>
+    <section class="box"><h2 data-icon="cut">Cut planes tool</h2><p class="intro">Tilted layers where you want them: a plane through the part, and everything above it leans.</p>
+      <div class="figure"><div><svg id="pvPlanes" class="preview outline" viewBox="0 0 240 136" role="img" aria-label="A cut plane"></svg>
         <p class="cap">Everything above a plane prints in its own tilted layers, after the part below.</p></div>
         <div><ol class="steps">
           <li>Use the tool below (or press <b>Space</b> in the 3D view and run <b>Cut planes</b> for a panel of its own).</li>
@@ -12468,7 +19298,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
         unless the mode is Off or an <code>np:</code> modifier on the object says otherwise.</p>
       <p class="note" id="guidePlanes"></p>
     </section>
-    <section class="box"><h2>Settings for one object</h2>
+    <section class="box"><h2 data-icon="object">Settings for one object</h2>
       <p class="intro">The easy way: switch <b>Global / Object</b> at the top of this window to <b>Object</b>, pick the object
         and change what you want, then <b>Save</b>. Only what you change is its own (marked); the rest follows Global, and
         <b>Reset to global</b> clears it. Settings are kept by object name, so objects that share a name share them.</p>
@@ -12484,16 +19314,41 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   </div>
 
   <div class="tab" id="tab-advanced" role="tabpanel" hidden>
-    <section class="box"><h2>Supports with tilted layers</h2><div id="supportFields"></div></section>
-    <section class="box"><h2>Limits and travel</h2><div id="limitFields"></div></section>
-    <section class="box"><h2>Messages</h2><div class="msgs" id="msgs">No messages yet.</div></section>
-    <section class="box"><h2>All settings as JSON</h2>
+    <section class="box"><h2 data-icon="support">Supports with tilted layers</h2><div id="supportFields"></div></section>
+    <section class="box"><h2 data-icon="limits">Limits and travel</h2><div id="limitFields"></div></section>
+    <section class="box"><h2 data-icon="info">Messages</h2><div class="msgs" id="msgs">No messages yet.</div></section>
+    <section class="box"><h2 data-icon="json">All settings as JSON</h2>
       <p class="note">For copying settings between computers, or for anything the form doesn't show.</p>
       <textarea id="raw" spellcheck="false" aria-label="All settings as JSON"></textarea>
       <button class="plain" id="applyRaw">Apply JSON</button></section>
   </div>
 </main>
 <footer><button class="primary" id="save">Save</button><button class="primary" id="toolSave" disabled>Save</button><button class="plain" id="defaults">Restore defaults</button><span id="status" role="status"></span><span id="toolStatus" role="status"></span></footer>
+<script>
+// The toggle boxes sit on whole device pixels. At a fractional screen scale (Windows 125 / 150 / 175 %) a 15 px box is
+// 18.75 device pixels and its place is rarely a whole pixel, so its edges blur unevenly: not a perfect square, as
+// Orca's. The size is a whole number of device pixels (15 CSS px, or 16 where that is whole) and each box is
+// nudged onto the pixel grid (position: relative; left / top), again whenever the page changes or scrolls.
+(function () {
+  var root = document.documentElement, queued = false;
+  function snap() {
+    queued = false;
+    var r = window.devicePixelRatio || 1, S = 15, best = 9, c, e;
+    [15, 16, 14, 17, 13, 18].forEach(function (k) { e = Math.abs(k * r - Math.round(k * r)); if (e < best - 1e-9) { best = e; S = k; } });
+    root.style.setProperty("--cb", S + "px");
+    var all = [].slice.call(document.querySelectorAll("input[type=checkbox]")), rects = [];
+    all.forEach(function (el) { el.style.left = el.style.top = "0px"; });
+    all.forEach(function (el) { rects.push(el.offsetParent ? el.getBoundingClientRect() : null); });
+    all.forEach(function (el, i) { var b = rects[i]; if (!b) return;
+      el.style.left = ((Math.round(b.left * r) - b.left * r) / r) + "px"; el.style.top = ((Math.round(b.top * r) - b.top * r) / r) + "px"; });
+  }
+  function later() { if (!queued) { queued = true; requestAnimationFrame(snap); } }
+  window.addEventListener("resize", later); window.addEventListener("scroll", later, true); window.addEventListener("load", later);
+  document.addEventListener("DOMContentLoaded", function () {
+    snap(); new MutationObserver(later).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "open"] });
+  });
+})();
+</script>
 <script id="boot" type="application/json">__BOOT__</script>
 <script>
 (function () {
@@ -12505,44 +19360,89 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     ["curved_tops", "Curved tops", "Top shells follow sloped and curved tops."],
     ["tilted", "Tilted layers", "Overhangs: cut planes, or the whole part tilts."],
     ["conical", "Conical", "Cone layers for mushrooms and domes."],
+    ["spherical", "Spherical", "Dome or bowl layers, level in the middle."],
     ["conformal", "Conformal", "Layers morph into the top surface."],
+    ["helical", "Helical", "Walls spiral up: no seam line."],
+    ["overhangs", "Overhangs", "Wide or shallow overhangs without support."],
     ["planar", "Flat + extras", "Flat layers; waves, bottoms, bridges."]];
   var CAPS = {
     curved_tops: "Flat layers up to the top, then shells that follow sloped and curved tops (up to the steepest slope). Good for domes, gentle slopes, lids.",
     tilted: "Above a cut plane the layers lean with the part, so overhangs print without support. Place planes with the Cut planes tool (the Cut planes tab).",
     conical: "Layers are cones: outward for mushrooms and flared rims, inward for a dome closing over a cavity.",
-    conformal: "Layers morph from flat at the bottom into the shape of the top, so every layer follows it a little more.",
+    spherical: "Layers are caps of a sphere: a dome (highest in the middle) for mushroom caps, bells and lamp shades, or a bowl for the closing top of a hollow dome. Level in the middle, leaning more towards the edge, never more than the steepest slope.",
+    conformal: "Layers morph from flat at the bottom into the shape of the top, so every layer follows it a little more. Each top (walls and drops part them) is followed on its own level; flat tops stay flat.",
+    helical: "Flat layers, with walls that wind up the part like a spring: each loop rises one layer and goes on where the last ended, so there is no seam step. Single wall (standard): Orca's Spiral vase, one wall. Off: woven walls: every wall spirals and the nozzle steps through them, inward on one layer and back out on the next, so the outer wall never stops; infill and the top print flat, as Orca slices them.",
+    overhangs: "Flat layers. No support needed.",
     planar: "Orca's flat layers, with the extras below: curved bottoms, waves, catenary bridges."};
   var TIPS = {
     curved_tops: "Curved tops leave the rest of the part as Orca slices it. The steepest slope your head clears is on the Print head tab.",
     tilted: "Tilted layers come out thicker than your layer height (stock Orca only makes layers up to the part's real height): the plugin tells you which layer height to set.",
     conical: "Conical layers come out thicker towards the edge; the plugin tells you which layer height to set.",
+    spherical: "Like cones, but no point in the middle. Radius 0 picks the sphere that reaches the steepest slope right at the part's edge; layers come out thicker towards the edge and the plugin tells you which layer height to set.",
     conformal: "Steeper than the steepest layer slope the layers can't follow the top and it ends in steps (the plugin says so); Finish with curved top shells lays shells over the real top there.",
-    planar: "Turn on the extras you want below. Curved bottoms need supports: turn on Enable support in Orca (Support tab); they print on the support under a curved underside. Waves need no support, and catenary bridges are for bridges over air. Curved bottoms, top-shell and infill waves and bridges also work with Curved tops."};
+    planar: "Turn on the extras you want below. Curved bottoms need supports: turn on Enable support in Orca (Support tab); they print on the support under a curved underside. Waves need no support, and catenary bridges are for bridges over air. Curved bottoms, top-shell and infill waves and bridges also work with Curved tops and Helical.",
+    overhangs: "Turn Support off (with it on, Orca's support holds the overhangs and none are printed this way). The lines cool in the air: the plugin turns the part fan to full for them (Part fan) and back to Orca's after them; print slower if they droop. The layer above bridges over them. An overhang with no supported edge to start from (floating in the air) is left to Orca. Curved layers print the skin by height, a little before each flat layer; an underside that falls away from its edge (an umbrella) or is held at two sides (a bridge) is left to Orca.",
+    helical: "Single wall: Orca's Spiral vase done by the plugin, no retraction or lift at the layer changes, without switching Orca's setting (with Orca's own Spiral vase on, the plugin leaves the object to Orca). Woven walls: Orca's Seam position picks where the walls change lanes (Aligned keeps it in one place). Both need the object to print alone in its layers (one object, or Print sequence: By object); beside other objects only the outer wall spirals (set the seam to Aligned). Curved bottoms, top-shell and infill waves and bridges set under Flat + extras also work here."};
   // [key, label, kind, help, min, max, step, options]
   var F = {
-    curved_tops: [["curved_tops.shells", "Curved shells", "int", "How many shells follow the top. They are the top of Orca's top skin there: with fewer shells than Top shell layers the rest stays solid under them.", 1, 8, 1],
-      ["curved_tops.max_angle", "Steepest slope (°)", "num", "Steeper tops stay flat (Orca's steps).", 1, 80, 1]],
-    curved_tops_more: [["curved_tops.min_angle", "Flattest slope (°)", "num", "Flatter tops stay as Orca prints them.", 0, 30, 0.5], ["curved_tops.min_area", "Smallest area (mm²)", "num", "", 0, 10000, 1],
-      ["curved_tops.top_pattern", "Top pattern", "sel", "auto: a spiral on round tops, else lines.", 0, 0, 0, ["auto", "lines", "concentric", "spiral"]], ["curved_tops.fill_angle", "Fill angle (°)", "num", "", 0, 180, 1],
-      ["curved_tops.perimeters", "Shell perimeters", "int", "", 0, 5, 1], ["curved_tops.line_width", "Line width (mm)", "num", "0: Orca's top surface width.", 0, 2, 0.01],
+    curved_tops: [["curved_tops.shells", "Curved top shells", "int", "How many shells follow the top. They are the top of Orca's top skin there: with fewer shells than Top shell layers the rest stays solid under them.", 1, 8, 1],
+      ["curved_tops.max_angle", "Steepest top shell (°)", "num", "Steeper tops stay flat (Orca's steps).", 1, 80, 1]],
+    curved_tops_more: [["curved_tops.min_angle", "Flattest top shell (°)", "num", "Flatter tops stay as Orca prints them.", 0, 30, 0.5], ["curved_tops.min_area", "Smallest area (mm²)", "num", "", 0, 10000, 1],
+      ["curved_tops.top_pattern", "Top pattern", "sel", "Auto: a spiral on round tops, else lines.", 0, 0, 0, [["auto", "Auto"], ["lines", "Lines"], ["concentric", "Concentric"], ["spiral", "Spiral"]]], ["curved_tops.fill_angle", "Fill angle (°)", "num", "", 0, 180, 1],
+      ["curved_tops.perimeters", "Edge loops", "int", "", 0, 5, 1], ["curved_tops.line_width", "Line width (mm)", "num", "0: Orca's top surface width.", 0, 2, 0.01],
       ["curved_tops.speed", "Speed (mm/s)", "num", "0: Orca's top surface speed.", 0, 500, 1], ["curved_tops.top_flow", "Top shell flow", "num", "", 0.5, 1.5, 0.01],
       ["curved_tops.ironing", "Ironing", "bool", "A low-flow pass over the curved top."], ["curved_tops.slope_lift", "Tip lift on slopes", "bool", "Lifts the top shell so the flat nozzle face doesn't gouge it."],
       ["curved_tops.continuous", "Join fill lines", "bool", ""], ["curved_tops.resolution", "Grid (mm)", "num", "", 0.1, 1, 0.05]],
-    tilted: [["slant.angle", "Tilt without planes (°)", "num", "When the part has no cut planes and no leaning branches, the whole part tilts.", 0, 80, 1],
+    tilted: [["slant.angle", "Layer slope without planes (°)", "num", "When the part has no cut planes, the whole part tilts (Find leaning branches off, or none found).", 0, 80, 1],
       ["slant.direction", "Tilt towards (°)", "num", "0 = right (+X), 90 = back (+Y): where the overhang leans.", -360, 360, 1]],
-    tilted_more: [["slant.start_height", "Tilt starts at (mm)", "num", "", 0, 500, 0.1], ["segments.auto", "Find leaning branches", "bool", "Automatic cut planes when the part has none."],
+    tilted_more: [["slant.start_height", "Layers start at (mm)", "num", "", 0, 500, 0.1], ["segments.auto", "Find leaning branches", "bool", "Off: without cut planes the whole part tilts. On: automatic cut planes on leaning branches when the part has none."],
       ["segments.min_lean", "Smallest lean (°)", "num", "", 0, 80, 1], ["segments.max_tilt", "Steepest automatic cut (°)", "num", "", 0, 80, 1],
       ["segments.max_thickness_ratio", "Thickest layer (× height)", "num", "Past this the plugin says which layer height to set.", 1.05, 4, 0.05]],
-    conical: [["conical.angle", "Cone angle (°)", "num", "", 1, 60, 1], ["conical.outward", "Outward (mushroom)", "bool", "Off: inward (a dome closing over a cavity)."]],
-    conical_more: [["conical.start_height", "Cone starts at (mm)", "num", "", 0, 500, 0.1], ["conical.max_thickness_ratio", "Thickest layer (× height)", "num", "", 1.05, 4, 0.05]],
+    conical: [["conical.angle", "Layer slope (°)", "num", "0 (standard): what your print head clears (Print head tab).", 0, 60, 1], ["conical.outward", "Outward (mushroom)", "bool", "Off: inward (a dome closing over a cavity)."]],
+    conical_more: [["conical.start_height", "Layers start at (mm)", "num", "", 0, 500, 0.1], ["conical.max_thickness_ratio", "Thickest layer (× height)", "num", "", 1.05, 4, 0.05]],
+    spherical: [["spherical.outward", "Outward (mushroom, bell)", "bool", "Off: bowl, for a dome closing over a cavity."],
+      ["spherical.radius", "Sphere radius (mm)", "num", "0: the sphere that reaches the steepest slope at the part's edge. Smaller: the layers lean sooner.", 0, 1000, 1],
+      ["spherical.max_slope", "Steepest layer slope (°)", "num", "0 (standard): what your print head clears (Print head tab). Beyond it the layers carry on as a cone.", 0, 60, 1]],
+    spherical_more: [["spherical.start_height", "Layers start at (mm)", "num", "Flat below this (bed adhesion, a flat foot).", 0, 500, 0.1],
+      ["spherical.max_thickness_ratio", "Thickest layer (× height)", "num", "Lower: better walls, the shape starts higher.", 1.05, 4, 0.05]],
     conformal: [["conformal.max_angle", "Steepest layer slope (°)", "num", "Up to what your head clears (Print head tab).", 1, 80, 1],
       ["conformal.top_shells", "Finish with curved top shells", "int", "0: off. The top layers become curved shells over the real top (as Curved tops), so it is one continuous surface even where it is steeper than the layers may lean.", 0, 6, 1]],
     conformal_more: [["conformal.max_thickness_ratio", "Thickest layer (× height)", "num", "", 1.05, 4, 0.05], ["conformal.min_thickness_ratio", "Thinnest layer (× height)", "num", "", 0.1, 0.95, 0.05],
       ["conformal.top_max_angle", "Steepest top shell (°)", "num", "0: the Curved tops setting. Shells follow the real top: keep it within what your head clears.", 0, 80, 1]],
+    contouring: [["contouring.plugin_layers", "Contour these layers", "bool", "Top surfaces follow the real top within their layer (Z anti-aliasing for the plugin's layers)."],
+      ["contouring.max_shift", "Largest shift (× height)", "num", "How far a point may move from its layer. Lower if the slopes look over- or under-extruded.", 0.1, 0.5, 0.05],
+      ["contouring.min_layer", "Thinnest local layer (× height)", "num", "No point gets a layer thinner than this. Higher for strength, lower to smooth more.", 0.3, 0.9, 0.05],
+      ["contouring.wall_slope", "Lower wall edges on slopes over (°)", "num", "Walls always go down to the real top, never up. Where the top is steeper than this, the outer edge of the wall line follows the slope too, so it shows no step. 0: off. As Orca's Minimize wall height angle.", 0, 90, 1],
+      ["contouring.tip_check", "Nozzle tip check", "sel", "Fix: a point goes down only as far as the nozzle's flat tip stays out of the line printed beside it. Report: only say how many points would press into it.", 0, 0, 0, [["fix", "Fix"], ["report", "Report"], ["off", "Off"]]],
+      ["contouring.tip_diameter", "Nozzle tip diameter (mm)", "num", "The flat face around the hole. 0: 2.5 × the nozzle (1 mm for 0.4). About 1 mm on Bambu nozzles: measure yours.", 0, 3, 0.1]],
+    overhangs: [["overhangs.style", "Style", "sel", "Waves: rows that follow the supported edge. Arcs: circles grown from start points on the edge, as many as the overhang's shape needs (as Steven McCulloch's arc overhangs). Curved layers: the skin under shallow overhangs leans down to the free edge (as PancakeSlicer's curved overhangs).", 0, 0, 0, [["wave", "Waves"], ["arc", "Arcs"], ["curved", "Curved layers"]]],
+      ["overhangs.speed", "Speed (mm/s)", "num", "Arcs and waves. Slow: each line must set before the next hangs on it.", 0.5, 30, 0.5],
+      ["overhangs.fan", "Part fan (%)", "num", "While the plugin prints its hanging lines (all styles); Orca's fan after them. -1 (standard): as Orca has it; on the A1 the arcs warped less with it than at full fan (the arc-overhang programs' 100).", -1, 100, 5],
+      ["overhangs.travel_speed", "Travel between lines (mm/s)", "num", "Between the hanging lines (all styles): a fast travel beside a line still soft drags it (the PrusaSlicer wave fork: 40, the PrusaSlicer arc port: 30). 0: Orca's travel speed.", 0, 500, 5],
+      ["overhangs.min_time", "Short lines: at least (s)", "num", "A line that would print faster slows down to take this long, so a tiny arc cools before the next one hangs on it (the PrusaSlicer arc port: 3 s). 0: off.", 0, 20, 0.5],
+      ["overhangs.min_speed", "Short lines: slowest (mm/s)", "num", "... but never slower than this.", 0.1, 10, 0.1],
+      ["overhangs.arc_radius", "Arcs: size (mm)", "num", "The largest arc: how far one start point is asked to reach (its radius) before another is added along the edge. 0: 1.5 × how far the overhang goes out (4-12 mm). Smaller: more start points and shorter arcs, which set sooner. Larger: fewer start points, a smoother surface (the arc-overhang projects found fewer start points print better and suggest up to 40 mm), but each arc hangs longer. To test: 8, 12, 20.", 0, 40, 0.5],
+      ["overhangs.arc_density", "Arcs: small arcs (%)", "num", "How many small arcs fill the pockets the big ones leave (the cusp between two circles, a corner, the mouth of a spike). 100: standard. 0: none (the front grows on as pieces of the big circles). More: smaller pockets get an arc too, and each reaches less.", 0, 400, 10],
+      ["overhangs.arc_offset", "Arcs: start inside the edge (mm)", "num", "Moves each first start point this far into the printed side, so the first arcs leave the edge long and shallow, not as small circles: more time to cool before the next arc hangs on them (the arc-overhang forks call it ArcCenterOffset: bigger smallest arcs). 0: on the edge. To test: 2-6.", 0, 20, 0.5],
+      ["overhangs.arc_back", "Arcs: later start points set back (mm)", "num", "Where the first arcs can't reach, new ones start on their front. 0 (standard): each starts as a point on the front, as the first ones do on the edge. More: each starts this far back inside what is printed, so its first arc leaves the front as a long, shallow piece of a circle that hangs on it at both ends (the PrusaSlicer arc port: 2).", 0, 10, 0.5],
+      ["overhangs.taper", "Waves: denser lines at sharp corners (mm)", "num", "Round a sharp corner of the overhang (under 90°) the lines go twice as dense, this far from the tip, so the tip is filled and each line rests on the one before. 0: off. The wave-overhang authors use 3.", 0, 20, 0.5],
+      ["overhangs.flow", "Flow of hanging lines", "sel", "Round (standard): a round bead 1.1 × the nozzle across (0.15 mm³/mm on a 0.4 mm nozzle, 0.34 on 0.6), as a line hanging in air takes; it is wider than the line spacing, so each line holds on to the one before. Layer: a bead at the layer's height, as Orca extrudes (0.07 mm³/mm at 0.2 mm layers): it hangs about 0.31 mm across, narrower than the spacing, and in a test print the lines did not stick to each other.", 0, 0, 0, [["round", "Round bead"], ["layer", "Layer height"]]],
+      ["overhangs.spacing", "Line spacing (mm)", "num", "Between neighbouring lines of an arc or wave: denser holds each line better and takes longer. 0: 0.875 × the line width (0.37 mm with Orca's 0.42 mm walls on a 0.4 mm nozzle; the wave-overhang authors use 0.35). 0.28-0.30 denser; up to 0.40 faster: a hanging line is 0.44 mm across (Flow: Round), and lines further apart than that no longer touch.", 0, 2, 0.01],
+      ["overhangs.curved_speed", "Curved layers: speed (mm/s)", "num", "The lines that hang (the first of each curved layer); the others print three times as fast.", 1, 60, 1],
+      ["overhangs.bend", "Curved layers: lean up to (°)", "num", "How far the skin's layers may lean down towards the free edge. More: level undersides hold better; 40° suits most nozzles.", 10, 60, 1]],
+    overhangs_more: [["overhangs.min_width", "Overhangs wider than (mm)", "num", "0: one line width. Narrower overhangs stay as Orca prints them.", 0, 20, 0.05],
+      ["overhangs.min_area", "Smallest area (mm²)", "num", "", 0, 10000, 0.5],
+      ["overhangs.line_width", "Line width (mm)", "num", "0: Orca's outer wall width.", 0, 2, 0.01],
+      ["overhangs.perimeters", "Edge loops", "int", "Loops along the free edge, printed after the arcs or waves (they hang on their ends).", 0, 5, 1],
+      ["overhangs.above_height", "Layers above: height (mm)", "num", "The layers on top of an arc or wave overhang warp it most while it cools. Those up to this far over it print slower, over the overhang only (below). The arc-overhang programs treat about 3 mm so. 0: as Orca prints them.", 0, 20, 0.2],
+      ["overhangs.above_speed", "Layers above: speed (%)", "num", "Of Orca's speed, for the paths over the overhang. 100: no change.", 10, 100, 5],
+      ["overhangs.above_max_speed", "Layers above: at most (mm/s)", "num", "And never faster than this over the overhang (the PrusaSlicer arc port: 10 for solid fill, 3 for walls; McCulloch 6, CNC Kitchen 20). 0: no limit.", 0, 200, 1],
+      ["overhangs.above_fan", "Layers above: part fan (%)", "num", "The part fan for the whole of those layers. -1 (standard): as Orca has it. The layers on the arcs shrink as they cool and pull them up, more the further out: a print on the A1 bent less with Orca's fan than with 10 % (the PrusaSlicer arc port's). 100: full fan, to test.", -1, 100, 5],
+      ["overhangs.nozzle_drop", "Layers above: nozzle cooler by (°C)", "num", "In the overhang's layer and the layers above, the nozzle prints this much under the filament's temperature (M104), then goes back: the hanging lines and the lines on them set before they curl (the wave-overhang authors print PLA hanging lines at 170-180 °C). 0: the filament's temperature.", 0, 60, 5],
+      ["overhangs.skin", "Curved layers: skin (mm)", "num", "How much of the overhang's bottom is printed in curved layers. 0: Orca's bottom shells.", 0, 5, 0.1]],
     planar: [], planar_more: [], off: [], off_more: [],
     head: [["clearance.all", "Clearance angle (°)", "num", "One angle for every side, measured up from the bed.", 1, 90, 0.5],
-      ["head_check", "Head check", "sel", "Warn: slice as set and say where the head may touch. Avoid: keep those areas flat.", 0, 0, 0, ["warn", "avoid", "off"]],
+      ["head_check", "Head check", "sel", "Warn: slice as set and say where the head may touch. Avoid: keep those areas flat (conformal layers: rise no faster than the head clears).", 0, 0, 0, [["warn", "Warn"], ["avoid", "Avoid"], ["off", "Off"]]],
       ["clearance.envelope_radius", "Envelope radius (mm)", "num", "Nothing on the head is further than this from the tip. 0: no check.", 0, 200, 1],
       ["clearance.gantry_height", "Gantry height (mm)", "num", "From the tip to the gantry above it. 0: not measured.", 0, 200, 0.5],
       ["clearance.nozzle_height", "Nozzle length (mm)", "num", "Below the heater block; the sloped sides start there.", 0, 20, 0.1]],
@@ -12552,16 +19452,26 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       ["supports.interleave", "Flat supports between the layers", "bool", "Cut planes: normal and tree supports as Orca plans them without the planes, printed flat; each piece goes in just before the tilted layers reach it."],
       ["supports.reslice", "Re-slice tree supports", "bool", "When the one above is off: trees printed in the tilted layers above a plane."],
       ["supports.columns", "Columns under floating support", "bool", ""], ["supports.flat", "Flat supports", "bool", "Taller than a tilted part beside them while it prints: check the head clears them."]],
-    bottoms: [["curved_bottoms.shells", "Curved bottom shells", "sel", "Automatic: wherever support holds a curved underside. Needs Enable support on in Orca.", 0, 0, 0, [["0", "Off"], ["-1", "Automatic"], ["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"], ["5", "5"], ["6", "6"]]],
-      ["curved_bottoms.max_angle", "Steepest underside (°)", "num", "Steeper undersides keep Orca's bottom layers.", 1, 30, 1],
-      ["curved_bottoms.min_area", "Smallest area (mm²)", "num", "", 0, 100000, 1]],
+    bottoms: [["curved_bottoms.shells", "Curved bottom shells", "sel", "Automatic: wherever support holds a curved underside (2 shells). Needs Enable support on in Orca. The first shell is one uniform curved layer; the last meets Orca's flat layers, which step a layer at a time (with 1, a thin filler above the curved layer does that).", 0, 0, 0, [["0", "Off"], ["-1", "Automatic"], ["1", "1"], ["2", "2"], ["3", "3"], ["4", "4"], ["5", "5"], ["6", "6"]]],
+      ["curved_bottoms.max_angle", "Steepest bottom shell (°)", "num", "Steeper undersides keep Orca's bottom layers.", 1, 30, 1],
+      ["curved_bottoms.min_area", "Smallest area (mm²)", "num", "", 0, 100000, 1],
+      ["curved_bottoms.pieces", "Curved pieces", "sel", "Whole: each curved underside is one piece if the nozzle reaches all of it under the heater block, else as few pieces as it needs (with a warning); the part's layers over and beside a piece wait and are printed flat and solid right after it. Bands: as the old curved bottoms did it, strips as high as the shells fill on their own (0.25 mm with 2 shells of 0.2 mm), each printed when the support under it is done.", 0, 0, 0, [["whole", "Whole"], ["bands", "Bands"]]],
+      ["curved_bottoms.curved_interface", "Curved support interface", "sel", "Auto: one curved layer of support interface under each curved piece (in Orca's support interface filament), printed with it; Orca's support under it bends up to it. Needs Curved bottom shells (Automatic or a number).", 0, 0, 0, [["auto", "Auto"], ["off", "Off"]]],
+      ["curved_bottoms.interface_layers", "Support layers that bend", "int", "Orca's support layers under the curved interface that bend up to it. 1: the least. More: a smoother change from the flat support to the curve.", 1, 6, 1],
+      ["curved_bottoms.interface_gap", "Gap to the part (mm)", "num", "-1: Orca's Top Z distance. 0 for a PETG or soluble interface.", -1, 1, 0.05]],
     waves: [["waves.mode", "Where", "sel", "", 0, 0, 0, [["off", "Off"], ["top", "Top shells"], ["infill", "Sparse infill"], ["whole", "Whole object"]]],
       ["waves.pattern", "Pattern", "sel", "", 0, 0, 0, [["waves", "Waves"], ["ripple", "Ripple"], ["crosshatch", "Crosshatch"]]],
       ["waves.amplitude", "Height (mm)", "num", "Peak height. On top shells and infill at most half a layer.", 0.05, 5, 0.05],
       ["waves.wavelength", "Wavelength (mm)", "num", "Crest to crest.", 1, 500, 1],
       ["waves.direction", "Direction (°)", "num", "The way the waves travel, seen from above (0 = +X).", -360, 360, 5],
-      ["waves.start_height", "Flat base (mm)", "num", "Whole object: layers below this stay flat.", 0, 2000, 0.5],
+      ["waves.start_height", "Layers start at (mm)", "num", "Whole object: layers below this stay flat.", 0, 2000, 0.5],
       ["waves.max_thickness_ratio", "Thickest layer (× height)", "num", "Whole object.", 1.1, 3, 0.1]],
+    helical: [["helical.vase", "Single wall (as Orca's Spiral vase)", "bool", "On: what Orca's Spiral vase prints, with Orca's settings left as they are. Above the bottom shells only the outline's outer wall, one loop rising one layer, with no retraction or lift between layers: inner walls, infill and the top are left out. Orca's Spiral vase settings (Others > Special mode: smooth, starting and finishing flow) are used. The object must print alone in its layers (one object, or Print sequence: By object). Off: woven walls (every wall spirals; the nozzle weaves through them)."],
+      ["helical.vase_width", "Single wall: width (mm)", "num", "0: Orca's outer wall width. A wider wall is stiffer and stronger: up to about twice the nozzle (0.8 mm on a 0.4 nozzle). Its outside stays where it is; it grows inward, with the plastic for the wider bead, and its speed is held to the filament's flow limit.", 0, 2, 0.01],
+      ["helical.change_length", "Woven walls: lane change (mm)", "num", "With Single wall off every wall spirals and the nozzle steps from one wall to the next beside the seam, easing across over this length of the outer wall and going down a layer. Longer: a gentler change; shorter: a smaller mark.", 1, 20, 0.5],
+      ["helical.scarf", "Woven walls: scarf seam", "bool", "On (standard): where the path leaves or reaches the outer wall it stays on that wall's spiral and eases across, so the outer face is one unbroken spiral. Off: it crosses straight over the whole lane change."]],
+    helical_more: [["helical.start_height", "Spiral starts at (mm)", "num", "-1: right above the bottom shells (the flat part).", -1, 2000, 0.1],
+      ["helical.stop_below_top", "Spiral stops below the top (mm)", "num", "-1: woven walls up to the top, levelled by a flat pass (beside other objects: under the top shells).", -1, 2000, 0.1]],
     bridges: [["bridges.enabled", "Catenary bridges", "bool", "For bridges over air, with nothing under them."],
       ["bridges.sag_ratio", "Sag (× span)", "num", "The dip in the middle as a share of the span: 0.0125 is 1 mm over 80 mm.", 0, 0.05, 0.0025],
       ["bridges.min_span", "Shortest bridge (mm)", "num", "", 1, 1000, 1],
@@ -12570,8 +19480,8 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       ["travel_lift", "Travel lift (mm)", "num", "", 0, 10, 0.1], ["max_segment", "Move length (mm)", "num", "", 0.1, 5, 0.05]]
   };
   var MODS = [["np:off", "No non-planar processing for this object."], ["np:curved_tops shells=4 max_angle=30", "Curved tops, with its own settings."],
-    ["np:tilted angle=20 dir=90", "Tilted layers: 20° towards the back."], ["np:conical angle=15 inward", "Conical layers, inward."],
-    ["np:conformal max_angle=20", "Conformal layers."], ["np:planar", "Flat layers (with the extras)."],
+    ["np:tilted angle=20 dir=90", "Tilted layers: 20° towards the back."], ["np:conical angle=15 inward", "Conical layers, inward."], ["np:spherical radius=40 inward", "Spherical layers, a bowl."],
+    ["np:conformal max_angle=20", "Conformal layers."], ["np:overhangs arc", "Overhangs as arcs (wave: as waves; curved: curved layers)."], ["np:planar", "Flat layers (with the extras)."],
     ["np:cut", "A cut plane: a thin box whose thinnest side is the plane's normal; its shadow bounds the cut."],
     ["np:block", "No curved tops inside the box's shadow."], ["np:enforce", "Curved tops only inside the box's shadow."]];
   function $(id) { return document.getElementById(id); }
@@ -12617,24 +19527,67 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   function field(f) {
     var key = f[0], kind = f[2], id = "f_" + key.replace(/\./g, "_"), v = get(key), input;
     var row = document.createElement("div"); row.className = "row";
-    var lab = document.createElement("label"); lab.htmlFor = id; lab.textContent = f[1];
-    if (f[3]) { var h = document.createElement("span"); h.className = "help"; h.textContent = f[3]; lab.appendChild(h); }
+    var um = (kind === "num" || kind === "int") && /^(.*\S)\s*\(([^()]*)\)$/.exec(f[1]);  // Orca: the unit inside the box
+    var lab = document.createElement("label"); lab.htmlFor = id; lab.textContent = um ? um[1] : f[1];
     if (kind === "bool") { input = document.createElement("input"); input.type = "checkbox"; input.checked = !!v;
       input.onchange = function () { set(key, input.checked); changed(); }; }
     else if (kind === "sel") { input = document.createElement("select");
       f[7].forEach(function (o) { var op = document.createElement("option"); var val = Array.isArray(o) ? o[0] : o;
         op.value = val; op.textContent = Array.isArray(o) ? o[1] : o; input.appendChild(op); });
       input.value = v == null ? (Array.isArray(f[7][0]) ? f[7][0][0] : f[7][0]) : String(v);
+      if (input.selectedIndex < 0) input.selectedIndex = 0;
       input.onchange = function () { var val = input.value; set(key, /^-?\d+$/.test(val) && typeof get(key) !== "string" ? parseInt(val, 10) : val); changed(); }; }
     else { input = document.createElement("input"); input.type = "number"; input.min = f[4]; input.max = f[5]; input.step = f[6];
       input.value = v == null ? "" : v; input.oninput = function () {
         if (input.value === "" || !input.checkValidity()) { status("Check " + f[1].toLowerCase() + ": " + f[4] + " to " + f[5], "bad"); return; }
         set(key, kind === "int" ? parseInt(input.value, 10) : parseFloat(input.value)); status(""); changed(); }; }
-    input.id = id; input.setAttribute("data-key", key); row.appendChild(lab); row.appendChild(input);
-    if (isOwn(key)) { row.classList.add("own"); row.title = "Set for this object only"; }
+    var cell = input;
+    if (kind === "bool") { cell = document.createElement("span"); cell.className = "cbcell"; cell.appendChild(input); }  // (R103)
+    if (kind === "num" || kind === "int") { cell = document.createElement("span"); cell.className = "num"; cell.appendChild(input);
+      if (um) { var u = document.createElement("span"); u.className = "unit"; u.textContent = um[2]; cell.appendChild(u); } }
+    input.id = id; input.setAttribute("data-key", key); row.appendChild(lab); row.appendChild(cell);
+    var tip = (isOwn(key) ? "Set for this object only. " : "") + (f[3] || "");  // Orca: a setting's explanation on hover
+    if (tip) { lab.title = tip; input.title = tip; }
+    if (isOwn(key)) row.classList.add("own");
     return row;
   }
   function fill(id, list) { var el = $(id); el.textContent = ""; (list || []).forEach(function (f) { el.appendChild(field(f)); }); }
+  // the support's top bends only under curved bottom shells: with those Off its settings do nothing (R76)
+  // each Overhangs style uses its own rows: waves and arcs share theirs, curved layers have theirs; the others'
+  // do nothing, so they are greyed out
+  var OH_ONLY = {speed: "wave arc", spacing: "wave arc", min_width: "wave arc", perimeters: "wave arc", arc_radius: "arc", arc_density: "arc", arc_offset: "arc", arc_back: "arc", taper: "wave", flow: "wave arc",
+                 above_height: "wave arc", above_speed: "wave arc", above_max_speed: "wave arc", above_fan: "wave arc", nozzle_drop: "wave arc", min_time: "wave arc", min_speed: "wave arc", curved_speed: "curved", bend: "curved", skin: "curved"};
+  // the Overhangs mode's description: the general sentences, and of the styles only the one picked (owner)
+  var OH_LINES = "Where a layer reaches out over air further than a line width, the plugin prints that overhang itself, slowly, in the same layer: line after line, each hanging on the one before. ";
+  var OH_CAPS = {
+    wave: OH_LINES + "Waves follow the supported edge, row after row.",
+    arc: OH_LINES + "Arcs grow as circles from start points on the supported edge, as many as its shape needs.",
+    curved: "Under an overhang flatter than flat layers print (more than about 45\u00b0 from upright: a cap flaring out wide, a level shelf), its bottom skin is printed in layers that lean down towards the free edge, so each line rests on the one before."};
+  function modeCaption(m) {
+    if (m !== "overhangs") return CAPS[m] || "";
+    var style = String(get("overhangs.style")); style = style === "curved" || style === "arc" ? style : "wave";
+    return "Flat layers. " + OH_CAPS[style] + " No support needed.";
+  }
+  function syncOverhangs() {
+    var style = String(get("overhangs.style")); style = style === "curved" || style === "arc" ? style : "wave";
+    if (get("mode") === "overhangs") $("modeCap").textContent = modeCaption("overhangs");
+    Object.keys(OH_ONLY).forEach(function (k) {
+      var el = $("f_overhangs_" + k), off = OH_ONLY[k].split(" ").indexOf(style) < 0;
+      if (el) { el.disabled = off; el.closest(".row").classList.toggle("dim", off); } });
+  }
+  function syncHelical() {  // Single wall: Orca's vase rules; the woven walls' settings don't apply
+    var off = !!get("helical.vase");
+    ["change_length", "scarf", "start_height", "stop_below_top"].forEach(function (k) {
+      var el = $("f_helical_" + k); if (el) { el.disabled = off; el.closest(".row").classList.toggle("dim", off); } });
+    var w = $("f_helical_vase_width");
+    if (w) { w.disabled = !off; w.closest(".row").classList.toggle("dim", !off); }
+  }
+  function syncBottoms() {
+    var off = num(get("curved_bottoms.shells"), 0) === 0;
+    ["pieces", "curved_interface", "interface_layers", "interface_gap"].forEach(function (k) {
+      var el = $("f_curved_bottoms_" + k); if (el) { el.disabled = off; el.closest(".row").classList.toggle("dim", off); } });
+    $("ifaceNote").hidden = !off;
+  }
 
 
   // ---------------------------------------------------------- pictures (from the old settings page)
@@ -12682,14 +19635,6 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     }
     return out;
   }
-  function flatLayers(x0, x1, z1, L) { var o = []; for (var z = L; z < z1; z += L) o.push({pts: [[x0, z], [x1, z]], cls: "pv-planar"}); return o; }
-  function dome(R, base, cap) { return function (x) { var u = x / R; return Math.abs(u) >= 1 ? base : base + cap * Math.sqrt(1 - u * u); }; }
-  function domeShape(R, base, cap, k) {
-    var f = dome(R, base, cap), pts = [[-R, 0]];
-    linspace(-R, R, k).forEach(function (x) { pts.push([x, f(x)]); });
-    pts.push([R, 0]);
-    return pts;
-  }
   function slopeDeg(f, x) { var h = 0.05; return deg(Math.atan(Math.abs(f(x + h) - f(x - h)) / (2 * h))); }
   function waveDz(cfg, x, L, exaggerate) {
     var w = cfg.waves || {}, k = 2 * Math.PI / Math.max(n(w.wavelength, 30), 1), u;
@@ -12699,90 +19644,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     return u * Math.min(n(w.amplitude, 0.4) * exaggerate, 0.5 * L);
   }
 
-  var LS = 1;  // layer spacing scale (coarser beads for the small mode pictures)
-  function scene(mode, cfg, mini) {
-    LS = mini ? 1.9 : 1;
-    try { return sceneOf(mode, cfg); } finally { LS = 1; }
-  }
-  function sceneOf(mode, cfg) {
-    cfg = merge(DEFAULTS, cfg || {});
-    var wm = (cfg.waves || {}).mode;
-    if (mode === "curved_tops" && wm === "whole") return wavesScene(cfg, true);
-    if (mode === "planar" && wm === "whole") return wavesScene(cfg, true);
-    if (mode === "curved_tops") return curvedScene(cfg);
-    if (mode === "conformal") return conformalScene(cfg);
-    if (mode === "slant" || mode === "tilted") return slantScene(cfg);
-    if (mode === "conical") return conicalScene(cfg);
-    if (mode === "segments") return segmentsScene(cfg);
-    return planarScene(cfg, mode === "off");
-  }
-  function curvedScene(cfg) {
-    var c = cfg.curved_tops, R = 26, f = dome(R, 4, 13), L = 0.9 * LS, N = clamp(Math.round(n(c.shells, 3)), 1, 8), a = n(c.max_angle, 25);
-    var xs = linspace(-R + 0.01, R - 0.01, 240), curved = xs.map(function (x) { return slopeDeg(f, x) <= a; });
-    var layers = [], marks = [], topWave = (cfg.waves || {}).mode === "top";
-    for (var z = L; z < 17.5; z += L) {
-      runs(xs, function (i) { return z < f(xs[i]) - (curved[i] ? N * L : 0) - 1e-6; }).forEach(function (r) {
-        layers.push({pts: [[xs[r[0]] - 0.15, z], [xs[r[r.length - 1]] + 0.15, z]], cls: "pv-planar"});
-      });
-    }
-    runs(xs, function (i) { return curved[i]; }).forEach(function (r) {
-      for (var k = 0; k < N; k++) layers.push({pts: r.map(function (i) { return [xs[i], f(xs[i]) - (k + 0.5) * L + (k === 0 && topWave ? waveDz(cfg, xs[i], L, 4) : 0)]; }), cls: "pv-shell"});
-      if (c.ironing) layers.push({pts: r.map(function (i) { return [xs[i], f(xs[i]) + 0.35]; }), cls: "pv-iron", unclipped: true});
-      var xb = xs[r[r.length - 1]];
-      if (xb < R - 0.5) marks.push({line: [[xb, f(xb) + 1], [xb, f(xb) + 4.5]], cls: "pv-mark"}, {text: fmt(a, 0) + DEG, x: xb + 0.6, z: f(xb) + 3.6, anchor: "start"});
-    });
-    var leg = [["pv-planar", "planar layers"], ["pv-shell", "curved shells"]];
-    if (c.ironing) leg.push(["pv-iron", "ironing"]);
-    return {L: L, bounds: [-30, 30, 0, 19], shape: domeShape(R, 4, 13, 120), layers: layers, marks: marks, legend: leg,
-      note: "Layers drawn thicker than real. Beyond " + fmt(a, 0) + DEG + " the top stays planar (stair steps)."};
-  }
-  function conformalScene(cfg) {
-    var p = cfg.conformal, R = 28, f = dome(R, 3, 8), xs = linspace(-R + 0.01, R - 0.01, 200), L = 0.75 * LS;
-    var ta = Math.tan(rad(n(p.max_angle, 25))), dx = xs[1] - xs[0];
-    var G = xs.map(function (x) { return f(x) - 3; });
-    for (var it = 0; it < 2; it++) {  // lower Lipschitz envelope (slope limit)
-      for (var i = 1; i < G.length; i++) G[i] = Math.min(G[i], G[i - 1] + ta * dx);
-      for (i = G.length - 2; i >= 0; i--) G[i] = Math.min(G[i], G[i + 1] + ta * dx);
-    }
-    var rmax = n(p.max_thickness_ratio, 1.6), rmin = n(p.min_thickness_ratio, 0.5);
-    var A = 1 - 1 / Math.max(rmax, 1.05), B = 1 / clamp(rmin, 0.05, 0.95) - 1, gmax = Math.max.apply(null, G), c0 = gmax * B / (A + B);
-    var g = G.map(function (v) { return v - c0; });
-    var ramp = rampFor(Math.max.apply(null, g), Math.min.apply(null, g), rmax, rmin);
-    var sh = p.start_height, start = sh == null || sh === "" ? Math.max(1, 3 - ramp) : n(sh, 1);
-    return {L: L, bounds: [-31, 31, 0, 12], shape: domeShape(R, 3, 8, 120), layers: fieldLayers(xs, g, start, ramp, 11.5, L),
-      marks: [{line: [[-31, start], [-R - 0.4, start]], cls: "pv-mark"}, {text: "start", x: -31, z: start + 0.5, anchor: "start"}],
-      legend: [["pv-planar", "flat layers"], ["pv-np", "conformal layers"]], note: "Layers drawn thicker than real."};
-  }
-  function slantScene(cfg) {
-    var p = cfg.slant, lean = Math.tan(rad(35)), x0 = -14, x1 = 4, zb = 3, zt = 24;
-    var shape = [[x0, 0], [x1, 0], [x1, zb], [x1 + (zt - zb) * lean, zt], [x0 + (zt - zb) * lean, zt], [x0, zb]];
-    var dmax = x1 + (zt - zb) * lean, xs = linspace(x0 - 1, dmax + 1, 160), ta = Math.tan(rad(n(p.angle, 15)));
-    var g = xs.map(function (x) { return Math.max(0, dmax - x) * ta; });
-    var ramp = rampFor((dmax - x0) * ta, 0, n(p.max_thickness_ratio, 1.6), 0.5), start = n(p.start_height, 2);
-    return {L: 0.95 * LS, bounds: [x0 - 2, dmax + 2, 0, zt + 1], shape: shape, layers: fieldLayers(xs, g, start, ramp, zt, 0.95 * LS),
-      marks: [{line: [[x1 + 2, 9], [x1 + 8, 9]], cls: "pv-arrow", arrow: true}, {text: "overhang", x: x1 + 8.5, z: 8.6, anchor: "start"},
-        {line: [[x0 - 2, start], [x0, start]], cls: "pv-mark"}, {text: "start", x: x0 - 2, z: start + 0.6, anchor: "start"}],
-      legend: [["pv-planar", "flat layers"], ["pv-np", "tilted layers"]],
-      note: "Section along " + fmt(n(p.direction, 0), 0) + DEG + ". The morph into the full tilt takes " + fmt(ramp, 0) + " mm on a part this wide."};
-  }
-  function conicalScene(cfg) {
-    var p = cfg.conical, out = p.outward !== false, ta = Math.tan(rad(n(p.angle, 20))), shape, rmax, g, xs;
-    if (out) {
-      var stem = 6, cap0 = 9, rcap = 16, cap1 = cap0 + (rcap - stem), top = cap1 + 4;
-      shape = [[-stem, 0], [stem, 0], [stem, cap0], [rcap, cap1], [rcap, top], [-rcap, top], [-rcap, cap1], [-stem, cap0]];
-      rmax = rcap; xs = linspace(-rmax - 1, rmax + 1, 160);
-      g = xs.map(function (x) { return Math.max(0, rmax - Math.abs(x)) * ta; });
-      var zt = top;
-    } else {
-      var r0 = 16, z0 = 8, neck = 5, z1 = z0 + (r0 - neck);
-      shape = [[-r0, 0], [r0, 0], [r0, z0], [neck, z1], [neck, z1 + 5], [-neck, z1 + 5], [-neck, z1], [-r0, z0]];
-      rmax = r0; xs = linspace(-rmax - 1, rmax + 1, 160); zt = z1 + 5;
-      g = xs.map(function (x) { return Math.min(Math.abs(x), rmax) * ta; });
-    }
-    var ramp = rampFor(rmax * ta, 0, n(p.max_thickness_ratio, 1.6), 0.5), start = n(p.start_height, 1);
-    return {L: 0.85 * LS, bounds: [-rmax - 2, rmax + 2, 0, zt + 1], shape: shape, layers: fieldLayers(xs, g, start, ramp, zt, 0.85 * LS), marks: [],
-      legend: [["pv-planar", "flat layers"], ["pv-np", out ? "tent-shaped layers" : "funnel-shaped layers"]], note: "Section through the centre."};
-  }
+  var LS = 1;  // layer spacing scale: the pictures set it so a layer is 5.2 px apart
   function segmentsScene(cfg) {
     var s = cfg.segments, lean = 25, tl = Math.tan(rad(lean)), zc = 9, zt = 28, w = 6;
     var tilt = Math.min(lean, n(s.max_tilt, 40)), gmt = n(cfg.max_tilt, 0); if (gmt > 0) tilt = Math.min(tilt, gmt);
@@ -12850,11 +19712,162 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     for (var z = L; z < 8; z += L) layers.push({pts: [[-23, z], [-15.9, z]], cls: "pv-planar"}, {pts: [[15.9, z], [23, z]], cls: "pv-planar"});
     layers.push({pts: xs.map(function (x) { return [x, 8 + 0.5 * L + dip(x)]; }), cls: on ? "pv-shell" : "pv-planar", unclipped: true});
     for (z = 8 + 1.5 * L; z < 12; z += L) layers.push({pts: [[-23, z], [23, z]], cls: "pv-planar"});
-    return {L: L, bounds: [-24, 24, 0, 13], shape: shape, layers: layers, marks: [], legend: [], note: ""};
+    return {name: "bridge", L: L, bounds: [-24, 24, 0, 13], shape: shape, layers: layers, marks: [], legend: [], note: ""};
+  }
+
+  // -------------------------------------------------------- mode icons (the cards)
+  // A section through a part for each mode, drawn as an outline icon (Orca's toolbar style): the part's outline,
+  // its layers every 2.8 units, the bent ones in teal. Model units: x right, z up, the bed at z = 0.
+  var modeIcon = (function () {
+    var P = 2.8, S = 1.85, BED = 45.5, cache = {};
+    function lin(a, b, k) { var o = []; for (var i = 0; i < k; i++) o.push(a + (b - a) * i / (k - 1)); return o; }
+    function inside(poly, x, z) {
+      var c = false;
+      for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        var xi = poly[i][0], zi = poly[i][1], xj = poly[j][0], zj = poly[j][1];
+        if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c;
+      }
+      return c;
+    }
+    function along(shape, f, keep, np, x0, x1) {  // a layer z = f(x), where it is inside the part and keep(x, z)
+      var out = [], cur = [];
+      lin(x0, x1, 400).forEach(function (x) {
+        var z = f(x);
+        if (inside(shape, x, z) && (!keep || keep(x, z))) cur.push([x, z]);
+        else { if (cur.length > 2) out.push({pts: cur, np: np}); cur = []; }
+      });
+      if (cur.length > 2) out.push({pts: cur, np: np});
+      return out;
+    }
+    function curve(f, a, b, k) { return lin(a, b, k || 60).map(function (x) { return [x, f(x)]; }); }
+    function flat(L, z0, z1, x0, x1) { for (var z = z0; z < z1; z += P) L.push({pts: [[x0, z], [x1, z]], np: false}); }
+    function geo(mode) {
+      var L = [], shape, z, i;
+      if (mode === "curved_tops") {  // flat layers, two shells along the domed top
+        var top = function (x) { return 9 + 8 * Math.cos(Math.min(1, Math.abs(x) / 23) * Math.PI / 2); };
+        shape = [[-23, 0], [23, 0]].concat(curve(top, 23, -23, 80));
+        for (z = P / 2; z < 17; z += P) L = L.concat(along(shape, function () { return z; }, function (x, zz) { return zz < top(x) - 2 * P; }, false, -24, 24));
+        for (i = 0; i < 2; i++) (function (k) { L.push({pts: curve(function (x) { return top(x) - (k + 0.5) * P; }, -22.5, 22.5, 90), np: true}); })(i);
+      } else if (mode === "tilted") {  // an arm leaning 30 deg: above the cut its layers lean with it
+        var t = Math.PI / 6, tn = Math.tan(t), zc = 8, zt = 20.5, w = 5.5, cut = function (x) { return zc - x * tn; };
+        shape = [[-w, 0], [w, 0], [w, zc], [w + (zt - zc) * tn, zt], [-w + (zt - zc) * tn, zt], [-w, zc]];
+        for (z = P / 2; z < zt; z += P) L = L.concat(along(shape, function () { return z; }, function (x, zz) { return zz < cut(x); }, false, -8, 20));
+        for (var dd = P / 2; dd < 30; dd += P) (function (q) {
+          L = L.concat(along(shape, function (x) { return zc + (q - x * Math.sin(t)) / Math.cos(t); }, function (x, zz) { return zz > cut(x); }, true, -8, 20));
+        })(dd);
+      } else if (mode === "conical") {  // a mushroom in cone-shaped layers: tents, highest on the axis (Outward, the default)
+        var stem = 5, c0 = 6.5, rc = 18, c1 = c0 + (rc - stem) * 0.7, tp = c1 + 4, ta = Math.tan(28 * Math.PI / 180);
+        shape = [[-stem, 0], [stem, 0], [stem, c0], [rc, c1], [rc, tp], [-rc, tp], [-rc, c1], [-stem, c0]];
+        for (z = P / 2 + P; z < tp + rc * ta + P; z += P) (function (z0) {
+          L = L.concat(along(shape, function (x) { return z0 - Math.abs(x) * ta; }, function (x, zz) { return zz > P; }, true, -19, 19));
+        })(z);
+        flat(L, P / 2, 2, -6, 6);
+      } else if (mode === "spherical") {  // a bell in dome-shaped layers
+        var st = 5, b0 = 5, rb = 18, R = 24;
+        shape = [[-st, 0], [st, 0], [st, b0], [rb, b0 + 8], [rb, b0 + 11]]
+          .concat(curve(function (x) { return b0 + 11 + 4.5 * Math.cos(Math.abs(x) / rb * Math.PI / 2); }, rb, -rb, 40)).concat([[-rb, b0 + 8], [-st, b0]]);
+        for (z = P / 2; z < 30; z += P) (function (z0) {
+          L = L.concat(along(shape, function (x) { return z0 - (R - Math.sqrt(R * R - Math.min(x * x, R * R * 0.98))); }, function (x, zz) { return zz > 0.6; }, true, -19, 19));
+        })(z);
+        flat(L, P / 2, 3, -6, 6);
+      } else if (mode === "conformal") {  // layers that morph from flat into the top
+        var tp2 = function (x) { return 3 + 12 * Math.pow(Math.cos(Math.min(1, Math.abs(x) / 26) * Math.PI / 2), 1.4); }, N = Math.round(14 / P);
+        shape = [[-26, 0], [26, 0]].concat(curve(tp2, 26, -26, 90));
+        for (i = 0; i < N; i++) (function (k) { L.push({pts: curve(function (x) { return (k + 0.5) / N * tp2(x); }, -25.8, 25.8, 90), np: k > 0}); })(i);
+      } else if (mode === "helical") {  // a vase: a flat bottom, then walls that rise as they go round
+        var prof = function (zz) {
+          var u = zz / 20;
+          return 6.5 + (u < 0.78 ? 6 * Math.sin(Math.PI * u / 0.78) : 0) + (u > 0.72 ? 5 * Math.pow((u - 0.72) / 0.28, 2) : 0) - (u < 0.06 ? (0.06 - u) * 20 : 0);
+        };
+        var zs = lin(0, 20, 60), k2 = 0;
+        shape = zs.map(function (zz) { return [prof(zz), zz]; }).concat(zs.slice().reverse().map(function (zz) { return [-prof(zz), zz]; }));
+        for (z = P / 2; z < 21; z += P, k2++) {
+          if (k2 < 2) L.push({pts: [[-15, z], [15, z]], np: false});
+          else (function (zz) { L = L.concat(along(shape, function (x) { return zz + x * 0.06; }, null, true, -15, 15)); })(z);
+        }
+      } else if (mode === "overhangs") {  // a post and a shelf: the shelf's first layer over air is the plugin's
+        shape = [[-6, 0], [6, 0], [6, 9], [22, 9], [22, 16], [-22, 16], [-22, 9], [-6, 9]];
+        flat(L, P / 2, 9, -7, 7);
+        L.push({pts: [[-23, 9 + P / 2], [-6, 9 + P / 2]], np: true}, {pts: [[-6, 9 + P / 2], [6, 9 + P / 2]], np: false},
+          {pts: [[6, 9 + P / 2], [23, 9 + P / 2]], np: true});
+        flat(L, 9 + 1.5 * P, 16, -23, 23);
+      } else if (mode === "planar") {  // two pillars and a deck: a sagging bridge under it, waves on top
+        shape = [[-24, 0], [-14, 0], [-14, 9], [14, 9], [14, 0], [24, 0], [24, 16], [-24, 16]];
+        flat(L, P / 2, 9, -25, 25);
+        L.push({pts: curve(function (x) { var u = x / 14; return 9 + P / 2 - (Math.abs(x) < 14 ? 1.2 * (1 - u * u) : 0); }, -25, 25, 80), np: true});
+        flat(L, 9 + 1.5 * P, 16 - P, -25, 25);
+        L.push({pts: curve(function (x) { return 16 - P / 2 + 0.55 * Math.sin(x / 2.2); }, -24.5, 24.5, 120), np: true});
+      } else {  // Off: a block in flat layers
+        shape = [[-20, 0], [20, 0], [20, 15], [-20, 15]];
+        flat(L, P / 2, 15, -21, 21);
+      }
+      return {shape: shape, layers: L};
+    }
+    function d(pts, close) {
+      return pts.map(function (p, i) { return (i ? "L" : "M") + (60 + p[0] * S).toFixed(2) + " " + (BED - p[1] * S).toFixed(2); }).join("") + (close ? "Z" : "");
+    }
+    return function (mode) {
+      if (cache[mode]) return cache[mode];
+      var g = geo(mode), id = "mi-" + mode;
+      var x0 = 10, x1 = 110, o = [];  // the plate is one length in every card (owner)
+      o.push('<defs><clipPath id="' + id + '"><path d="' + d(g.shape, true) + '"/></clipPath></defs>');
+      o.push('<line class="mi pv-bedline" x1="' + x0.toFixed(2) + '" x2="' + x1.toFixed(2) + '" y1="' + (BED + 1.5) + '" y2="' + (BED + 1.5) + '"/>');
+      o.push('<g clip-path="url(#' + id + ')">');
+      g.layers.forEach(function (l) { o.push('<path class="mi' + (l.np ? " np" : "") + '" stroke-width="' + (l.np ? 1.5 : 1.1) + '" d="' + d(l.pts) + '"/>'); });
+      o.push('</g><path class="mi" stroke-width="1.3" d="' + d(g.shape, true) + '"/>');
+      return (cache[mode] = o.join(""));
+    };
+  })();
+
+  // Overhangs, seen from above: a shelf (x 44..140) hanging off a post (x 10..44, dashed), its lines in teal
+  function overhangPicture(style) {
+    var x0 = 44, x1 = 140, y0 = 10, y1 = 65, e = 2.2, sp = 4.2, o = [], k, i;
+    function path(pts, cls, w) { return '<path class="mi' + (cls ? " " + cls : "") + '" stroke-width="' + w + '" d="' +
+      pts.map(function (q, j) { return (j ? "L" : "M") + q[0].toFixed(2) + " " + q[1].toFixed(2); }).join("") + '"/>'; }
+    o.push(path([[10, y0], [x1, y0], [x1, y1], [10, y1], [10, y0]], "", 1.3));
+    o.push('<path class="mi sup" stroke-width="1" d="M10 ' + (y0 + 3) + "H" + x0 + "V" + (y1 - 3) + "H10" + '"/>');
+    var ix0 = x0 + 0.1, ix1 = x1 - e - 1.5, iy0 = y0 + e + 1.5, iy1 = y1 - e - 1.5;
+    if (style === "curved") return curvedOverhangPicture(path);
+    if (style === "arc") {
+      var cy = 0.5 * (y0 + y1);
+      for (k = 1; k < 40; k++) {
+        var r = 1.5 * sp + (k - 1) * sp, cur = [];
+        for (i = 0; i <= 160; i++) {
+          var a = -Math.PI / 2 + Math.PI * i / 160, x = x0 + r * Math.cos(a), y = cy + r * Math.sin(a);
+          if (x >= ix0 && x <= ix1 && y >= iy0 && y <= iy1) cur.push([x, y]);
+          else { if (cur.length > 1) o.push(path(cur, "np", 1.1)); cur = []; }
+        }
+        if (cur.length > 1) o.push(path(cur, "np", 1.1));
+        if (r > Math.hypot(x1 - x0, 0.5 * (y1 - y0))) break;
+      }
+    } else {
+      for (var x = x0 + sp * 0.6; x <= ix1; x += sp) o.push(path([[x, iy0], [x, iy1]], "np", 1.1));
+    }
+    o.push(path([[x0, y0 + e], [x1 - e, y0 + e], [x1 - e, y1 - e], [x0, y1 - e]], "np", 1.5));
+    return o.join("");
+  }
+
+  // Curved layers, seen from the side: the test kit's leaning column (05: 10 wide, 8 straight, 26 high, leaning 30 deg), to scale.
+  // One line per layer, wall to wall: flat across the column, then, under the lean, bending down as a short straight piece
+  // (teal) to the underside, so each line rests on the one before it. The first layer above the shoulder stays flat
+  function curvedOverhangPicture(path) {
+    var o = [], S = 2.4, bed = 70, x0 = 50, t = Math.tan(30 * Math.PI / 180), W = 10, Z0 = 8, H = 26, P = 2.0,
+        al = 35 * Math.PI / 180, Ls = 3.0, drop = Ls * Math.sin(al), run = Ls * (Math.cos(al) + t * Math.sin(al)), z;
+    function px(x) { return x0 + x * S; }
+    function py(zz) { return bed - zz * S; }
+    function xl(zz) { return zz > Z0 ? (zz - Z0) * t : 0; }
+    function xr(zz) { return W + (zz > Z0 ? (zz - Z0) * t : 0); }
+    o.push(path([[px(0), py(0)], [px(W), py(0)], [px(W), py(Z0)], [px(xr(H)), py(H)], [px(xl(H)), py(H)], [px(0), py(Z0)], [px(0), py(0)]], "", 1.3));
+    for (z = P / 2; z < H; z += P) {
+      if (z <= Z0 || z - drop < Z0 + 0.2) { o.push(path([[px(xl(z)), py(z)], [px(xr(z)), py(z)]], "", 0.8)); continue; }
+      var jx = xr(z) - run;  // where the line leaves the flat and bends down
+      o.push(path([[px(xl(z)), py(z)], [px(jx), py(z)]], "", 0.8));
+      o.push(path([[px(jx), py(z)], [px(xr(z - drop)), py(z - drop)]], "np", 1.25));
+    }
+    return o.join("");
   }
 
   var uid = 0;
-  var BEAD = {"pv-planar": "p", "pv-np": "n", "pv-shell": "s"};
   function pill(x, y, text, anchor) {
     var w = String(text).length * 5.6 + 12, x0 = anchor === "start" ? x - 4 : anchor === "end" ? x - w + 4 : x - w / 2;
     return '<g class="pill"><rect x="' + x0.toFixed(1) + '" y="' + (y - 11).toFixed(1) + '" width="' + w.toFixed(1) + '" height="15" rx="7.5"/>' +
@@ -12866,59 +19879,46 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       '<radialGradient id="' + id + 'sh"><stop offset="0" class="g-sh0"/><stop offset="1" class="g-sh1"/></radialGradient>' +
       '<linearGradient id="' + id + 'env" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="g-env0"/><stop offset="1" class="g-env1"/></linearGradient>';
   }
-  function sceneSvg(sc, W, H, mini) {
-    var b = sc.bounds, pad = mini ? 4 : 14, bot = mini ? 7 : 20;
-    var s = Math.min((W - 2 * pad) / (b[1] - b[0]), (H - pad - bot) / (b[3] - b[2]));
-    var ox = (W - s * (b[1] - b[0])) / 2 - b[0] * s, oz = H - bot + b[2] * s;
-    function m(p) { return (ox + p[0] * s).toFixed(1) + " " + (oz - p[1] * s).toFixed(1); }
+  // The same scenes drawn as the mode cards are (owner): the bed line, the part's outline, its layers as lines with
+  // the plugin's ones in teal, a layer every 5.2 px; W x H in CSS pixels. `build` makes the scene (it reads LS).
+  function outlinePicture(build, W, H) {
+    var sc, pad = 8, bot = 9, s;
+    try {
+      LS = 1; sc = build();
+      var b = sc.bounds; s = Math.min((W - 2 * pad) / (b[1] - b[0]), (H - pad - bot) / (b[3] - b[2]));
+      LS = 5.2 / (s * sc.L); sc = build();
+    } finally { LS = 1; }
+    var b2 = sc.bounds, ox = (W - s * (b2[1] - b2[0])) / 2 - b2[0] * s, oz = (H + (b2[3] - b2[2]) * s) / 2 - 1 + b2[2] * s;  // centred, with the bed line
+    function m(p) { return (ox + p[0] * s).toFixed(2) + " " + (oz - p[1] * s).toFixed(2); }
     function d(pts, close) { return pts.map(function (p, i) { return (i ? "L" : "M") + m(p); }).join("") + (close ? "Z" : ""); }
-    var id = "s" + (++uid), bw = Math.max(1.2, (sc.L || 1) * s * 0.86), lift = (-bw * 0.24).toFixed(2);
-    var out = ["<defs>" + gradients(id) + '<clipPath id="' + id + '"><path d="' + d(sc.shape, true) + '"/></clipPath>'];
+    var id = "o" + (++uid), out = ['<defs><clipPath id="' + id + '"><path d="' + d(sc.shape, true) + '"/></clipPath>'];
     sc.layers.forEach(function (L, i) { if (L.clip) out.push('<clipPath id="' + id + "h" + i + '"><path d="' + d(L.clip, true) + '"/></clipPath>'); });
     out.push("</defs>");
-    if (!mini) out.push('<rect width="' + W + '" height="' + H + '" fill="url(#' + id + 'bg)"/>');
-    var xs = sc.shape.map(function (p) { return p[0]; }), x0 = ox + Math.min.apply(null, xs) * s, x1 = ox + Math.max.apply(null, xs) * s;
-    out.push('<ellipse cx="' + ((x0 + x1) / 2).toFixed(1) + '" cy="' + (oz + 0.5).toFixed(1) + '" rx="' + ((x1 - x0) / 2 + (mini ? 4 : 10)).toFixed(1) +
-      '" ry="' + (mini ? 2.6 : 5) + '" fill="url(#' + id + 'sh)"/>');
-    out.push('<rect x="' + (pad / 2) + '" y="' + oz.toFixed(1) + '" width="' + (W - pad) + '" height="' + (mini ? 3.5 : 7) + '" rx="' + (mini ? 1.75 : 3.5) +
-      '" fill="url(#' + id + 'bed)"/><line class="pv-bedline" x1="' + (pad / 2 + 2) + '" x2="' + (W - pad / 2 - 2) + '" y1="' + (oz + 0.6).toFixed(1) + '" y2="' + (oz + 0.6).toFixed(1) + '"/>');
-    (sc.marks || []).forEach(function (mk) { if (mk.cls === "pv-sup") out.push('<path class="pv-sup" d="' + d(mk.line) + '"/>'); });
-    out.push('<path class="pv-part" d="' + d(sc.shape, true) + '"/><g clip-path="url(#' + id + ')">');
+    var x0 = pad, x1 = W - pad;  // one plate length in every picture of a size
+    out.push('<line class="mi pv-bedline" x1="' + x0.toFixed(2) + '" x2="' + x1.toFixed(2) + '" y1="' + (oz + 1.5).toFixed(2) + '" y2="' + (oz + 1.5).toFixed(2) + '"/>');
+    (sc.marks || []).forEach(function (mk) { if (mk.cls === "pv-sup") out.push('<path class="mi sup" d="' + d(mk.line) + '"/>'); });
+    out.push('<g clip-path="url(#' + id + ')">');
     var after = [];
     sc.layers.forEach(function (L, i) {
-      var k = BEAD[L.cls], path = d(L.pts), el;
-      if (k) el = '<path class="bd bd-' + k + '" stroke-width="' + bw.toFixed(2) + '" d="' + path + '"/>' +
-        '<path class="hl hl-' + k + '" stroke-width="' + (bw * 0.28).toFixed(2) + '" transform="translate(0 ' + lift + ')" d="' + path + '"/>';
-      else el = '<path class="' + L.cls + '" d="' + path + '"/>';
+      var np = L.cls === "pv-np" || L.cls === "pv-shell", el;
+      if (L.cls === "pv-iron") el = '<path class="mi np iron" d="' + d(L.pts) + '"/>';
+      else el = '<path class="mi' + (np ? " np" : "") + '" stroke-width="' + (np ? 1.5 : 1.1) + '" d="' + d(L.pts) + '"/>';
       if (L.clip) el = '<g clip-path="url(#' + id + "h" + i + ')">' + el + "</g>";
       if (L.unclipped) after.push(el); else out.push(el);
     });
-    out.push('</g><path class="pv-outline" d="' + d(sc.shape, true) + '"/>');
+    out.push('</g><path class="mi" stroke-width="1.3" d="' + d(sc.shape, true) + '"/>');
     out = out.concat(after);
-    if (!mini) (sc.marks || []).forEach(function (mk) {
+    (sc.marks || []).forEach(function (mk) {
       if (mk.cls === "pv-sup") return;
-      if (mk.line) {
-        out.push('<path class="' + mk.cls + '" d="' + d(mk.line) + '"/>');
-        if (mk.arrow) {
-          var p1 = mk.line[mk.line.length - 1], p0 = mk.line[mk.line.length - 2], ang = Math.atan2(p1[1] - p0[1], p1[0] - p0[0]), hl = 7 / s;
-          var a1 = [p1[0] - hl * Math.cos(ang - 0.5), p1[1] - hl * Math.sin(ang - 0.5)], a2 = [p1[0] - hl * Math.cos(ang + 0.5), p1[1] - hl * Math.sin(ang + 0.5)];
-          out.push('<path class="pv-arrowhead" d="' + d([a1, p1, a2], true) + '"/>');
-        }
-      }
+      if (mk.line) out.push('<path class="' + mk.cls + '" d="' + d(mk.line) + '"/>');
       if (mk.text) { var xy = m([mk.x, mk.z]).split(" "); out.push(pill(Number(xy[0]), Number(xy[1]), mk.text, mk.anchor || "middle")); }
     });
     return out.join("");
   }
-  function legendHtml(items) {
-    var col = {"pv-planar": "var(--bead)", "pv-np": "var(--bead-np)", "pv-shell": "var(--bead-shell)", "pv-iron": "var(--accent)", "pv-cut": "var(--warn)"};
-    return (items || []).map(function (it) {
-      var dash = it[0] === "pv-iron" || it[0] === "pv-cut";
-      return '<span><span class="sw' + (dash ? " dash" : "") + '" style="' + (dash ? "border-color:" : "background:") + col[it[0]] + '"></span>' + esc(it[1]) + "</span>";
-    }).join("");
-  }
 
   // -------------------------------------------------------- clearance diagram
-  function hotend(x, y) {  // a small hotend drawing, nozzle tip at (x, y)
+  function hotend(x, y, profile) {  // a small hotend drawing, nozzle tip at (x, y); profile: seen from the side
+    if (profile) return hotendSide(x, y);
     var fins = "";
     for (var f = 0; f < 6; f++) fins += "M" + (x - 11) + " " + (y - 30 - 3 * f) + "h22";
     return '<g class="hotend"><rect class="he-sink" x="' + (x - 11) + '" y="' + (y - 47) + '" width="22" height="19" rx="2.5"/><path class="he-fin" d="' + fins + '"/>' +
@@ -12926,6 +19926,28 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       '<rect class="he-sock" x="' + (x - 15) + '" y="' + (y - 23) + '" width="30" height="13" rx="4"/>' +
       '<rect class="he-brass" x="' + (x - 5.5) + '" y="' + (y - 10.5) + '" width="11" height="4" rx="1"/>' +
       '<path class="he-brass" d="M' + (x - 4.2) + " " + (y - 6.5) + "h8.4l-2.6 6.5h-3.2z" + '"/></g>';
+  }
+  function hotendSide(x, y) {  // the hotend seen from the right: a narrower heater block, the heatsink and the
+    // carriage plate behind it (towards the back, +Y, on the right) that holds the head on the gantry
+    var fins = "";
+    for (var f = 0; f < 6; f++) fins += "M" + (x - 7) + " " + (y - 30 - 3 * f) + "h16";
+    return '<g class="hotend"><rect class="he-plate" x="' + (x + 9) + '" y="' + (y - 52) + '" width="6" height="32" rx="1.5"/>' +
+      '<rect class="he-sink" x="' + (x - 7) + '" y="' + (y - 47) + '" width="16" height="19" rx="2.5"/><path class="he-fin" d="' + fins + '"/>' +
+      '<rect class="he-metal" x="' + (x - 2.5) + '" y="' + (y - 29) + '" width="5" height="7"/>' +
+      '<rect class="he-sock" x="' + (x - 9) + '" y="' + (y - 23) + '" width="18" height="13" rx="4"/>' +
+      '<rect class="he-brass" x="' + (x - 5.5) + '" y="' + (y - 10.5) + '" width="11" height="4" rx="1"/>' +
+      '<path class="he-brass" d="M' + (x - 4.2) + " " + (y - 6.5) + "h8.4l-2.6 6.5h-3.2z" + '"/></g>';
+  }
+  function viewInset(axis) {  // the bed from above in the corner (front at the bottom): the line this picture
+    // cuts through the nozzle, and where it is seen from (an arrow: from the front, or from the right side)
+    var x0 = 190, y0 = 7, s = 30, cx = x0 + s / 2, cy = y0 + s / 2, side = axis === "Y", cls = side ? "pv-ax-y" : "pv-ax-x";
+    var line = side ? "M" + cx + " " + (y0 + 3) + "V" + (y0 + s - 3) : "M" + (x0 + 3) + " " + cy + "H" + (x0 + s - 3);
+    var eye = side ? "M" + (x0 + s + 9) + " " + (cy - 4) + "l-6 4l6 4z" : "M" + (cx - 4) + " " + (y0 + s + 9) + "l4 -6l4 6z";
+    return '<g class="pv-inset"><title>' + (side ? "Seen from the right side: the cut runs front to back (Y)" : "Seen from the front: the cut runs left to right (X)") +
+      '</title><rect class="pv-inset-bed" x="' + x0 + '" y="' + y0 + '" width="' + s + '" height="' + s + '" rx="3"/>' +
+      '<path class="pv-axis ' + cls + '" d="' + line + '"/><circle class="pv-inset-tip" cx="' + cx + '" cy="' + cy + '" r="2.6"/>' +
+      '<path class="pv-eye ' + cls + '" d="' + eye + '"/>' +
+      '<text class="pv-axname ' + cls + '" x="' + (x0 - 4) + '" y="' + (cy + 4) + '" text-anchor="end">' + axis + "</text></g>";
   }
   function arcLabel(tipX, tipY, ang, side, r, text) {  // angle arc from the bed up to `ang` on one side
     var a = rad(clamp(ang, 1, 90)), sx = side > 0 ? 1 : -1;
@@ -12967,10 +19989,14 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     parts.push('<text class="pv-side" x="232" y="' + (tipY + 19) + '" text-anchor="end">' + esc(labPos) + '</text><text class="pv-side" x="8" y="' + (tipY + 19) + '">' + esc(labNeg) + "</text>");
     svg.innerHTML = parts.join("");
   }
+  // title "X": the head from the front (left / right); "Y": from the right side (front / back). Each picture has
+  // its axis colour (X red, Y green, as Orca's plate), the cut it shows in a top view in the corner, the head drawn
+  // as seen that way, and the gantry along the picture (front) or end-on behind the head (side)
   function diagram(svg, title, aPos, aNeg, R, gantry, sPos, sNeg, labPos, labNeg, measured, nh) {
-    var tipX = 120, tipY = 128, id = "d" + (++uid), parts = [frame(id, tipY)];
+    var tipX = 120, tipY = 128, id = "d" + (++uid), side = title === "Y", axcls = side ? "pv-ax-y" : "pv-ax-x";
+    var parts = [frame(id, tipY), '<path class="pv-axis ' + axcls + '" d="M10 ' + tipY + 'H230"/>', viewInset(title)];
     if (!(R > 0)) {
-      svg.innerHTML = parts.join("") + hotend(tipX, tipY) + pill(120, 60, "No head model: collision check off", "middle");
+      svg.innerHTML = parts.join("") + hotend(tipX, tipY, side) + pill(120, 60, "No head model: collision check off", "middle");
       return;
     }
     var span = Math.max(R, gantry || 0, 10), k = Math.min(108 / span, 100 / R);
@@ -12981,7 +20007,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       var rn = 0.3 + nh * Math.tan(rad(35)), cneg = rad(clamp(aNeg, 1, 90));
       var xr = Math.max(rn, nh / Math.tan(a0)), xl = Math.max(rn, nh / Math.tan(cneg));
       env = [P(-0.3, 0), P(0.3, 0), P(rn, nh), P(xr, nh)];
-      for (var k = 0; k <= 48; k++) { var tt = a0 + (a1 - a0) * k / 48; env.push(P(R * Math.cos(tt), R * Math.sin(tt))); }
+      for (var j = 0; j <= 48; j++) { var tt = a0 + (a1 - a0) * j / 48; env.push(P(R * Math.cos(tt), R * Math.sin(tt))); }  // (not k: the scale)
       env.push(P(-xl, nh), P(-rn, nh));
     } else {
       env = [P(0, 0)];
@@ -12991,13 +20017,16 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     if (gantry > 0) {
       var gy = (tipY - gantry * k).toFixed(1);
       parts.push('<line class="pv-gantry" x1="8" x2="232" y1="' + gy + '" y2="' + gy + '"/>' + pill(14, Number(gy) - 6, "gantry " + fmt(gantry, 1) + " mm", "start"));
+      // from the side the gantry (it runs left to right) is seen end-on, just behind the head; the line is where
+      // the bed passes under it
+      if (side) parts.push('<rect class="pv-beam" x="' + (tipX + 15) + '" y="' + (Number(gy) - 11).toFixed(1) + '" width="16" height="11" rx="2"/>');
     }
     [[sPos, 1], [sNeg, -1]].forEach(function (sl) {
       if (sl[0] == null) return;
       var r = Math.min(R, 115 / k), ang = rad(sl[0]);
       parts.push('<path class="pv-allow" d="M' + P(0, 0) + "L" + P(sl[1] * r * Math.cos(ang), r * Math.sin(ang)) + '"/>');
     });
-    parts.push(hotend(tipX, tipY));
+    parts.push(hotend(tipX, tipY, side));
     parts.push(arcLabel(tipX, tipY, aPos, 1, 30, fmt(aPos, 0) + DEG) + arcLabel(tipX, tipY, aNeg, -1, 30, fmt(aNeg, 0) + DEG));
     parts.push(pill(tipX, Math.max(16, tipY - R * k - 6), (measured ? "radius " : "reach ") + fmt(R, 0) + " mm", "middle"));
     parts.push('<text class="pv-side" x="232" y="' + (tipY + 19) + '" text-anchor="end">' + esc(labPos) + '</text><text class="pv-side" x="8" y="' + (tipY + 19) + '">' + esc(labNeg) + "</text>");
@@ -13021,6 +20050,8 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     toolListeners = [];
     toolFrame = document.createElement("iframe");
     toolFrame.title = "Cut planes";
+    var th = document.documentElement.getAttribute("data-orca-theme");  // the tool in Orca's theme too
+    if (th) html = html.replace(/<html([^>]*)>/i, function (h, a) { return "<html" + a.replace(/\sdata-orca-theme="[^"]*"/, "") + ' data-orca-theme="' + th + '">'; });
     toolFrame.srcdoc = /<head[^>]*>/i.test(html) ? html.replace(/<head[^>]*>/i, function (h) { return h + shim; }) : shim + html;
     toolFrame.addEventListener("load", linkToolSave);
     $("toolHost").textContent = ""; $("toolHost").appendChild(toolFrame); $("toolLoading").hidden = true;
@@ -13028,6 +20059,10 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   }
   // the tool's own Save bar is hidden; the page's bar shows its Save and status (same place as on the other tabs)
   function toolDoc() { try { return toolFrame && toolFrame.contentDocument; } catch (e) { return null; } }
+  if (window.MutationObserver) new MutationObserver(function () {  // Orca switched light / dark: the tool follows
+    var d = toolDoc(), th = document.documentElement.getAttribute("data-orca-theme");
+    if (d && d.documentElement && th) d.documentElement.setAttribute("data-orca-theme", th);
+  }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-orca-theme"]});
   function syncToolSave() {
     var d = toolDoc(), b = d && d.getElementById("save"), st = d && d.getElementById("status");
     $("toolSave").disabled = !b || b.disabled;
@@ -13063,7 +20098,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     var bar = $("scopeBar"); bar.hidden = !DOCKED;
     bar.querySelectorAll("[data-scope]").forEach(function (b) { b.setAttribute("aria-pressed", (b.getAttribute("data-scope") === "object") === !!scope ? "true" : "false"); });
     var names = plate.slice(); Object.keys(cfg.objects || {}).forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
-    var sel = $("scopeObj"); sel.hidden = !scope; sel.textContent = "";
+    var sel = $("scopeObj"); sel.hidden = !scope; sel.textContent = ""; $("objRow").hidden = !scope;
     names.forEach(function (n) { var o = document.createElement("option"); o.value = n;
       o.textContent = n + (plate.indexOf(n) < 0 ? " (not on the plate)" : "") + ((cfg.objects || {})[n] ? " •" : ""); sel.appendChild(o); });
     if (scope) sel.value = scope;
@@ -13088,32 +20123,35 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     MODES.forEach(function (d) {
       var b = document.createElement("button"); b.type = "button"; b.className = "mode"; b.setAttribute("aria-pressed", d[0] === m ? "true" : "false");
       var pic = document.createElementNS("http://www.w3.org/2000/svg", "svg"); pic.setAttribute("viewBox", "0 0 120 50"); pic.setAttribute("aria-hidden", "true");
-      pic.innerHTML = sceneSvg(scene(sceneMode(d[0]), DEFAULTS, true), 120, 50, true);
+      pic.innerHTML = modeIcon(d[0]); pic.setAttribute("data-scene", {planar: "bridge", helical: "vase"}[d[0]] || d[0]);
       var t = document.createElement("b"); t.textContent = d[1]; var s = document.createElement("span"); s.textContent = d[2];
       b.appendChild(pic); b.appendChild(t); b.appendChild(s); b.onclick = function () { set("mode", d[0]); render(); changed(); }; box.appendChild(b);
     });
     var on = m !== "off";
     $("modeBox").hidden = !on; $("pickBox").hidden = on;
-    if (on) { $("modeCap").textContent = CAPS[m] || ""; $("modeTip").textContent = TIPS[m] || ""; }
+    if (on) { $("modeCap").textContent = modeCaption(m); $("modeTip").textContent = TIPS[m] || "";
+      $("modeTitle").textContent = (MODES.filter(function (d) { return d[0] === m; })[0] || [m, m])[1]; }
     fill("modeFields", on ? F[m] : []); fill("moreFields", on ? F[m + "_more"] : []); $("moreBox").hidden = !on || !(F[m + "_more"] || []).length;
+    var bends = ["tilted", "conical", "conformal", "spherical"].indexOf(m) >= 0;
+    fill("contourFields", bends ? F.contouring : []); $("contourBox").hidden = !bends;
     fill("headFields", F.head); fill("sideFields", F.sides); fill("supportFields", F.supports); fill("limitFields", F.limits);
-    fill("bottomFields", F.bottoms); fill("waveFields", F.waves); fill("bridgeFields", F.bridges);
+    fill("bottomFields", F.bottoms); fill("waveFields", F.waves); fill("bridgeFields", F.bridges); syncBottoms(); syncOverhangs(); syncHelical();
     var cp = cfg.cut_planes || {}, objs = Object.keys(cp).filter(function (k) { return cp[k] && (cp[k].planes || []).length; }), n = objs.length;
     var pn = n ? "Cut planes saved for " + objs.length + " object(s) (" + objs.join(", ") + "): they print in tilted layers unless the mode is Off or an np: modifier says otherwise." : "";
     $("planesNote").textContent = pn; $("guidePlanes").textContent = pn || "No cut planes saved in this process preset yet.";
     $("extrasBox").hidden = m !== "planar";
-    if (m === "curved_tops") {  // extras set under Flat + extras that also apply here
+    $("ohFig").hidden = m !== "overhangs";
+    if (m === "curved_tops" || m === "helical") {  // extras set under Flat + extras that also apply here
       var on = [];
       if (num(get("curved_bottoms.shells"), 0) !== 0) on.push("curved bottoms");
       if (["top", "infill"].indexOf(String(get("waves.mode"))) >= 0) on.push(get("waves.mode") === "top" ? "waves on the top shells" : "waves in the infill");
       if (get("bridges.enabled")) on.push("catenary bridges");
-      if (on.length) $("modeTip").textContent = TIPS.curved_tops + " Also on (set under Flat + extras): " + on.join(", ") + ".";
+      if (on.length) $("modeTip").textContent = TIPS[m] + " Also on (set under Flat + extras): " + on.join(", ") + ".";
     }
     drawPictures();
     $("raw").value = JSON.stringify(cfg, null, 2);
   }
   // the tilted mode is mostly cut planes: its picture is the old "segments" one
-  function sceneMode(m) { return m === "tilted" ? "segments" : m; }
   var lastHead = boot.head || null;
   function drawPictures() {
     var c = merge(DEFAULTS, view());  // (the chosen mode's picture is its card: no second one under it)
@@ -13122,10 +20160,17 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     diagram($("headX"), "X", ax, axn, R, g, R > 0 ? h.slope_xpos : null, R > 0 ? h.slope_xneg : null, "+X right " + fmt(ax, 0) + DEG, fmt(axn, 0) + DEG + " left −X", true, nh);
     diagram($("headY"), "Y", ay, ayn, R, g, R > 0 ? h.slope_ypos : null, R > 0 ? h.slope_yneg : null, "+Y back " + fmt(ay, 0) + DEG, fmt(ayn, 0) + DEG + " front −Y", true, nh);
     var wm = (c.waves || {}).mode;
-    $("pvBottoms").innerHTML = sceneSvg(bottomsScene(c), 300, 150, false);
-    $("pvWaves").innerHTML = sceneSvg(wm === "whole" ? wavesScene(c, true) : planarScene(merge(c, wm === "off" ? {waves: {mode: "top"}} : {}), false), 300, 150, false);
-    $("pvBridges").innerHTML = sceneSvg(bridgeScene(c), 300, 150, false);
-    $("pvPlanes").innerHTML = sceneSvg(segmentsScene(c), 300, 170, false);
+    $("pvBottoms").innerHTML = outlinePicture(function () { return bottomsScene(c); }, 150, 75);
+    $("pvWaves").innerHTML = outlinePicture(function () {
+      return wm === "whole" ? wavesScene(c, true) : planarScene(merge(c, wm === "off" ? {waves: {mode: "top"}} : {}), false); }, 150, 75);
+    $("pvBridges").innerHTML = outlinePicture(function () { return bridgeScene(c); }, 150, 75);
+    var ohs = String((c.overhangs || {}).style);
+    ohs = ohs === "arc" || ohs === "curved" ? ohs : "wave";
+    $("pvOverhangs").innerHTML = overhangPicture(ohs);
+    $("ohCap").textContent = ohs === "arc" ? "Seen from above: a shelf on a post (dashed). Arcs grow from the middle of the post's edge, the edge loop last." :
+      ohs === "curved" ? "The idea: each layer runs flat across, then under the lean bends down as a short straight piece to the underside, so every line rests on the one before." :
+      "Seen from above: a shelf on a post (dashed). Waves follow the post's edge, row after row, the edge loop last.";
+    $("pvPlanes").innerHTML = outlinePicture(function () { return segmentsScene(c); }, 240, 136);
     $("wavesCap").textContent = wm === "top" ? "On the top shells: a texture." : wm === "infill" ? "In the sparse infill: layers lock into each other." :
       wm === "whole" ? "Through the whole object, from the flat base up." : "Off (the picture shows top shells). Top shells: a texture. Sparse infill: stronger layer bonding. Whole object: every layer waves.";
   }
@@ -13149,7 +20194,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   var headTimer = null;
   function unsaved() { return !!(Object.keys(pending).length || rawPending || Object.keys(pendingObj).length || Object.keys(resetObj).length); }
   function changed() {
-    $("raw").value = JSON.stringify(cfg, null, 2); drawPictures(); clearTimeout(headTimer); headTimer = setTimeout(askHead, 250);
+    $("raw").value = JSON.stringify(cfg, null, 2); drawPictures(); syncBottoms(); syncOverhangs(); syncHelical(); clearTimeout(headTimer); headTimer = setTimeout(askHead, 250);
     if (DOCKED && unsaved()) { status("Unsaved changes: press Save", "bad"); $("save").disabled = false; }
     renderScope();
   }
@@ -13226,7 +20271,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     render(); changed();
   };
   var MODE_NAMES = {off: "Off (flat)", planar: "flat + extras", curved_tops: "curved tops", tilted: "tilted layers",
-    conical: "conical", conformal: "conformal", waves: "waves"};
+    conical: "conical", spherical: "spherical", conformal: "conformal", waves: "waves"};
   function showRun(st) {  // what the last slice did, so it's clear whether the plugin ran
     setTimeout(sizeTool, 0);
     var el = $("lastRun"); if (!DOCKED || !st) { el.hidden = true; return; }
@@ -13234,10 +20279,19 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     el.hidden = false;
     if (!objs.length) { el.className = "lastrun none"; el.textContent = "Last slice: Orca hasn't run Non-planar since it started. Press Slice plate."; return; }
     el.className = "lastrun";
-    el.textContent = "Last slice: " + objs.map(function (o) {
+    // owner: only the file name, then "Show more"; open, the whole of it and "Show less" (stays open on a new slice)
+    var text = runOpen ? "Last slice: " + objs.map(function (o) {
       return o.name + " — " + (MODE_NAMES[o.mode] || o.mode) + (o.mode === "tilted" && o.planes ? ", " + o.planes + " cut plane" + (o.planes > 1 ? "s" : "") : "");
-    }).join("; ") + (st.gcode ? ". G-code done at " + st.gcode.time + " (" + st.gcode.summary + ")." : ".");
+    }).join("; ") + (st.gcode ? ". G-code done at " + st.gcode.time + " (" + st.gcode.summary + ")." : ".")
+      : "Last slice: " + objs.map(function (o) { return o.name; }).join(", ");
+    var t = document.createElement("span"), b = document.createElement("button");
+    t.className = "runtext"; t.textContent = text;
+    b.type = "button"; b.className = "runmore"; b.setAttribute("aria-expanded", runOpen ? "true" : "false");
+    b.textContent = runOpen ? "Show less" : "\u2026 Show more";
+    b.onclick = function () { runOpen = !runOpen; showRun(st); };
+    el.textContent = ""; el.appendChild(t); el.appendChild(document.createTextNode(" ")); el.appendChild(b);
   }
+  var runOpen = false;
   $("pipeSelect").onclick = function () { send({cmd: "select"}); status("Selecting…"); };
   $("save").onclick = function () {
     if (host.saveConfig && boot.dialog) { host.saveConfig(cfg); status("Saved", "ok"); return; }
@@ -13263,7 +20317,8 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   if (host.onMessage) host.onMessage(onMessage);
   if (boot.dialog && host.getConfig) {  // Orca's config dialog: its own bridge has the settings being edited
     try {
-      var got = host.getConfig(), use = function (c) { if (c) { cfg = typeof c === "string" ? JSON.parse(c) : c; render(); } };
+      // (R112) a stored config misses the keys added since it was saved: they show their defaults, as the plugin uses them
+      var got = host.getConfig(), use = function (c) { if (c) { cfg = merge(defaults, typeof c === "string" ? JSON.parse(c) : c); render(); } };
       if (got && typeof got.then === "function") got.then(use); else use(got);
     } catch (e) {}
   }

@@ -4,7 +4,12 @@ Everything above a cut plane (inside its footprint) is a *segment*, printed
 in its own tilted layers once the material it rests on is printed. Segments
 nest: a plane whose origin lies in another segment is its child, and of two
 crossing sibling planes the one the wedge above both rests on most carries
-it (Unlayered Slicer's rule, read for ideas only).
+it (Unlayered Slicer's rule, read for ideas only). A child takes over above
+its own plane; its parent's plane holds it back only where the parent
+reaches (inside the parent's footprint): past it the child's tilt carries on
+(R92: a rectangle over a smaller circle stayed flat outside the circle).
+Of two segments that both hold a point, the deeper one wins, then the one
+first in order (:meth:`SegmentField.beats`).
 
 Stock Orca makes layers only up to the part's real height, but a segment has
 to wait for the material under its whole cut face, so in layer space the
@@ -48,6 +53,12 @@ class Segment:
     scale: float = 1.0
     build: tuple[float, float, float] | None = None
     lift: float = 0.0
+    #: the plane a part belongs to, and whether it is kept flat: then its layers wait for that plane's cut parts
+    #: (never above the tilted layer printed with them: the owner's "layers wait for each other")
+    group: str = ""
+    waits: bool = False
+    #: the filament the part prints in (1-based; 0: as Orca has it): its outline goes to Orca's region of it
+    filament: int = 0
 
     def __post_init__(self):
         n = np.asarray(self.normal, dtype=float)
@@ -134,6 +145,8 @@ class SegmentField(Field):
     #: layers above z0 are compressed by c (1/c times thicker) to fit Orca's layer count
     z0: float = math.inf
     c: float = 1.0
+    #: segment -> (lowest, highest point of its cut face, highest layer value on it), set by :meth:`fit`
+    reach: dict = field(default_factory=dict, repr=False, compare=False)
 
     nonlinear = False
 
@@ -179,14 +192,41 @@ class SegmentField(Field):
         return out
 
     # ------------------------------------------------------------- real space
+    def depth(self, k: int) -> int:
+        return len(self._chain(k)) - 1 if k >= 0 else -1
+
+    def beats(self, j: int, k: int) -> bool:
+        """Whether segment ``j`` takes a point that both ``j`` and ``k`` hold (:meth:`holds`): the deeper one, then
+        the one first in order. Every segment beats the base (-1)."""
+        if j == k or j < 0:
+            return False
+        if k < 0:
+            return True
+        dj, dk = self.depth(j), self.depth(k)
+        if dj != dk:
+            return dj > dk
+        order = self._order()
+        return order.index(j) < order.index(k)
+
+    def holds(self, k: int, x, y, z) -> np.ndarray:
+        """Where segment ``k`` may own the point: above its plane, inside its footprint, and above each ancestor's
+        plane where that ancestor reaches (past an ancestor's footprint its plane is no limit: R92)."""
+        seg = self.segments[k]
+        ok = (seg.signed(x, y, z) > self.eps) & seg.in_footprint(x, y)
+        for a in self._chain(seg.parent):
+            sa = self.segments[a]
+            above = sa.signed(x, y, z) > self.eps
+            ok &= above if sa.footprint is None else (above | ~sa.in_footprint(x, y))
+        return ok
+
     def membership(self, x, y, z) -> np.ndarray:
         """Index of the segment owning each real point (-1: the base)."""
         x, y, z = np.broadcast_arrays(*(np.asarray(t, dtype=float) for t in (x, y, z)))
         owner = np.full(x.shape, -1, dtype=np.int64)
-        for k in self._order():  # a child is only reached through its parent
-            seg = self.segments[k]
-            inside = (seg.signed(x, y, z) > self.eps) & seg.in_footprint(x, y) & (owner == seg.parent)
-            owner = np.where(inside, k, owner)
+        depth = np.array([self.depth(k) for k in range(len(self.segments))] + [-1], dtype=np.int64)
+        for k in self._order():  # parents first; a deeper segment takes over, one as deep doesn't
+            take = self.holds(k, x, y, z) & (depth[owner] < depth[k])
+            owner = np.where(take, k, owner)
         return owner
 
     def phi(self, x, y, z):
@@ -231,19 +271,29 @@ class SegmentField(Field):
     def owner_of_layer(self, x, y, phi, near: float = 0.5) -> np.ndarray:
         """Who prints point (x, y) of layer ``phi``, by the slicer's rule.
 
-        Segment k when it has started, its layer point is above its own plane
-        and every ancestor's (on k's layer), inside the footprints and not in
-        a child's region; the base when below every first-level cut. Deepest
-        wins. When nobody qualifies, the base, unless one misses by less than
-        ``near`` mm (rounding at a boundary): then the one that misses least."""
+        Segment k when it has started and its layer point is one k holds
+        (:meth:`holds`: above its own plane, inside its footprint, above every
+        ancestor's plane where that ancestor reaches) and no segment that
+        beats k holds (:meth:`beats`); the base where no segment holds its
+        layer point. When nobody qualifies, the base, unless one misses by
+        less than ``near`` mm (rounding at a boundary): then the one that
+        misses least."""
         x, y, phi = np.broadcast_arrays(*(np.asarray(t, dtype=float) for t in (x, y, phi)))
         shape = x.shape
         x, y, phi = x.ravel(), y.ravel(), phi.ravel()
         n = len(self.segments)
         foot = [sg.in_footprint(x, y) for sg in self.segments]
-        kids: dict[int, list[int]] = {k: [] for k in range(-1, n)}
-        for c, sg in enumerate(self.segments):
-            kids[sg.parent].append(c)
+        over = {k: [j for j in range(n) if self.beats(j, k)] for k in range(-1, n)}
+
+        def held(j, z):
+            """How far inside segment j's hold the points at height z are (> 0: held)."""
+            sg = self.segments[j]
+            h = np.where(foot[j], sg.signed(x, y, z), -np.inf)
+            for a in self._chain(sg.parent):
+                sa = self.segments[a].signed(x, y, z)
+                h = np.minimum(h, np.where(foot[a], sa, np.inf))
+            return h
+
         owner = np.full(x.shape, -1, dtype=np.int64)
         best = np.full(x.shape, -np.inf)
         found = np.zeros(x.shape, dtype=bool)
@@ -256,11 +306,9 @@ class SegmentField(Field):
             else:
                 sg = self.segments[k]
                 z = sg.z_of(x, y, phi)
-                m = np.where((phi >= sg.phi0 - self.eps) & foot[k], sg.signed(x, y, z), -np.inf)
-                for a in self._chain(sg.parent):
-                    m = np.minimum(m, np.where(foot[a], self.segments[a].signed(x, y, z), -np.inf))
-            for c in kids[k]:
-                m = np.minimum(m, np.where(foot[c], -self.segments[c].signed(x, y, z), np.inf))
+                m = np.where(phi >= sg.phi0 - self.eps, held(k, z), -np.inf)
+            for c in over[k]:
+                m = np.minimum(m, -held(c, z))
             valid = m > -1e-6
             take = valid | (~found & (m > best))
             if self.solid is not None:
@@ -325,7 +373,43 @@ class SegmentField(Field):
                         f"(limit {max_thickness_ratio:.2f}x; the lowest cut starts at {max(0.0, self.z0):.1f} mm of "
                         f"{top:.1f} mm); lower the cuts or tilt them less")
                 self._fit_phi0(faces)
+        self.reach = {}
+        for k, face in faces.items():
+            if face is not None and len(face[0]):
+                xs, ys, zs = face
+                self.reach[k] = (float(zs.min()), float(zs.max()), float(np.max(self.segments[k].phi(xs, ys, zs))))
         return self
+
+    def first_over(self, x, y, phi, phi_own) -> np.ndarray:
+        """Where point (x, y) of the layer whose top is ``phi`` (its outline sliced at ``phi_own``, the layer's
+        middle) is one of the first two layers of a segment there (a layer below, at the same XY, belongs to
+        someone else): the tangent of the segment's cut tilt; NaN elsewhere. The first rests on another owner's
+        layers, such as the flat base's steps under a tilted cut, the second on what the first made of them
+        (R77)."""
+        x, y, phi, own = np.broadcast_arrays(*(np.asarray(t, dtype=float) for t in (x, y, phi, phi_own)))
+        shape = x.shape
+        x, y, phi, own = x.ravel(), y.ravel(), phi.ravel(), own.ravel()
+        below = 3.0 * own - 2.0 * phi  # the middle of the layer below (as thick as this one)
+        below2 = 5.0 * own - 4.0 * phi  # ... and of the one below that
+        cand = np.zeros(x.shape, dtype=bool)
+        for k, sg in enumerate(self.segments):
+            top = self.reach[k][2] if k in self.reach else sg.phi0
+            cand |= (own >= sg.phi0 - self.eps) & (below2 <= top + self.eps)
+        out = np.full(x.shape, np.nan)
+        idx = np.nonzero(cand)[0]
+        if len(idx):
+            a = self.owner_of_layer(x[idx], y[idx], own[idx])
+            b = self.owner_of_layer(x[idx], y[idx], below[idx])
+            b2 = self.owner_of_layer(x[idx], y[idx], below2[idx])
+            slope = np.array([math.tan(math.radians(sg.cut_tilt_deg)) for sg in self.segments] + [np.nan])
+            out[idx] = np.where((a >= 0) & ((a != b) | (a != b2)), slope[a], np.nan)
+        return out.reshape(shape)
+
+    def cut_heights(self) -> tuple[float, float] | None:
+        """Lowest and highest point of the cut faces over the part (None before :meth:`fit`)."""
+        if not self.reach:
+            return None
+        return min(r[0] for r in self.reach.values()), max(r[1] for r in self.reach.values())
 
     def _fit_lift(self, mesh: Mesh, faces) -> None:
         """Start a segment with its own build direction at its lowest point
@@ -350,7 +434,7 @@ class SegmentField(Field):
         just under its underside (its own face or an ancestor's, where the
         material just above is the segment's). That owner may be the parent,
         the base or a crossing segment that starts later itself: repeat until
-        nothing changes."""
+        nothing changes. A part kept flat (``waits``) waits for the cut parts of its plane (:meth:`_wait_for_siblings`)."""
         e = 0.02
         probes = {}
         for q, face in faces.items():
@@ -392,10 +476,30 @@ class SegmentField(Field):
                             m = dn == j
                             vals[m] = self.segments[j].phi(xs[m], ys[m], zs[m])
                     new = float(np.max(vals))
+                if seg.waits and seg.group:  # kept flat: never above the lowest layer point of its plane's cut parts
+                    new = self._wait_for_siblings(k, new, faces)
                 if abs(new - seg.phi0) > 1e-9:
                     seg.phi0, changed = new, True
             if not changed:
                 break
+
+    def _wait_for_siblings(self, k: int, phi0: float, faces) -> float:
+        """The start of part ``k``, kept flat, delayed (from ``phi0``) just enough that its flat layer never stands
+        above the lowest point of the layer printing a cut part of its plane at the same time (each layer rises by
+        1 / scale at any XY, so one check holds for all). A narrow branch kept flat beside a wide tilted one ran up
+        to 3.3 mm above it: the head printing the tilted branch's low end met it."""
+        seg = self.segments[k]
+        for j, s2 in enumerate(self.segments):
+            face = faces.get(j)
+            if j == k or s2.group != seg.group or s2.waits or face is None or not len(face[0]):
+                continue
+            xs, ys = face[0], face[1]
+            ref = max(phi0, s2.phi0)
+            low = float(np.min(s2.z_of(xs, ys, np.full(len(xs), ref))))
+            top = float(seg.z_of(xs[:1], ys[:1], np.array([ref]))[0]) + (seg.phi0 - phi0) / seg.scale
+            if top > low + 1e-9:
+                phi0 += (top - low) * seg.scale
+        return phi0
 
     def slicer(self, mesh: Mesh, max_edge: float = 1.0) -> "SegmentSlicer":
         return SegmentSlicer(self, mesh)
@@ -511,9 +615,18 @@ def _face_samples(sec, segs: list, k: int, step: float = 0.5, max_grid: int = 60
     return P[:, 0].copy(), P[:, 1].copy()
 
 
+#: how far beside the plane a cut face is taken (mm): a part cut on the plane (Orca's cut tool, a face picked in the
+#: Cut planes tool) has corners up to about a micron either side of it, and a section exactly on it loses pieces
+FACE_GAP = 1e-3
+
+
 def cut_face(mesh: Mesh, seg: Segment):
-    """The part's section by the cut plane, in XY (inside the footprint)."""
-    sec = PlaneSectioner(mesh, seg.normal).section(float(np.dot(seg.normal, seg.origin)))
+    """The part's section by the cut plane, in XY (inside the footprint): what is just below the plane and what is
+    just above it (R80)."""
+    sx = PlaneSectioner(mesh, seg.normal)
+    d = float(np.dot(seg.normal, seg.origin))
+    lo, hi = sx.section(d - FACE_GAP), sx.section(d + FACE_GAP)
+    sec = hi if lo.is_empty else lo if hi.is_empty else as_multipolygon(shapely.union_all([lo, hi]))
     if seg.footprint is not None and not sec.is_empty:
         sec = sec.intersection(seg.footprint)
     return sec
@@ -522,10 +635,10 @@ def cut_face(mesh: Mesh, seg: Segment):
 class SegmentSlicer:
     """Exact slicing for a segment field (no subdivision needed).
 
-    Layer ``phi`` = the base's flat section at ``base_z(phi)`` below every
-    first-level cut, plus each started segment's tilted section on its layer
-    plane: above its own plane and its ancestors', inside its footprint, below
-    its children."""
+    Layer ``phi`` = the base's flat section at ``base_z(phi)`` where no
+    segment holds it, plus each started segment's tilted section on its layer
+    plane where it holds it (:meth:`SegmentField.holds`) and no segment that
+    beats it does."""
 
     #: gap between pieces of different owners that touch in one layer (mm): each gets its own
     #: walls, or Orca draws one loop around both and the nozzle jumps between their heights
@@ -543,8 +656,9 @@ class SegmentSlicer:
             return float(self.field.base_z(phi)), 0.0, 0.0
         return self.field.segments[owner].layer_plane(phi)
 
-    def _above(self, plane: Segment, owner: int, phi: float, bounds):
-        """XY region where owner's layer ``phi`` lies above ``plane`` (None: nowhere)."""
+    def _above(self, plane: Segment, owner: int, phi: float, bounds, footprint: bool = True):
+        """XY region where owner's layer ``phi`` lies above ``plane`` (None: nowhere), inside its footprint unless
+        ``footprint`` is False."""
         a, b, c = self._surface(owner, phi)
         nx, ny, nz = plane.normal
         ox, oy, oz = plane.origin
@@ -553,15 +667,37 @@ class SegmentSlicer:
         region = _halfplane(-nx * ox - ny * oy + nz * (a - oz), nx + nz * b, ny + nz * c,
                             Polygon([(x0 - pad, y0 - pad), (x1 + pad, y0 - pad), (x1 + pad, y1 + pad),
                                      (x0 - pad, y1 + pad)]))
-        if plane.footprint is not None and region is not None:
+        if footprint and plane.footprint is not None and region is not None:
             region = region.intersection(plane.footprint)
         return region
 
+    def _under_ancestors(self, geom, k: int, owner: int, phi: float):
+        """``geom`` less what lies, on owner's layer ``phi``, under an ancestor of segment ``k`` where that ancestor
+        reaches (past its footprint its plane is no limit: R92). None: nothing left."""
+        for a in self.field._chain(self.field.segments[k].parent):
+            if geom is None or geom.is_empty:
+                return None
+            sa = self.field.segments[a]
+            up = self._above(sa, owner, phi, geom.bounds, footprint=False)
+            if sa.footprint is None:
+                geom = geom.intersection(up) if up is not None else None
+            else:
+                under = sa.footprint if up is None else sa.footprint.difference(up)
+                geom = geom.difference(under)
+        return geom
+
+    def _held(self, k: int, owner: int, phi: float, bounds):
+        """XY region where owner's layer ``phi`` is held by segment ``k`` (:meth:`SegmentField.holds`)."""
+        region = self._above(self.field.segments[k], owner, phi, bounds)
+        return None if region is None else self._under_ancestors(region, k, owner, phi)
+
     def _below_children(self, geom, phi: float, owner: int):
-        for seg in self.field.segments:
-            if seg.parent == owner and not geom.is_empty:
-                cut = self._above(seg, owner, phi, geom.bounds)
-                if cut is not None:
+        """``geom`` (owner's layer ``phi``) less where a segment that beats the owner holds it."""
+        fld = self.field
+        for j in range(len(fld.segments)):
+            if not geom.is_empty and fld.beats(j, owner):
+                cut = self._held(j, owner, phi, geom.bounds)
+                if cut is not None and not cut.is_empty:
                     geom = geom.difference(cut)
         return geom
 
@@ -579,14 +715,12 @@ class SegmentSlicer:
                 continue
             if seg.footprint is not None:
                 sec = sec.intersection(seg.footprint)
-            for p in fld._chain(k):  # above its own plane (with a build direction) and every ancestor's
-                if p == k and seg.build is None:
-                    continue
-                region = self._above(fld.segments[p], k, phi, sec.bounds) if not sec.is_empty else None
-                if region is None:  # the layer is below that plane everywhere
-                    sec = as_multipolygon(None)
-                    break
-                sec = sec.intersection(region)
+            if seg.build is not None and not sec.is_empty:  # above its own plane (its layers aren't parallel to it)
+                region = self._above(seg, k, phi, sec.bounds)
+                sec = sec.intersection(region) if region is not None else as_multipolygon(None)
+            if not sec.is_empty:  # above every ancestor's plane where that ancestor reaches
+                sec = self._under_ancestors(sec, k, k, phi)
+                sec = as_multipolygon(None) if sec is None else sec
             sec = self._below_children(sec, phi, k)
             if not sec.is_empty:
                 parts.append((k, sec))

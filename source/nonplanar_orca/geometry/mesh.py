@@ -65,6 +65,34 @@ class Mesh:
         fp = np.concatenate(parts) if len(meshes) > 1 or meshes[0].face_part is not None else None
         return Mesh(np.vstack(verts), np.vstack(faces), fp)
 
+    def closed_by_index(self) -> bool:
+        """Every edge is shared, by vertex index, by exactly two triangles."""
+        if not len(self.faces):
+            return True
+        e = np.concatenate([self.faces[:, [0, 1]], self.faces[:, [1, 2]], self.faces[:, [2, 0]]])
+        e.sort(axis=1)
+        _, counts = np.unique(e, axis=0, return_counts=True)
+        return bool((counts == 2).all())
+
+    def welded(self, tol: float = 1e-6) -> "Mesh":
+        """Corners at the same place (within ``tol`` mm) made one vertex; triangles left without area dropped.
+
+        Some programs write a 3MF whose triangles share no vertices (each its own three corners); Orca keeps them
+        so. The slicers here walk a section's contour from edge to shared edge, so such a mesh gives open
+        contours, and the cut face of a plane came out empty (R79). A mesh whose edges already pair up is kept
+        as it is: welding closed shells that touch would join them into edges of four triangles."""
+        if not len(self.vertices) or self.closed_by_index():
+            return self
+        keys = np.round(self.vertices / tol).astype(np.int64)
+        uniq, first, inv = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+        inv = inv.reshape(-1)
+        if len(uniq) == len(self.vertices):
+            return self
+        faces = inv[self.faces]
+        ok = (faces[:, 0] != faces[:, 1]) & (faces[:, 1] != faces[:, 2]) & (faces[:, 2] != faces[:, 0])
+        part = None if self.face_part is None else self.face_part[ok]
+        return Mesh(self.vertices[first], faces[ok], part)
+
     def transformed(self, matrix: np.ndarray) -> "Mesh":
         """Apply a 4x4 affine matrix. Mirroring matrices flip face orientation back."""
         m = np.asarray(matrix, dtype=np.float64)
@@ -150,24 +178,57 @@ class Mesh:
 
 
 # ---------------------------------------------------------------------- slicing
-def _loops_to_geometry(loops: list[np.ndarray]) -> MultiPolygon:
-    """Closed loops combined even-odd (orientation independent)."""
-    polys = []
+def _loops_to_geometry(loops: list[np.ndarray], oriented: bool = False) -> MultiPolygon:
+    """Closed loops combined even-odd; ``oriented`` loops (solid on their left) by their turning where that differs
+    (R81): inside wherever they wind round a point, as Orca slices, so bodies of one mesh that overlap are joined,
+    not cut out of each other."""
+    polys, turns = [], []
     for loop in loops:
         if len(loop) < 3:
             continue
         p = Polygon(loop)
+        turn = 1 if p.exterior.is_ccw else -1
         if not p.is_valid:
             p = shapely.make_valid(p)
         if not p.is_empty and p.area > 1e-9:
             polys.append(p)
+            turns.append(turn)
     if not polys:
         return MultiPolygon()
-    polys.sort(key=lambda p: -p.area)
+    order = sorted(range(len(polys)), key=lambda i: -polys[i].area)
+    polys, turns = [polys[i] for i in order], [turns[i] for i in order]
+    if oriented and len(polys) > 1:
+        wound = _by_winding(polys, turns)
+        if wound is not None:
+            return wound
     geom = polys[0]
     for p in polys[1:]:
         geom = geom.symmetric_difference(p)
     return as_multipolygon(geom)
+
+
+def _by_winding(polys: list, turns: list[int]):
+    """The loops' nonzero-winding union, or None where it is what even-odd gives (loops that don't cross, turning
+    alternately as they nest: every well-made mesh)."""
+    if not all(isinstance(p, Polygon) for p in polys):
+        return None  # a loop crossing itself (a broken mesh): as before
+    rings = [p.exterior for p in polys]
+    a, b = shapely.STRtree(rings).query(rings, predicate="intersects")
+    if not (a != b).any():
+        for i, ring in enumerate(rings):  # larger loops come first: only they can hold loop i
+            pt = shapely.Point(ring.coords[0])
+            around = [j for j in range(i) if polys[j].contains(pt)]
+            if (sum(turns[j] for j in around) + turns[i] != 0) != (len(around) % 2 == 0):
+                break
+        else:
+            return None
+    lines = shapely.union_all([shapely.boundary(p) for p in polys])
+    keep = []
+    for face in shapely.polygonize([lines]).geoms:
+        pt = face.point_on_surface()
+        if sum(t for p, t in zip(polys, turns) if p.contains(pt)) != 0:
+            keep.append(face)
+    return as_multipolygon(shapely.make_valid(shapely.union_all(keep))) if keep else MultiPolygon()
 
 
 class MeshSlicer:
@@ -234,7 +295,7 @@ class MeshSlicer:
             lines = shapely.linestrings(np.stack([start_p, end_p], axis=1))
             polys = list(shapely.polygonize([shapely.line_merge(shapely.union_all(lines))]).geoms)
             return _loops_to_geometry([np.asarray(p.exterior.coords) for p in polys])
-        return _loops_to_geometry(loops)
+        return _loops_to_geometry(loops, oriented=True)
 
 
 def _chain(start_k, end_k, start_p):

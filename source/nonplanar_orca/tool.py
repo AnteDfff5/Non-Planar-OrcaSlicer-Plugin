@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 
 import numpy as np
 
@@ -55,7 +56,7 @@ def tool_mesh(mo) -> tuple[Mesh, list, tuple]:
         tm = vol.mesh()
         v = np.asarray(tm.vertices(), dtype=np.float64).reshape(-1, 3)
         f = np.asarray(tm.triangles(), dtype=np.int64).reshape(-1, 3)
-        m = Mesh(v, f).transformed(inst @ _mat(vol.matrix()))
+        m = Mesh(v, f).welded().transformed(inst @ _mat(vol.matrix()))
         try:
             is_part = bool(vol.is_model_part())
         except Exception:
@@ -121,8 +122,21 @@ def clean_planes(planes) -> list[dict]:
             continue
         if not q["split"]:
             q["build"] = _clean_build(p.get("build", "plane"))
+            if cutplanes.filament_of(p.get("filament")):
+                q["filament"] = cutplanes.filament_of(p.get("filament"))
         if p.get("enabled", True) is False:
             q["enabled"] = False  # kept, but left out of the preview and of slicing
+        shape = p.get("shape")
+        if shape in cutplanes.SHAPES:  # a sized plane; anything else reaches across the whole object
+            try:
+                dims = {k: float(p.get(k)) for k in (("w", "l") if shape == "rect" else ("d",))}
+            except (TypeError, ValueError):
+                dims = None
+            if dims and all(math.isfinite(v) and v > 0 for v in dims.values()):
+                q["shape"] = shape
+                q.update({k: round(float(np.clip(v, cutplanes.SIZE_MIN, cutplanes.SIZE_MAX)), 3) for k, v in dims.items()})
+        if p.get("intersect") is True:
+            q["intersect"] = True  # goes through other planes instead of stopping where it meets one
         parts = []
         for e in p.get("parts") or []:
             try:
@@ -130,9 +144,60 @@ def clean_planes(planes) -> list[dict]:
             except (TypeError, ValueError, AttributeError):
                 continue
             if len(at) == 3:
-                parts.append({"at": at, "build": _clean_build(e.get("build", "plane"))})
+                part = {"at": at, "build": _clean_build(e.get("build", "plane"))}
+                if cutplanes.filament_of(e.get("filament")):
+                    part["filament"] = cutplanes.filament_of(e.get("filament"))
+                parts.append(part)
         q["parts"] = parts
         out.append(q)
+    return out
+
+
+def filament_colours() -> list[str]:
+    """The plate's filaments, one colour each (Orca's ``filament_colour``); one or none: []."""
+    try:
+        import orca
+
+        bundle = orca.host.preset_bundle
+        bundle = bundle() if callable(bundle) else bundle
+        raw = bundle.full_config_value("filament_colour")
+        if isinstance(raw, str):
+            raw = [c for c in raw.replace(",", ";").split(";")]
+        cols = [str(c).strip().strip('"') for c in (raw or [])]
+        if len(cols) < 2:
+            names = bundle.current_filament_preset_names()
+            cols = cols + ["#888888"] * (len(list(names or [])) - len(cols))
+    except Exception:
+        return []
+    return cols if len(cols) > 1 else []
+
+
+def filament_names(count: int) -> list[str]:
+    """The plate's filaments named as Orca's Filament panel names them ("PLA Basic", "Generic PETG"): the preset
+    name without its "@printer" ending, and Bambu's own without "Bambu " (Orca draws its logo there instead).
+    ``count`` names ("" where Orca gave none); [] if Orca gives none at all."""
+    names: list = []
+    try:
+        bundle = orca.host.preset_bundle
+        bundle = bundle() if callable(bundle) else bundle
+        for get in (lambda: bundle.current_filament_preset_names(), lambda: bundle.full_config_value("filament_settings_id")):
+            try:
+                raw = get()
+            except Exception:
+                continue
+            if isinstance(raw, str):
+                raw = raw.split(";")
+            names = [str(n).strip().strip('"') for n in (raw or [])]
+            if any(names):
+                break
+    except Exception:
+        return []
+    if not any(names) or count < 1:
+        return []
+    out = []
+    for n in (names + [""] * count)[:count]:
+        n = re.sub(r"\s*@[^@]*$", "", n).strip()
+        out.append(n[6:] if n.startswith("Bambu ") and len(n) > 6 else n)
     return out
 
 
@@ -215,7 +280,8 @@ class ToolSession:
             planes = (saved.get(mo.name) or {}).get("planes") or []
             objs.append({"id": str(mo.id()), "name": mo.name, "size": _round(hi - lo, 1), "planes": len(planes), "modifier_cuts": mods})
         cfg = self._settings()
-        return {"type": "objects", "objects": objs,
+        fils = filament_colours()
+        return {"type": "objects", "objects": objs, "filaments": fils, "filament_names": filament_names(len(fils)),
                 "limits": {"max_tilt": float(cfg.get("max_tilt") or 0.0), "segment_tilt": float(cfg["segments"].get("max_tilt", 40.0)),
                            "max_thickness_ratio": float(cfg["segments"].get("max_thickness_ratio", 1.6)),
                            "head_slopes": _head_slopes(cfg)}}
@@ -263,24 +329,26 @@ class ToolSession:
             if len(cent):
                 owners = fld.membership(cent[:, 0], cent[:, 1], cent[:, 2])
                 phi = fld.phi(cent[:, 0], cent[:, 1], cent[:, 2])
-        # segment index -> colour slot: modifier cuts first, then planes' parts in order
+        # segment -> colour slot: modifier cuts first, then planes' parts in order. By the segment itself: the
+        # field sorts its segments by height, so its indices are not these (the view swapped two parts' colours)
         colour = {}
         slot = 1
-        for k in range(len(mod_segs)):
-            colour[k] = slot
+        for ms in mod_segs:
+            colour[id(ms)] = slot
             slot += 1
         info = []
-        k = len(mod_segs)
         for p in plans:
             if p.disabled:
                 info.append({"parts": [], "off": True})
                 continue
             parts = []
             for j, seg in enumerate(p.segments):
-                colour[k] = slot
+                kept_flat = seg.waits  # unticked: grey, like the flat layers
+                colour[id(seg)] = 0 if kept_flat else slot
                 part = p.parts[j] if j < len(p.parts) else None
                 t, d = tilt_dir_of(seg.layer_normal)
-                entry = {"slot": slot, "tilt": round(t, 1), "dir": round(d, 1), "build": p.builds[j] if j < len(p.builds) else "plane",
+                entry = {"slot": colour[id(seg)], "tilt": round(t, 1), "dir": round(d, 1), "build": p.builds[j] if j < len(p.builds) else "plane",
+                         "filament": seg.filament,
                          "at": _round(part.centroid, 2) if part is not None else None,
                          "lean": [round(part.lean[0], 1), round(part.lean[1], 1)] if part is not None else None}
                 clears = _clears(slopes, d + 180.0)  # previous layers rise on the side the plane leans away from
@@ -290,21 +358,21 @@ class ToolSession:
                 elif gmt > 0 and t > gmt + 0.5:
                     warnings.append(f"{seg.name}: layers lean {t:.0f}°, more than your warning angle of {gmt:.0f}°")
                 parts.append(entry)
-                slot += 1
-                k += 1
+                slot += 0 if kept_flat else 1
             if not p.segments:
                 warnings.append(f"Plane {p.index + 1} doesn't cut the object")
             info.append({"parts": parts})
-        slots = np.array([colour.get(int(o), 0) for o in owners], dtype=int) if len(owners) else np.zeros(0, dtype=int)
+        by_k = [colour.get(id(s), 0) for s in fld.segments] if fld is not None else []  # the field's index -> slot
+        slots = np.array([by_k[o] if 0 <= o < len(by_k) else 0 for o in owners.tolist()], dtype=int) if len(owners) else np.zeros(0, dtype=int)
         arrows = []
         if fld is not None:
             v = mesh.vertices
             own = fld.membership(v[:, 0], v[:, 1], v[:, 2])
             for k2, seg in enumerate(fld.segments):
                 m = own == k2
-                if m.any():
+                if m.any() and by_k[k2]:  # no arrow on a part kept flat
                     c = v[m].mean(axis=0)
-                    arrows.append({"slot": colour.get(k2, 0), "at": _round(c, 2), "dir": _round(seg.layer_normal, 4)})
+                    arrows.append({"slot": by_k[k2], "at": _round(c, 2), "dir": _round(seg.layer_normal, 4)})
         return {"type": "preview", "seq": seq, "slots": slots.tolist(), "phi": _round(phi, 2), "planes": info,
                 "modifiers": len(mod_segs), "arrows": arrows, "warnings": warnings, "compression": round(1.0 / fld.c, 2) if fld is not None and fld.c < 1 else 1.0}
 

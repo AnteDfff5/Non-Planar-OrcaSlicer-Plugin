@@ -13,6 +13,7 @@ class ShellPath:
     flow: np.ndarray  # (N-1,) flow multiplier per segment (1 = nominal)
     role: str = "fill"  # "perimeter" | "fill"
     closed: bool = False
+    speed: float | None = None  # mm/s of this path alone (None: its shell's)
 
 
 @dataclass
@@ -31,6 +32,9 @@ class Shell:
     speed: float | None = None  # mm/s; None: the role's default
     kind: str = ""  # what it is, written as a comment
     tool: int | None = None  # the filament Orca printed it with (None: whatever is loaded at the end of the layer)
+    inside: bool = False  # inside the part, nothing to mark: line to line straight across, as Orca does in a layer
+    fan: int = -1  # the part fan (%) while it prints (-1: as Orca has it)
+    travel_speed: float = 0.0  # mm/s of the travels between its paths (0: Orca's travel speed)
 
     @property
     def max_z(self) -> float:
@@ -39,3 +43,13 @@ class Shell:
     @property
     def is_support(self) -> bool:
         return self.role.startswith("Support")
+
+    @property
+    def is_overhang(self) -> bool:
+        """Arcs or waves of the Overhangs mode (flat, in their own layer), or its curved layers' lines (in the
+        band of the layer after): no layer tag of their own."""
+        return self.kind.startswith(("arc overhang", "wave overhang", "curved overhang"))
+
+    @property
+    def is_curved_overhang(self) -> bool:
+        return self.kind.startswith("curved overhang")

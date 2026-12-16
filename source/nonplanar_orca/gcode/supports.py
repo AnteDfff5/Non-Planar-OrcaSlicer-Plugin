@@ -27,14 +27,16 @@ import numpy as np
 import shapely
 
 from ..geometry.mesh import as_multipolygon
-from ..geometry.paths import flow_mm3_per_mm, mask_to_polygons, rectilinear_fill, resample
+from ..geometry.paths import flow_mm3_per_mm, mask_to_polygons, rectilinear_fill, resample, resample_each, resample_points
 from ..geometry.raster import Grid, binary_dilate, binary_erode, label_components, uf_find
 from ..toolpaths import Shell, ShellPath
 from .motion import NB_X, NB_Y
-from .scan import cumlen
+from .scan import cumlen, per_point
 
 MIN_PIECE = 1.0  # support pieces shorter than this (mm) between left-out stretches go too
 AIR_WARN = 5.0  # warn when this much support (mm) prints with nothing under it
+BRIDGE_MAX = 8.0  # mm: support held on both sides this close bridges (Orca's interface over its base lines)
+OVERHANG_MAX = 2.0  # mm: a support line's free end this long past what holds it is held too
 COLUMN_GAP = 0.2  # a column on the part keeps this gap (Orca's default bottom distance)
 COLUMN_SPACING = 1.5  # fill spacing in a column
 COLUMN_MAX_SPEED = 150.0  # mm/s
@@ -45,6 +47,8 @@ SECTION_SPREAD = 3.0  # the tilted surface rises at most this much across one se
 FLAT_SLOPE = 0.02  # a layer flatter than this keeps Orca's support lines; steeper ones slice the volume
 VOLUME_RES = 0.25  # cell size (mm) of the re-sliced tree volume
 VOLUME_MAX_CELLS = 250_000  # per flat layer (the cells grow on a large plate)
+CARRIED_CELLS = 256  # flat support: cells handed down from the support a piece holds up (where the layers come first)
+CHANGE_AHEAD = 3  # flat support in its own filament goes at most this many layers early, into a section of it
 
 
 def drop_short_runs(drop: np.ndarray, pts: np.ndarray, min_len: float) -> np.ndarray:
@@ -370,7 +374,10 @@ def _interleave_for(rw, o) -> int:
     keys = [q[0] for q in layers]
     pgs = np.array([q[1] for q in layers])
     all_keys = sorted(layer_g)
-    runs = []  # (flat height, annotation, points (object frame XY))
+    # Orca's support (interface) filament: 0 is Default, the filament loaded; then the plugin prints each piece
+    # with the filament loaded where it goes (None), not the one Orca had loaded where it planned it
+    default = (getattr(rw.s, "support_filament", None) == 0, getattr(rw.s, "support_interface_filament", None) == 0)
+    runs = []  # (flat height, annotation, points (object frame XY), filament or None)
     for k, a, m, sup in moves:
         if not sup or k in rw.sup_idle or m.ins is None:
             continue
@@ -380,9 +387,10 @@ def _interleave_for(rw, o) -> int:
         P = m.pts - np.asarray(off)
         zc = round(float(_zc(m)[0]), 4)
         d = np.diff(np.r_[0, keep.astype(np.int8), 0])
+        t = None if default["interface" in a.feature.lower()] else rw.tool_at(k)
         for r0, r1 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
             if r1 - r0 >= 2 and float(np.hypot(*np.diff(P[r0:r1], axis=0).T).sum()) >= MIN_RESLICED:
-                runs.append((zc, a, P[r0:r1], rw.tool_at(k)))
+                runs.append((zc, a, P[r0:r1], t))
     if not runs:
         return 0
     allp = np.vstack([r[2] for r in runs])
@@ -442,19 +450,20 @@ def _interleave_for(rw, o) -> int:
     isl = np.zeros(len(runs), dtype=np.int64)
     lab_of: dict[float, np.ndarray] = {}
     first: list[int] = []  # per island: the first layer reaching its height over it
+    solo: list[bool] = []  # per island: tilted part under it (it waits for that, whatever it holds up)
+    lvl: dict[float, tuple] = {}  # height -> the islands' cells there (rows, columns), their island, J there
     base = 0
     for z in zs:
         idx = by_z[z]
         m = np.zeros(grid.shape, dtype=bool)
-        pts = [resample(runs[i][2], 0.5 * res) for i in idx]
-        for q in pts:
-            ci, cj = grid.cell_of(q[:, 0], q[:, 1])
-            m[cj, ci] = True
+        q = resample_points([runs[i][2] for i in idx], 0.5 * res)  # all of this height's support at once
+        ci, cj = grid.cell_of(q[:, 0], q[:, 1])
+        m[cj, ci] = True
         lab, n = label_components(binary_dilate(m, max(1, int(round(1.0 / res)))))
         lab_of[z] = np.where(lab > 0, lab + base, 0)
-        for i, q in zip(idx, pts):
-            ci, cj = grid.cell_of(q[:1, 0], q[:1, 1])
-            isl[i] = base + int(lab[cj[0], ci[0]])
+        q0 = np.array([runs[i][2][0] for i in idx], dtype=float)  # each run's island: the one at its start
+        ci, cj = grid.cell_of(q0[:, 0], q0[:, 1])
+        isl[idx] = base + lab[cj, ci].astype(np.int64)
         # the layer passing through (x, y, z) has the value phi(x, y, z): the first of ours at or above it
         cells = np.nonzero(lab)
         ph = np.asarray(o.phi_of(Xc[cells], Yc[cells], np.full(len(cells[0]), z)), dtype=float)
@@ -462,28 +471,61 @@ def _interleave_for(rw, o) -> int:
         lj = lab[cells]
         fj = np.full(n + 1, len(pgs), dtype=np.int64)
         np.minimum.at(fj, lj, jj)
+        waits = np.zeros(n + 1, dtype=bool)  # tilted part under it: it waits for that
+        np.logical_or.at(waits, lj, lowest_tilted[cells] < z)
         f = np.searchsorted(flat_h, z - 0.01)  # the first flat layer at or above this height
         if f < len(flat_idx) and z <= z_low:
-            waits = np.zeros(n + 1, dtype=bool)  # tilted part under it: it waits for that
-            np.logical_or.at(waits, lj, lowest_tilted[cells] < z)
             fj = np.where(waits, fj, np.minimum(fj, flat_idx[f]))
         first.extend(fj[1:].tolist())
+        solo.extend(waits[1:].tolist())
+        lvl[z] = (cells[0], cells[1], lab_of[z][cells], jj)
         base += n
     first = np.array([0] + first, dtype=np.int64)  # island ids start at 1
-    # no piece after the support resting on it: pull pieces earlier, top down
-    for z_lo, z_hi in zip(zs[-2::-1], zs[:0:-1]):
-        lo, hi = lab_of[z_lo], binary_dilate(lab_of[z_hi] > 0, 1)
-        hi_lab = lab_of[z_hi]
-        both = (lo > 0) & hi
-        if not both.any():
-            continue
-        # every island above that touches it, through the dilated cells
-        near = np.where(hi_lab > 0, hi_lab, 0)
-        for dj, di in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
-            sh = np.roll(np.roll(near, dj, axis=0), di, axis=1)
-            c = (lo > 0) & (sh > 0)
-            if c.any():
-                np.minimum.at(first, lo[c], first[sh[c]])
+    solo = np.array([False] + solo, dtype=bool)
+    # top down: no piece after the support resting on it, and none later than the plugin's layers reach its
+    # height over the support it holds up. Trees merging under a wide top out where a plane passes low: each
+    # far trunk waited for the layers to reach it over itself, the top only for them to reach it near the
+    # part, and it pulled every lower height of the far trunks into the layer before it, a dozen at once
+    # (R86); now the trunks go up together. Each island hands down the cells of its own and of what it holds
+    # up where the layers come first; through a part's flat layers only up to the slope's bottom (R32)
+    carried: dict[int, tuple] = {}
+    for zi in range(len(zs) - 1, -1, -1):
+        z = zs[zi]
+        cj, ci, cl, cJ = lvl[z]
+        parts = [(cj, ci, cl, cJ)]
+        if zi + 1 < len(zs):
+            lo, up = lab_of[z], lab_of[zs[zi + 1]]
+            pairs = []
+            for dj, di in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):  # every island above touching it
+                sh = np.roll(np.roll(up, dj, axis=0), di, axis=1)
+                c = (lo > 0) & (sh > 0)
+                if c.any():
+                    pairs.append(np.column_stack([lo[c], sh[c]]))
+            if pairs:
+                pr = np.vstack(pairs)
+                span = int(pr[:, 1].max()) + 1  # unique (island, island above) pairs, sorted as np.unique(axis=0)
+                key = np.unique(pr[:, 0].astype(np.int64) * span + pr[:, 1])
+                pr = np.column_stack([key // span, key % span])
+                np.minimum.at(first, pr[:, 0], first[pr[:, 1]])
+                got = [(carried[h], lo_i) for lo_i, h in pr.tolist() if not solo[lo_i] and h in carried]
+                if got:
+                    gj = np.concatenate([q[0] for q, _ in got])
+                    gi = np.concatenate([q[1] for q, _ in got])
+                    gl = np.concatenate([np.full(len(q[0]), L, dtype=np.int64) for q, L in got])
+                    gJ = np.searchsorted(pgs, np.asarray(o.phi_of(Xc[gj, gi], Yc[gj, gi], np.full(len(gj), z)),
+                                                         dtype=float) - 0.02)
+                    if z > z_low:
+                        gJ = np.where(flat_j[np.minimum(gJ, len(pgs) - 1)], len(pgs), gJ)
+                    np.minimum.at(first, gl, gJ)
+                    parts.append((gj, gi, gl, gJ))
+        aj, ai, al, aJ = (np.concatenate([q[k] for q in parts]) for k in range(4))
+        order = np.lexsort((aJ, al))  # by island, then where the layers come first
+        sl = al[order]
+        rank = np.arange(len(sl)) - np.searchsorted(sl, sl, side="left")
+        order = order[rank < CARRIED_CELLS]
+        ids, at = np.unique(al[order], return_index=True)
+        carried = {int(L): (aj[order[a0:a1]], ai[order[a0:a1]])
+                   for L, a0, a1 in zip(ids.tolist(), at.tolist(), at[1:].tolist() + [len(order)])}
     def slot_for(j: int, z: float) -> float:
         """The layer it goes after: of the layers before the one that reaches it (back to the part layer
         before that), the last whose own height is not above the support's (Orca's support-only layer at
@@ -497,7 +539,8 @@ def _interleave_for(rw, o) -> int:
         return fit[-1] if fit else cands[0]
 
     # the filament: Orca prints one filament per section of a layer (a PETG interface in its own section);
-    # a piece goes into a section of its filament, the latest one in time and not before the support under it
+    # a piece goes into a section of its filament, the latest one in time and not before the support under it,
+    # at most CHANGE_AHEAD layers early (the base's last section got every piece due after it, R86)
     tool_keys = rw.tool_layers(o)
     pos = {k: i for i, k in enumerate(all_keys)}
     isl_tool: dict[int, int | None] = {}
@@ -517,24 +560,26 @@ def _interleave_for(rw, o) -> int:
                 lo_i = max((pos[slot_of[int(u)]] for u in under.tolist() if int(u) in slot_of), default=-1)
             pick = due
             if len(tool_keys) > 1 and t is not None and due not in tool_keys.get(t, ()):
-                ok = [k for k in all_keys[max(lo_i, 0):pos[due] + 1] if k in tool_keys.get(t, ())]
+                lo_k = max(lo_i, pos[due] - CHANGE_AHEAD, 0)
+                ok = [k for k in all_keys[lo_k:pos[due] + 1] if k in tool_keys.get(t, ())]
                 if ok:
                     pick = ok[-1]
                 else:  # no section of its filament in time: a filament change of the plugin's (never late);
                     # with the other pieces of that change where they can be, so there are few changes
-                    near = [k for k in changes.get(t, ()) if max(lo_i, 0) <= pos[k] <= pos[due]]
+                    near = [k for k in changes.get(t, ()) if lo_k <= pos[k] <= pos[due]]
                     pick = max(near, key=pos.get) if near else due
                     changes.setdefault(t, set()).add(pick)
             slot_of[I] = pick
 
     out: dict[tuple, list] = {}
+    # every run resampled in one pass, with its height (the same numbers as one run at a time)
+    qs = resample_each([np.column_stack([r[2], np.full(len(r[2]), r[0] - o.z_shift)]) for r in runs], 0.5)
     for i, (z, a, P, t) in enumerate(runs):
         slot = slot_of.get(int(isl[i])) or slot_for(int(first[isl[i]]), z)
         role = "Support interface" if "interface" in a.feature.lower() else "Support"
         key = (slot, z, role, round(float(a.width or w), 3), round(float(a.height or lh), 3), t)
-        q = resample(P, 0.5)
-        out.setdefault(key, []).append(ShellPath(np.column_stack([q, np.full(len(q), z - o.z_shift)]),
-                                                 np.ones(len(q) - 1), "fill", False))
+        q = qs[i]
+        out.setdefault(key, []).append(ShellPath(q, np.ones(len(q) - 1), "fill", False))
     for (slot, z, role, ww, hh, t) in sorted(out, key=lambda q: q[:5]):
         o.shells_after_z.setdefault(slot, []).append(
             Shell(-1, 0, -1, ww, hh, flow_mm3_per_mm(ww, hh), out[(slot, z, role, ww, hh, t)], role=role,
@@ -883,10 +928,10 @@ def fill_holes(mask: np.ndarray) -> np.ndarray:
 
 # ------------------------------------------------------------------ in air
 def _stack(rows):
-    L = np.concatenate([np.full(len(r[1]), r[0], dtype=np.int64) for r in rows])
+    L = np.concatenate([np.full(len(r[1]), r[0], dtype=float) for r in rows])  # Orca layer (+ a step, R78)
     X = np.concatenate([r[1] for r in rows])
     Y = np.concatenate([r[2] for r in rows])
-    Z = np.concatenate([np.broadcast_to(np.asarray(r[3], dtype=float), np.shape(r[1])) for r in rows])
+    Z = np.concatenate([per_point(r[3], np.shape(r[1])) for r in rows])
     S = np.concatenate([np.full(len(r[1]), bool(r[4])) for r in rows])
     return L, X, Y, Z, S
 
@@ -912,10 +957,43 @@ def air_mask(L, X, Y, Z, S, floor_z: float, res: float = 0.5, window: float = 1.
     return air
 
 
+def bridges(rows: list, air: np.ndarray) -> np.ndarray:
+    """Which ``air`` points bridge: on a support line (rows printed one after the other that join up), a stretch
+    with something under both its ends at most BRIDGE_MAX apart, or a free end at most OVERHANG_MAX past the last
+    point with something under it. Orca prints its interface across its base lines, 2.5 mm apart (R71)."""
+    out = np.zeros(len(air), dtype=bool)
+    starts = np.r_[0, np.cumsum([len(r[1]) for r in rows])]
+    i = 0
+    while i < len(rows):
+        j = i + 1
+        while (j < len(rows) and rows[j][0] == rows[i][0] and bool(rows[j][4]) == bool(rows[i][4])
+               and len(rows[j][1]) and len(rows[j - 1][1])
+               and abs(float(rows[j][1][0]) - float(rows[j - 1][1][-1])) < 0.05
+               and abs(float(rows[j][2][0]) - float(rows[j - 1][2][-1])) < 0.05):
+            j += 1
+        a, b = int(starts[i]), int(starts[j])
+        ra = air[a:b]
+        if ra.any() and not ra.all():
+            x = np.concatenate([np.asarray(r[1], dtype=float) for r in rows[i:j]])
+            y = np.concatenate([np.asarray(r[2], dtype=float) for r in rows[i:j]])
+            along = np.r_[0.0, np.cumsum(np.hypot(np.diff(x), np.diff(y)))]
+            d = np.diff(np.r_[0, ra.astype(np.int8), 0])
+            for r0, r1 in zip(np.nonzero(d == 1)[0], np.nonzero(d == -1)[0]):
+                lo, hi = r0 > 0, r1 < len(ra)  # held just before / just after
+                span = along[r1 if hi else r1 - 1] - along[r0 - 1 if lo else r0]
+                if (lo and hi and span <= BRIDGE_MAX) or (lo != hi and span <= OVERHANG_MAX):
+                    out[a + r0:a + r1] = True
+        i = j
+    return out
+
+
 def in_air(printed: list, floor_z: float) -> tuple[int, float | None]:
-    """(support points printed with nothing under them, the lowest one's height)."""
+    """(support points printed with nothing under them, the lowest one's height); bridges between support
+    lines are held."""
     L, X, Y, Z, S = _stack(printed)
     air = air_mask(L, X, Y, Z, S, floor_z)
+    if air.any():
+        air &= ~bridges(printed, air)
     if not air.any():
         return 0, None
     return int(air.sum()), float(Z[air].min())

@@ -29,6 +29,56 @@ def resample(points: np.ndarray, max_seg: float, closed: bool = False) -> np.nda
     return np.vstack([pts[:1], out])
 
 
+def resample_points(paths: list, max_seg: float) -> np.ndarray:
+    """The points of every open path in ``paths`` resampled as :func:`resample` does (the same numbers), all in
+    one array, in no particular order: one numpy pass instead of one per path."""
+    P = np.concatenate([np.asarray(p, dtype=float) for p in paths])
+    lens = np.array([len(p) for p in paths], dtype=np.int64)
+    ends = np.cumsum(lens) - 1
+    a = np.ones(len(P), dtype=bool)
+    a[ends] = False  # every point but a path's last starts a segment
+    a = np.nonzero(a)[0]
+    first = P[ends - lens + 1]
+    if not len(a):
+        return first
+    seg = P[a + 1] - P[a]
+    n = np.maximum(1, np.ceil(np.hypot(seg[:, 0], seg[:, 1]) / max_seg).astype(np.int64))
+    k = np.repeat(np.arange(len(seg)), n)
+    t = (np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n) + 1) / n[k]
+    out = P[a][k] + seg[k] * t[:, None]
+    out[np.cumsum(n) - 1] = P[a + 1]  # exactly the original vertices
+    return np.vstack([first, out])
+
+
+def resample_each(paths: list, max_seg: float) -> list:
+    """``[resample(p, max_seg) for p in paths]`` (open paths of two points or more; the same numbers) in one
+    numpy pass: views into one array."""
+    lens = np.array([len(p) for p in paths], dtype=np.int64)
+    if not len(lens) or lens.min() < 2:
+        return [resample(p, max_seg) for p in paths]
+    P = np.concatenate([np.asarray(p, dtype=float) for p in paths])
+    ends = np.cumsum(lens) - 1
+    a = np.ones(len(P), dtype=bool)
+    a[ends] = False
+    a = np.nonzero(a)[0]
+    seg = P[a + 1] - P[a]
+    n = np.maximum(1, np.ceil(np.hypot(seg[:, 0], seg[:, 1]) / max_seg).astype(np.int64))
+    k = np.repeat(np.arange(len(seg)), n)
+    t = (np.arange(len(k)) - np.repeat(np.cumsum(n) - n, n) + 1) / n[k]
+    out = P[a][k] + seg[k] * t[:, None]
+    out[np.cumsum(n) - 1] = P[a + 1]  # exactly the original vertices
+    # each path: its first point, then its segments' points
+    per = np.add.reduceat(n, np.r_[0, np.cumsum(lens - 1)[:-1]])  # new points per path
+    size = per + 1
+    first_at = np.cumsum(size) - size
+    res = np.empty((int(size.sum()), P.shape[1]))
+    res[first_at] = P[ends - lens + 1]
+    rest = np.ones(len(res), dtype=bool)
+    rest[first_at] = False
+    res[rest] = out
+    return np.split(res, np.cumsum(size)[:-1])
+
+
 def flow_mm3_per_mm(width: float, height: float) -> float:
     """Orca's bead cross-section: a rectangle with semicircular sides."""
     return height * (width - height * (1.0 - math.pi / 4.0))
