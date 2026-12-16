@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import math
 import re
+import threading
 import time
 import traceback
 from dataclasses import dataclass, field
@@ -40,13 +41,13 @@ from . import config as cfgmod
 from . import cutplanes, notes
 from .collision import check_field_layers
 from .curved_tops import CurvedTopsParams, CurvedTopsPlan, count_collisions, plan_curved_tops
-from .fields import ConformalField, ConicalField, Field, SlantField, WaveField
+from .fields import ConformalField, ConicalField, Field, SlantField, SphericalField, WaveField
 from .gcode import PROCESSED_MARKER, GcodeRewriter, ObjectTransform, settings_from_config
 from .geometry.mesh import Mesh, as_multipolygon
 from .head import HeadEnvelope, head_from_clearance
 from .notify import no_bytecode, notify, short, trace
 from .planes import Segment, SegmentField, build_segment_field
-from .regions import split_by_regions
+from .regions import assign_filaments, filament_regions, segment_filaments, split_by_regions
 
 Step = orca.slicing.Step
 
@@ -56,6 +57,32 @@ SEQ = [0]  # slices counted: of two states that fit an object label equally well
 #: what the last slices did, for the settings window: object name -> planned (posSlice); the last G-code step
 SEEN: dict[str, dict] = {}
 LAST_GCODE: list = [None]
+#: True once a G-code export has finished: the next posSlice starts a new "last slice" (SEEN and LAST_GCODE start over)
+FRESH = [False]
+_SEEN_LOCK = threading.Lock()
+
+
+def _note_seen(ctx, name: str, planes: int) -> None:
+    """Put this object on the list of the slice being made (the settings window's "Last slice"): the objects of
+    the print Orca is slicing (it hands the plugin their names), so an object that is no longer on the plate drops
+    off, while one Orca didn't need to slice again stays. Without the print, a slice that begins after a finished
+    export starts the list afresh."""
+    try:
+        names = {o.model_object().name for o in ctx.print.objects()}
+    except Exception:
+        names = None
+    with _SEEN_LOCK:
+        if names is None:
+            if FRESH[0]:
+                SEEN.clear()
+                LAST_GCODE[0] = None
+        else:
+            for gone in [n for n in SEEN if n not in names]:
+                del SEEN[gone]
+            if LAST_GCODE[0] is not None and not set(LAST_GCODE[0].get("objects", ())) <= names:
+                LAST_GCODE[0] = None
+        FRESH[0] = False
+        SEEN[name] = {"planes": planes, "time": time.strftime("%H:%M")}
 
 
 def slice_status() -> dict:
@@ -95,12 +122,20 @@ class Refused(ValueError):
 class ObjectState:
     key: str
     name: str
-    mode: str  # off | planar | curved_tops | tilted | conformal | conical | waves (what it prints as)
+    mode: str  # off | planar | curved_tops | tilted | conformal | conical | spherical | waves | helical | overhangs
+    curved_interface: object | None = None  # (grid, S, layers that bend): see _interface_surface
+    helical: object | None = None  # (z_start, z_stop, transition layers, seam jump), object frame
+    vase: float | None = None  # single wall, as Orca's Spiral vase: the first spiral layer's top, object frame
+    vase_width: float = 0.0  # its wall's width (0: Orca's outer wall width)
+    weave: tuple | None = None  # woven walls (Helical, Single wall off): (lowest, highest layer top, lane change mm)
+    contouring: object | None = None  # (grid, H, max shift, thinnest): Z contouring of the plugin's layers
     raft: float = 0.0  # print_z - object-frame z
     layer_print_z: list[float] = field(default_factory=list)
+    layer_heights: list[float] = field(default_factory=list)  # each layer's thickness, as Orca made it
     layer_field: Field | None = None
     plan: CurvedTopsPlan | None = None
     bottom_plan: object | None = None
+    overhang_plan: object | None = None  # overhangs.OverhangPlan: arcs or waves the plugin prints itself
     first_layer_bbox: tuple | None = None
     first_layer_z: float | None = None
     warnings: list[str] = field(default_factory=list)
@@ -194,7 +229,7 @@ def object_mesh(print_object) -> tuple[Mesh, list, np.ndarray]:
     parts, named = [], []
     for vol in mo.volumes():
         tm = vol.mesh()
-        m = Mesh(np.asarray(tm.vertices(), dtype=np.float64), np.asarray(tm.triangles(), dtype=np.int64))
+        m = Mesh(np.asarray(tm.vertices(), dtype=np.float64), np.asarray(tm.triangles(), dtype=np.int64)).welded()
         m = m.transformed(trafo @ np.asarray(vol.matrix(), dtype=np.float64))
         if vol.is_model_part():
             parts.append(m)
@@ -351,7 +386,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         eff = cfgmod.object_settings(cfg, directives, mo.name)
         eff["_planes"], notes_ = _planes_in_use(cfg, mo.name, eff, directives)
         n_planes = len([p for p in ((eff["_planes"] or {}).get("planes") or []) if isinstance(p, dict) and p.get("enabled", True) is not False])
-        SEEN[mo.name] = {"planes": n_planes, "time": time.strftime("%H:%M")}
+        _note_seen(ctx, mo.name, n_planes)
         REGISTRY.pop(key, None)
         plate = _plate_models(ctx)
         _forget_earlier(mo, key, plate)
@@ -368,7 +403,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         l0 = layers[0]
         SEQ[0] += 1
         st = ObjectState(key=key, name=mo.name, mode=eff["mode"], raft=float(l0.print_z - l0.slice_z - 0.5 * l0.height),
-                         layer_print_z=[float(L.print_z) for L in layers], model_id=_model_id(mo), seq=SEQ[0],
+                         layer_print_z=[float(L.print_z) for L in layers], layer_heights=[float(L.height) for L in layers],
+                         model_id=_model_id(mo), seq=SEQ[0],
                          plate_models=plate[0] if plate else None, warnings=notes_,
                          top=float(mesh.bounds[1][2]) if len(mesh.vertices) else 0.0, first_layer_z=float(l0.print_z))
         try:
@@ -384,7 +420,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         try:
             self._plan_object(obj, layers, mesh, named, eff, st, get)
         except Refused as exc:  # nothing was changed yet: print this object flat and say so
-            st.mode, st.layer_field, st.plan, st.bottom_plan = "off", None, None, None
+            st.mode, st.layer_field, st.plan, st.bottom_plan, st.overhang_plan = "off", None, None, None, None
             st.warnings.append(f"{exc}; {mo.name!r} prints with flat layers")
         REGISTRY[key] = st
         msg = "; ".join(st.warnings) if st.warnings else "ok"
@@ -392,6 +428,11 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
 
     def _plan_object(self, obj, layers, mesh, named, eff, st, get):
         mode = eff["mode"]
+        if _on(get, "spiral_mode"):  # (R110) Orca's own vase mode: it spirals the wall itself, nothing to add
+            st.warnings.append("Orca's Spiral vase is on: Orca spirals the wall itself, with no lift or retraction "
+                               "at the layer changes, so the plugin leaves this object as Orca slices it")
+            st.mode = "off"
+            return
         w = eff.get("waves") or {}
         st.wave_mode = str(w.get("mode", "off")).lower()
         if st.wave_mode != "off":
@@ -411,24 +452,245 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 st.wave_mode = "off"
         if mode == "curved_tops":
             self._curved_tops(layers, mesh, named, eff, st, get)
-        elif mode != "planar":
+        elif mode == "overhangs":
+            self._overhangs(layers, mesh, eff, st, get)
+        elif mode not in ("planar", "helical"):
             self._field_slice(layers, mesh, named, eff, st, get)
         nb = int((eff.get("curved_bottoms") or {}).get("shells", 0) or 0)
-        if nb and st.layer_field is None and st.mode in ("planar", "curved_tops"):
+        # the extras (set under Flat + extras) also work with Curved tops and Helical: their layers are flat
+        if nb and st.layer_field is None and st.mode in ("planar", "curved_tops", "helical"):
             self._curved_bottoms(layers, mesh, named, eff, st, get, nb)
         if st.layer_field is not None and st.wave_mode in ("top", "infill"):
             st.warnings.append(f"{st.wave_mode} waves are not applied to {st.mode} layers")
             st.wave_mode = "off"
+        hl = eff.get("helical") or {}
+        which = str(hl.get("walls", "outer")).lower()
+        which = which if which in ("outer", "all") else "outer"  # Helical is the switch: an older "off" is outer
+        if st.mode == "helical" and st.layer_field is None:
+            lh = _num(get, "layer_height", 0.2)
+            z_lo = float(layers[0].print_z) - st.raft
+            top = st.top if st.top > 0 else float(layers[-1].print_z) - st.raft
+            start = float(hl.get("start_height", -1.0))
+            if start < 0:  # above the bottom shells
+                start = z_lo + _num(get, "bottom_shell_layers", 3) * lh
+            stop = float(hl.get("stop_below_top", -1.0))
+            stop = top - (_num(get, "top_shell_layers", 4) * lh if stop < 0 else stop)
+            if hl.get("vase"):
+                st.vase = self._vase_start(layers, st, get)
+                if st.vase is None:
+                    st.warnings.append("single wall (as Orca's Spiral vase): the part is no taller than its bottom "
+                                       "shells; printed as Orca slices it")
+                st.vase_width = max(0.0, float(hl.get("vase_width", 0.0) or 0.0))
+                nz = _num(get, "nozzle_diameter", 0.4)
+                if st.vase is not None and st.vase_width > 2.0 * nz + 1e-9:
+                    st.warnings.append(f"single wall: width {st.vase_width:.2f} mm is more than twice the nozzle "
+                                       f"({nz:.2f} mm); a bead that wide may come out uneven")
+                elif st.vase is not None and 0 < st.vase_width < 0.75 * nz - 1e-9:
+                    st.warnings.append(f"single wall: width {st.vase_width:.2f} mm is under three quarters of the "
+                                       f"nozzle ({nz:.2f} mm); a bead that thin may not hold on to the one under it")
+            if st.vase is None and not hl.get("vase") and hl.get("woven", True) and len(layers) > 2:
+                w_from = float(hl.get("start_height", -1.0))
+                w_from = start if w_from < 0 else w_from  # (owner) right above the bottom shells: the flat part
+                w_stop = float(hl.get("stop_below_top", -1.0))
+                w_to = top if w_stop < 0 else top - w_stop
+                if w_to - w_from > lh:
+                    st.weave = (w_from, w_to, max(0.5, float(hl.get("change_length", 6.0) or 6.0)),
+                                bool(hl.get("scarf", True)))
+                    st.warnings.append(f"helical walls, woven, from {w_from:.1f} to {w_to:.1f} mm: every wall spirals, "
+                                       "and the nozzle steps through them, inward on one layer and back out on the "
+                                       "next, so the outer wall never stops; infill and holes print as Orca sliced "
+                                       "them, right after the innermost wall")
+            if stop - start > 2 * lh:
+                ctc = eff.get("contouring") or {}
+                tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * _num(get, "nozzle_diameter", 0.4)
+                st.helical = (start, stop, max(1, int(hl.get("transition_layers", 2) or 1)),
+                              float(hl.get("max_seam_jump", 2.0)), which, 0.5 * min(max(tip_d, 0.2), 5.0))
+                what = "helical outer wall" if which == "outer" else "helical walls (all)"
+                if st.vase is None and st.weave is None:
+                    st.warnings.append(f"{what} from {start:.1f} to {stop:.1f} mm (it needs Orca's seam "
+                                       "position Aligned: Quality > Seam)")
+                if st.vase is None and st.weave is None and which == "all" and _num(get, "sparse_infill_density", 0.0) > 0:
+                    st.warnings.append("helical walls (all): the infill stays flat, up to half a layer off the "
+                                       "inner walls beside it; meant for hollow parts with 0 % infill")
+            elif st.vase is None and st.weave is None:
+                st.warnings.append("helical walls: the part is too short between its bottom and top shells")
+            if st.vase is not None:
+                st.warnings.append(f"single wall (as Orca's Spiral vase) from {st.vase:.1f} mm: above the bottom shells "
+                                   "only the outline's outer wall, one loop rising one layer, with no retraction or "
+                                   "lift between layers; inner walls, infill and the top are left out")
         b = eff.get("bridges") or {}
-        if b.get("enabled") and st.layer_field is None:
+        if b.get("enabled") and st.layer_field is None and st.mode == "overhangs":
+            st.warnings.append("catenary bridges are off in the Overhangs mode: the layer over an overhang bridges "
+                               "flat over its arcs or waves")
+        elif b.get("enabled") and st.layer_field is None:
             from .bridges import BridgeParams
 
             st.bridge_params = BridgeParams(sag_ratio=float(b.get("sag_ratio", 1 / 80)), min_span=float(b.get("min_span", 4.0)),
                                             max_sag_layers=float(b.get("max_sag_layers", 0.8)),
                                             max_segment=min(float(eff.get("max_segment", 0.5)), 0.5))
-        if st.mode == "planar" and st.wave_mode == "off" and not nb and st.bridge_params is None:
+        if st.mode == "planar" and st.wave_mode == "off" and not nb and st.bridge_params is None and st.helical is None:
             st.warnings.append("Flat + extras with no extra turned on: this prints exactly like Off. Turn on curved "
-                               "bottoms, waves or catenary bridges in the settings (Layers tab, Extras)")
+                               "bottoms, waves or catenary bridges in the settings (Layers tab, Extras), or pick Helical "
+                               "for walls with no seam line")
+
+    # ----------------------------------------------------------- overhangs
+    @staticmethod
+    def _vase_start(layers, st, get) -> float | None:
+        """Where Orca's Spiral vase would start spiralling (object frame, a layer's top): the first layer that is past
+        both the bottom shell layers and the bottom shell thickness (GCode.cpp, LayerRegion.cpp); None: no such layer."""
+        n_bottom = int(_num(get, "bottom_shell_layers", 3))
+        thick = _num(get, "bottom_shell_thickness", 0.0)
+        tops = [float(L.print_z) - st.raft for L in layers]
+        i = next((i for i, z in enumerate(tops) if i >= n_bottom and z >= thick - 1e-6), None)
+        return None if i is None or i >= len(tops) - 1 else tops[i]
+
+    def _overhangs(self, layers, mesh, eff, st, get):
+        """Overhangs too wide for flat layers: taken out of Orca's layers here, printed by the plugin as arcs or
+        waves right after the object's own paths in their layer (see overhangs.py); or, style curved, the skin
+        under shallow ones in bent layers (curved_overhangs.py)."""
+        from .overhangs import STYLES, OverhangParams, hanging_bead, plan_overhangs
+
+        oc = eff.get("overhangs") or {}
+        style = str(oc.get("style", "wave")).lower()
+        style = style if style in STYLES else "wave"
+        name = {"wave": "waves", "arc": "arcs", "curved": "curved layers"}[style]
+        if _on(get, "enable_support"):
+            st.warnings.append(f"Overhangs: Support is on, so Orca's support holds the overhangs and none are printed "
+                               f"as {name}. Turn Support off (Support tab) to print them as {name}")
+            return
+        nozzle = _num(get, "nozzle_diameter", 0.4)
+        w = float(oc.get("line_width", 0.0) or 0.0) or _num(get, "outer_wall_line_width", 0.0, nozzle) \
+            or _num(get, "line_width", 0.0, nozzle) or nozzle
+        params = OverhangParams(style=style, line_width=w, thickness=_num(get, "layer_height", 0.2),
+                                spacing=float(oc.get("spacing", 0.0) or 0.0),
+                                min_width=float(oc.get("min_width", 0.0) or 0.0),
+                                min_area=float(oc.get("min_area", 2.0) or 0.0),
+                                perimeters=max(int(oc.get("perimeters", 1) or 0), 0),
+                                arc_radius=max(float(oc.get("arc_radius", 0.0) or 0.0), 0.0),
+                                arc_density=min(max(float(100.0 if oc.get("arc_density") is None else oc["arc_density"]), 0.0), 400.0) / 100.0,
+                                arc_offset=min(max(float(oc.get("arc_offset", 0.0) or 0.0), 0.0), 20.0),
+                                arc_back=min(max(float(0.0 if oc.get("arc_back") is None else oc["arc_back"]), 0.0), 20.0),
+                                taper=min(max(float(oc.get("taper", 0.0) or 0.0), 0.0), 20.0), nozzle=nozzle,
+                                flow="layer" if str(oc.get("flow", "round")) == "layer" else "round",
+                                above_height=min(max(float(oc.get("above_height", 3.0) or 0.0), 0.0), 50.0),
+                                min_time=min(max(float(oc.get("min_time", 3.0) or 0.0), 0.0), 60.0),
+                                min_speed=min(max(float(oc.get("min_speed", 0.5) or 0.0), 0.1), 30.0),
+                                speed=float(oc.get("speed", 2.0) or 0.0) or 2.0)
+        if style == "curved":
+            self._curved_overhangs(layers, mesh, oc, st, get, w)
+            return
+        outlines = [_layer_geometry(L) for L in layers]
+        tops = np.array([L.print_z for L in layers]) - st.raft
+        plan = plan_overhangs(outlines, tops, np.array([L.height for L in layers]), params)
+        st.warnings.extend(plan.warnings)
+        if plan.floating:
+            st.warnings.append(f"Overhangs: {plan.floating} overhang(s) have no supported edge to start from (they float "
+                               "over air): left to Orca, they need support")
+        if plan.empty:
+            st.warnings.append(f"Overhangs: no overhang reaches more than {params.reach:.2f} mm past the layer under it "
+                               f"(and at least {params.min_area:g} mm2): this prints like Off")
+            return
+        st.overhang_plan = plan
+        fan_now = _set_fan(plan, oc)
+        _apply_cuts(layers, plan.cuts)
+        plan.above_speed = min(max(float(oc.get("above_speed", 60.0) or 100.0), 5.0), 100.0) / 100.0
+        fan = oc.get("above_fan", -1)
+        plan.above_fan = min(int(fan), 100) if fan is not None and float(fan) >= 0 else -1
+        plan.above_max = max(float(oc.get("above_max_speed", 10.0) or 0.0), 0.0)
+        try:
+            plan.nozzle_drop = min(max(float(oc.get("nozzle_drop", 20.0) or 0.0), 0.0), 60.0)
+        except (TypeError, ValueError):
+            plan.nozzle_drop = 20.0
+        if plan.above and plan.above_speed >= 0.999 and plan.above_fan < 0 and plan.above_max <= 0:
+            plan.above = {}  # nothing to change over them
+        slow = ""
+        if plan.above:
+            how = ([f"at {plan.above_speed * 100:.0f} % speed"] if plan.above_speed < 0.999 else []) \
+                + ([f"at most {plan.above_max:g} mm/s"] if plan.above_max > 0 else [])
+            slow = (f"; the layers up to {params.above_height:g} mm over them print" + (" " + ", ".join(how) if how else "")
+                    + (f" with the part fan at {plan.above_fan} %" if plan.above_fan >= 0 else "")
+                    + " (they warp most as the overhang cools)")
+        if plan.nozzle_drop > 0:
+            slow += (f"; the nozzle prints {plan.nozzle_drop:g} C cooler in those layers"
+                     + (" and over them" if plan.above else "") + ", so the lines set before they curl")
+        st.warnings.append(f"Overhangs: {plan.areas} overhang(s) in {plan.layers} layer(s) printed as {name} "
+                           f"({plan.fronts} lines" + (f" from {plan.nuclei} start point(s)" if plan.nuclei else "")
+                           + f", {params.pitch:.2f} mm apart, at {params.speed:g} mm/s); they cool in "
+                           f"the air {_fan_words(fan_now)}" + slow)
+        mm3, across = hanging_bead(params)
+        if across < 1.1 * params.pitch:  # (R102)
+            st.warnings.append(f"Overhangs: the hanging lines are about {across:.2f} mm across ({mm3:.3f} mm3/mm), not "
+                               f"much wider than their {params.pitch:.2f} mm spacing: neighbouring lines may not touch and "
+                               "the overhang can come apart. "
+                               + ("Set Flow of hanging lines to Round (Overhangs tab)" if params.flow != "round" else
+                                  f"Set a Line spacing of at most {across / 1.15:.2f} mm (Flow of hanging lines: Round)"))
+        if plan.unreached >= max(params.min_area, 1.0):
+            st.warnings.append(f"Overhangs: {plan.unreached:.0f} mm2 of overhang no {name[:-1]} reaches (behind a "
+                               "neck narrower than a line): left empty, the layer above bridges it")
+
+    def _curved_overhangs(self, layers, mesh, oc, st, get, w):
+        from .curved_overhangs import CurvedParams, plan_curved_overhangs
+
+        lh = _num(get, "layer_height", 0.2)
+        skin = float(oc.get("skin", 0.0) or 0.0)
+        if skin <= 0:  # Orca's bottom shells, at least two layers
+            skin = max(2 * lh, _num(get, "bottom_shell_layers", 3) * lh, _num(get, "bottom_shell_thickness", 0.0))
+        speed = float(oc.get("curved_speed", 10.0) or 0.0) or 10.0
+        params = CurvedParams(line_width=w, thickness=lh, skin=skin, max_bend=float(oc.get("bend", 40.0) or 0.0) or 40.0,
+                              min_area=float(oc.get("min_area", 2.0) or 0.0), speed=speed,
+                              fill_speed=min(3.0 * speed, _num(get, "outer_wall_speed", 0.0) or 3.0 * speed))
+        tops = np.array([L.print_z for L in layers]) - st.raft
+        plan = plan_curved_overhangs(mesh, tops, np.array([L.height for L in layers]), params)
+        st.warnings.extend(plan.warnings)
+        bend = params.max_bend
+        if plan.floating:  # the reasons an overhang is left to Orca, each with its numbers and what to change
+            st.warnings.append(f"Overhangs: {plan.floating} overhang(s) have nothing under any of their edges to start "
+                               "the curved layers from (they float over air): left to Orca, they need support "
+                               "(Support tab)")
+        if plan.unfit >= 1.0:
+            need = math.ceil(plan.need_bend)
+            how = (f"falls away by about {plan.fall_deg:.0f} deg from the edge it hangs from"
+                   if plan.fall >= 0.5 * plan.unfit else f"is too level for layers leaning {bend:g} deg")
+            fix = (f"To curve it instead, set Curved layers: lean up to {need:.0f} deg, if your print head clears that "
+                   "(Print head tab)" if need <= 60 else "That is more than curved layers may lean (60 deg); turning "
+                   "the part so the underside rises from its edge helps")
+            st.warnings.append(f"Overhangs: {plan.unfit:.0f} mm2 of underside {how}: to rest each line on a third "
+                               f"of the one before, its layers would have to lean about {need:.0f} deg. Left to Orca, "
+                               f"it needs support (Support tab). {fix}")
+        if plan.bridged:
+            st.warnings.append(f"Overhangs: {plan.bridged} level underside(s) held at two or more sides: curved layers "
+                               "start from one edge, so they are left to Orca, which bridges them")
+        if plan.thin >= 1.0:
+            st.warnings.append(f"Overhangs: {plan.thin:.0f} mm2 of overhang is thinner than {plan.thin_mm:.1f} mm (a "
+                               "curved skin of two layers with two flat layers over it): left to Orca. For thin "
+                               "flanges and shelves use the style Arcs or Waves, or make them thicker")
+        if plan.small:
+            st.warnings.append(f"Overhangs: {plan.small} overhang(s) smaller than Smallest area "
+                               f"({params.min_area:g} mm2): left to Orca; lower it to curve them")
+        if plan.empty:
+            if plan.unfit >= 1.0 or plan.bridged or plan.floating or plan.thin >= 1.0 or plan.small:
+                st.warnings.append("Overhangs: no overhang was printed in curved layers, for the reasons above: this "
+                                   "prints like Off")
+            elif not math.isfinite(plan.steepest):
+                st.warnings.append("Overhangs: this part has nothing hanging over air above its first layer: this "
+                                   "prints like Off")
+            elif plan.steepest <= plan.limit:
+                st.warnings.append(f"Overhangs: nothing to curve: the part's steepest overhang is {plan.steepest:.0f} "
+                                   f"deg from upright, and flat {lh:g} mm layers print overhangs up to about "
+                                   f"{plan.limit:.0f} deg, each line resting on half the one below or more. Curved "
+                                   "layers are for flatter undersides, past that (try the test parts 25 and 26): this "
+                                   "prints like Off")
+            else:
+                st.warnings.append(f"Overhangs: the overhangs past {plan.limit:.0f} deg from upright (flatter than "
+                                   "flat layers print) are only a few stray cells: this prints like Off")
+            return
+        st.overhang_plan = plan
+        fan_now = _set_fan(plan, oc)
+        st.warnings.append(f"Overhangs: {plan.areas} shallow overhang(s) printed in curved layers: their bottom "
+                           f"{params.skin_mm:.2f} mm leans down towards the free edge (up to {plan.bend:.0f} deg), so "
+                           f"each line rests on about {100 * plan.contact:.0f} % of the one before; printed by "
+                           f"height, before each of {plan.layers} layer(s), the hanging lines at {speed:g} mm/s. "
+                           f"They cool in the air {_fan_words(fan_now)}")
 
     # -------------------------------------------------------- curved tops
     def _curved_tops_params(self, c, eff, st, get, collision_check=None) -> CurvedTopsParams:
@@ -545,38 +807,51 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
 
         bcfg = eff.get("curved_bottoms") or {}
         supports = _on(get, "enable_support")
-        if nb < 0:  # automatic: only over supports, on gentle undersides
+        max_angle = float(bcfg.get("max_angle", 10.0))  # the page's steepest underside, Automatic too (R72)
+        if nb < 0:  # automatic: only over supports, 2 shells
             if not supports:
                 st.warnings.append("curved bottoms (Automatic) work over supports, and Support is off: none planned. "
                                    "Turn Support on, or pick a number of shells")
                 return
-            nb, max_angle = 2, 10.0
+            nb = 2
         else:
-            max_angle = float(bcfg.get("max_angle", 10.0))
             if not supports:
                 st.warnings.append("curved bottoms without supports: the shells hang in the air under overhangs")
         nozzle = _num(get, "nozzle_diameter", 0.4)
         lw = _num(get, "bottom_surface_line_width", 0.0, nozzle) or _num(get, "top_surface_line_width", 0.0, nozzle) or nozzle * 1.05
-        params = BottomParams(shells=nb, thickness=_num(get, "layer_height", 0.2), max_angle=max_angle,
+        lh = _num(get, "layer_height", 0.2)
+        interface = supports and str(bcfg.get("curved_interface", "auto")).lower() != "off"
+        iw = _num(get, "support_line_width", 0.0, nozzle) or nozzle * 1.05
+        ifil = int(_num(get, "support_interface_filament", 0))
+        params = BottomParams(shells=nb, thickness=lh, max_angle=max_angle,
                               min_area=float(bcfg.get("min_area", 10.0)), line_width=lw,
-                              collision_check=eff["head_check"] == "avoid")
+                              collision_check=eff["head_check"] == "avoid",
+                              whole_pieces=str(bcfg.get("pieces", "whole")).lower() != "bands",
+                              interface=interface, gap=_interface_gap(bcfg, get), interface_thickness=lh,
+                              interface_pitch=iw + max(_num(get, "support_interface_spacing", 0.5), 0.0),
+                              interface_width=iw, interface_tool=ifil - 1 if ifil > 0 else None,
+                              interface_speed=_num(get, "support_interface_speed", 0.0) or None,
+                              fill_speed=_num(get, "internal_solid_infill_speed", 0.0) or None,
+                              wall_speed=_num(get, "outer_wall_speed", 0.0) or None)
         tops = np.array([L.print_z for L in layers]) - st.raft
         plan = plan_curved_bottoms(mesh, tops, np.array([L.height for L in layers]), params,
-                                   head=head_for(eff) if params.collision_check else None,
+                                   head=head_for(eff) if eff["head_check"] != "off" else None,
                                    block=_union_shadows(named, lambda n, v: _is_negative(v)))
         st.warnings.extend(plan.warnings)
         if not plan.empty:
             st.bottom_plan = plan
+            st.warnings.append(_pieces_note(plan, params.whole_pieces))
+            st.curved_interface = _interface_surface(plan, bcfg, get, supports)
+            if st.curved_interface is not None:
+                st.warnings.append(f"curved support interface: one curved layer under each piece, "
+                                   f"{_interface_gap(bcfg, get):g} mm below the part; Orca's top support layer there is "
+                                   f"left out and the {st.curved_interface[2]} under it bend up to it")
         elif not plan.warnings:
             st.warnings.append(f"curved bottoms: no curved underside found (gentler than {max_angle:g} deg, "
                                f"away from the bed, at least {params.min_area:g} mm2)")
 
     # ------------------------------------------------------ field layers
     def _field_slice(self, layers, mesh, named, eff, st, get):
-        if _on(get, "spiral_mode"):
-            st.warnings.append("spiral vase mode is not compatible with non-planar layers: printing planar")
-            st.mode = "off"
-            return
         try:
             fld = self._build_field(eff, mesh, named, layers, st, get)
         except Refused:
@@ -587,6 +862,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return
         st.warnings.extend(notes.max_tilt_warnings(eff, st.mode, fld))
         st.warnings.extend(notes.tip_rub_warnings(eff, st.mode, fld, _num(get, "nozzle_diameter", 0.4)))
+        late = notes.ramp_note(eff, st.mode, fld, mesh)
+        if late:
+            st.warnings.append(late)
         notes.check_thickest_layer(fld, mesh, [float(L.height) for L in layers], _num(get, "nozzle_diameter", 0.4), st)
         if eff["head_check"] != "off":
             try:
@@ -594,11 +872,17 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 if head is not None:
                     hits = check_field_layers(mesh, fld, [float(L.print_z) - st.raft for L in layers], head, res=0.5,
                                               active_from=notes.field_active_from(fld, mesh))
-                    if hits:
+                    lean = self._worst_lean(head, get, fld)
+                    if hits and lean:  # leaning past what the head clears: it hits, say how far (R75)
+                        st.warnings.append(f"the print head hits the print from {min(h[0] for h in hits):.1f} mm up: "
+                                           f"layers lean {lean[0]:.0f} deg, the head clears about {lean[1]:.0f} deg that "
+                                           f"way ({head.name}); tilt less, or check the preview")
+                    elif hits:
                         st.warnings.append(f"the print head may touch the print from {min(h[0] for h in hits):.1f} mm "
                                            f"up ({head.name}); check the preview, or tilt less")
-                    else:
-                        self._check_tilt(head, get, fld, st)
+                    elif lean and getattr(fld, "head_eased", None) is None:  # (kept under the head: nothing to say)
+                        st.warnings.append(f"layers lean {lean[0]:.0f} deg; the head ({head.name}) clears about "
+                                           f"{lean[1]:.0f} deg that way")
             except Exception as exc:  # the scan is advisory
                 st.warnings.append(f"collision scan skipped: {exc}")
         # every new outline first, then write them: a failure can't leave half an object in layer space
@@ -609,6 +893,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         neg_slicer = fld.slicer(Mesh.concat(negatives), max_edge=1.0) if negatives else None
         start = notes.field_active_from(fld, mesh)
         new, empty_bottom, first_found = [], 0, None
+        fil_of = segment_filaments(fld)  # cut parts set to a filament in the Cut planes tool
+        region_of = filament_regions(layers[0]) if fil_of and layers else {}
+        missing: dict = {}
+        mixed_layers = 0
         for layer in layers:
             phi = float(layer.slice_z)
             if phi < start:
@@ -625,12 +913,28 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 except Exception as exc:  # geometry trouble in one layer: all to the first region there
                     if not any(w.startswith("regions: one layer") for w in st.warnings):
                         st.warnings.append(f"regions: one layer or more printed with one region's settings ({exc})")
+            if fil_of and not geom.is_empty:
+                parts = assign_filaments(parts, list(getattr(slicer, "last_parts", None) or []), fil_of, region_of,
+                                         len(layer.regions()), geom, missing,
+                                         {k: s.name for k, s in enumerate(fld.segments)})
+                used = {f for f, k in region_of.items() if k < len(parts) and parts[k] is not None}
+                mixed_layers += len(used) > 1
             new.append((layer, [shapely_to_expolygons(g) if g is not None else [] for g in parts]))
             if not first_found:
                 if geom.is_empty:
                     empty_bottom += 1
                 else:
                     first_found = (phi, geom)
+        for f, names in sorted(missing.items()):
+            who = ", ".join(sorted(n for n in names if n)) or "a cut part"
+            st.warnings.append(f"{who}: set to filament {f}, but nothing in this object prints in filament {f}. To "
+                               f"print it in filament {f}, add a modifier in filament {f} (right-click the object, "
+                               "Add modifier, any shape, best inside that part) and slice again; for now it prints as "
+                               "Orca has it")
+        if fil_of and mixed_layers:
+            st.warnings.append(f"cut parts in their own filaments: {mixed_layers} layer(s) print in two filaments or "
+                               "more, each with a filament change (time and purged filament); fewer when the parts "
+                               "share fewer layers, e.g. a plane through the whole object")
         if empty_bottom and new and new[0][0] is layers[0]:
             w = notes.empty_bottom_warning(fld, mesh, empty_bottom, first_found)
             if w:
@@ -644,6 +948,26 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 else:
                     r.slices.clear()
             layer.make_slices()
+        ctc = eff.get("contouring") or {}
+        if ctc.get("plugin_layers"):
+            from .geometry.raster import Grid, rasterize
+
+            lo, hi = mesh.bounds
+            grid = Grid.around(lo[0], lo[1], hi[0], hi[1], 0.25, pad=0.5)
+            H, nz = rasterize(mesh, grid, "top")
+            slope = np.where(np.isfinite(H), np.degrees(np.arccos(np.clip(nz, 0.0, 1.0))), np.nan)
+            tip_mode = str(ctc.get("tip_check", "fix")).lower()
+            tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * _num(get, "nozzle_diameter", 0.4)
+            st.contouring = (grid, H, min(max(float(ctc.get("max_shift", 0.5)), 0.0), 0.5),
+                             min(max(float(ctc.get("min_layer", 0.5)), 0.1), 1.0),
+                             tip_mode if tip_mode in ("fix", "report", "off") else "fix", min(max(tip_d, 0.2), 5.0),
+                             min(max(float(ctc.get("wall_slope", 35.0) or 0.0), 0.0), 90.0), slope)
+            st.warnings.append("Z contouring of the plugin's layers: top surfaces move up to "
+                               f"{st.contouring[2]:g} of a layer towards the part's real top")
+        elif _on(get, "zaa_enabled"):  # R63: Orca measures its shifts from flat layers
+            st.warnings.append(f"Orca's Z contouring is on: it smooths flat layers only, so in the {st.mode} layers "
+                               "the plugin prints its moves at their layer; for smooth tops there, turn on the "
+                               "plugin's own Z contouring (Layers tab)")
         if st.mode == "conformal" and int((eff.get("conformal") or {}).get("top_shells", 0) or 0) > 0 \
                 and getattr(slicer, "mesh_phi", None) is not None:
             self._conformal_top_shells(layers, slicer.mesh_phi, fld, named, eff, st, get, mesh)
@@ -660,6 +984,21 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         _support_checks(st, get)
         st.support_view_pending = True
 
+    @staticmethod
+    def _head_slope(eff, st, what: str, setting: str) -> float:
+        """(Spherical's steepest slope, Conical's layer slope at 0) what the head clears on its worst side, over the
+        whole head (R60), a degree under it; 30 deg when the head can't tell."""
+        try:
+            head = head_for(eff)
+            clears = head.min_max_slope_deg(gap=0.2, samples=36) if head is not None else None
+        except Exception:
+            clears = None
+        if clears is not None and clears < 16.0:
+            st.warnings.append(f"{what}: the print head clears only about {clears:.0f}\u00b0 on its worst side, so the "
+                               f"layers lean at most that much; enter your head's measured angles on the Print head tab "
+                               f"(or set the {setting}) for more")
+        return clears - 1.0 if clears is not None else 30.0
+
     def _build_field(self, eff, mesh, named, layers, st, get) -> Field | None:
         mode = st.mode
         top = float(layers[-1].print_z) - st.raft
@@ -668,15 +1007,44 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             if fld is not None or st.mode == "off":
                 return fld
             p = eff["slant"]  # no cut: the whole part tilts
+            ang = float(p["angle"])
+            if eff["segments"].get("auto", False):
+                how = (f"found no branch leaning over {float(eff['segments'].get('min_lean', 10.0)):g}\u00b0, so the "
+                       f"whole part tilts by {ang:g}\u00b0 (Layer slope without planes)")
+            else:
+                how = (f"the whole part tilts by {ang:g}\u00b0 (Layer slope without planes); for planes on the leaning "
+                       "branches tick Find leaning branches (Tilted, More), or place them on the Cut planes tab")
+            st.warnings.append(f"tilted layers without cut planes: {how}" if ang > 0 else
+                               "tilted layers without cut planes and Layer slope without planes at 0\u00b0: prints like Off")
             return SlantField(start=float(p["start_height"]), angle=float(p["angle"]),
                               direction=float(p["direction"])).fit(mesh, float(p.get("max_thickness_ratio", 1.6)))
         if mode == "conical":
             p = eff["conical"]
             lo, hi = mesh.bounds
             center = p.get("center") or (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
-            return ConicalField(start=float(p["start_height"]), angle=float(p["angle"]),
+            angle = float(p.get("angle") or 0.0)
+            if angle <= 0:  # (owner) as Spherical: what the head clears on its worst side
+                angle = self._head_slope(eff, st, "conical layers", "layer slope")
+            angle = min(max(angle, 1.0), 60.0)
+            return ConicalField(start=float(p["start_height"]), angle=angle,
                                 center=(float(center[0]), float(center[1])),
                                 outward=bool(p.get("outward", True))).fit(mesh, float(p.get("max_thickness_ratio", 1.6)))
+        if mode == "spherical":
+            p = eff["spherical"]
+            lo, hi = mesh.bounds
+            center = p.get("center") or (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
+            slope = float(p.get("max_slope") or 0.0)
+            if slope <= 0:  # what the head clears on its worst side, over the whole head (R60)
+                slope = self._head_slope(eff, st, "spherical layers", "steepest layer slope")
+            slope = min(max(slope, 3.0), 60.0)
+            fld = SphericalField(start=float(p["start_height"]), max_slope=slope,
+                                 center=(float(center[0]), float(center[1])), outward=bool(p.get("outward", True))
+                                 ).fit(mesh, float(p.get("max_thickness_ratio", 1.6)), radius=float(p.get("radius") or 0.0))
+            st.warnings.append(f"spherical layers ({'dome' if fld.outward else 'bowl'}): sphere radius {fld.radius:.0f} mm, "
+                               f"level in the middle, {fld.tilt_deg():.0f}\u00b0 at the edge"
+                               + (f" (a {slope:.0f}\u00b0 cone beyond {fld.r_tangent:.0f} mm from the centre)"
+                                  if fld.r_tangent < fld.r_max else ""))
+            return fld
         if mode == "waves":
             w = eff.get("waves") or {}
             return WaveField(start=float(w.get("start_height", 1.0)), wave=st.wave).fit(
@@ -688,6 +1056,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                          max_thickness_ratio=float(p.get("max_thickness_ratio", 1.6)),
                          min_thickness_ratio=float(p.get("min_thickness_ratio", 0.5)), top=top)
             fld = ConformalField.build(mesh, **build)
+            if eff["head_check"] == "avoid":  # the layers keep under what the head clears where it would hit
+                hd = head_for(eff)
+                if hd is not None:
+                    fld = self._conformal_clear_of_head(mesh, fld, build, hd, [float(L.print_z) - st.raft for L in layers])
             try:  # the hint helps with the head check off too
                 head = head_for(eff)
                 head_slope = head.min_max_slope_deg(samples=36) if head is not None else None
@@ -728,7 +1100,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 if found:
                     n = len([p for p in plans if p.segments])
                     st.warnings.append(f"{n} cut plane{'s' if n > 1 else ''} from the Cut planes tool")
-        if not cuts and not refused and eff["segments"].get("auto", True):
+        if not cuts and not refused and eff["segments"].get("auto", False):
             from .skeleton import auto_cuts
 
             cuts = auto_cuts(mesh, max_tilt=notes.tilt_cap(eff), min_lean=float(eff["segments"].get("min_lean", 10.0)))
@@ -740,14 +1112,33 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return None
         want = float(eff["segments"].get("max_thickness_ratio", 1.6))
         fld = build_segment_field(cuts, mesh, top=top, max_thickness_ratio=notes.HARD_THICKNESS_RATIO, prefer_ratio=want)
-        if fld.c < 1.0 / want - 1e-6:
+        if fld.c < 1.0 / notes.THICK_NOTE_RATIO:  # said only past max_thickness_ratio before (R74)
             lh = _num(get, "layer_height", 0.2)
-            st.warnings.append(f"tilted layers are {1 / fld.c:.1f}x your layer height ({lh / fld.c:.2f} mm) to fit "
-                               f"Orca's layer count; for {lh:g} mm tilted layers set the layer height to {lh * fld.c:.2f} mm")
+            past = f", past your limit of {want:g}x" if fld.c < 1.0 / want - 1e-6 else ""
+            st.warnings.append(f"tilted layers are {1 / fld.c:.1f}x your layer height ({lh / fld.c:.2f} mm, from "
+                               f"{max(fld.z0, 0.0):.1f} mm up{past}) to fit Orca's layer count: more plastic per layer to "
+                               f"cool, so softer; for {lh:g} mm layers set the layer height to {lh * fld.c:.2f} mm")
         return fld
 
-    def _check_tilt(self, head, get, fld, st):
-        """A quick warning when layers lean further than the head clears the way they lean."""
+    @staticmethod
+    def _conformal_clear_of_head(mesh, fld, build, head, phis, passes: int = 4):
+        """Head check set to avoid, conformal layers: check the layers as planned; where the head would hit the
+        print, keep them under what the head clears around those nozzle positions and plan again (the hits
+        found so far stay held). ``build`` gets the head and the points, for the notes' own builds."""
+        found = np.zeros((0, 2))
+        for _ in range(passes):
+            where: list = []
+            hits = check_field_layers(mesh, fld, phis, head, res=0.5, max_checks=48,
+                                      active_from=notes.field_active_from(fld, mesh), where=where)
+            if not hits:
+                break
+            found = np.vstack([found] + [w[:, :2] for w in where])
+            build.update(head=head, head_at=found)
+            fld = ConformalField.build(mesh, **build)
+        return fld
+
+    def _worst_lean(self, head, get, fld):
+        """(lean, what the head clears that way) of the layer leaning furthest past what the head clears, or None."""
         lh = _num(get, "layer_height", 0.2)
         if isinstance(fld, SegmentField):
             # a layer leaning towards (nx, ny) rises the other way: the head meets it on that side
@@ -757,11 +1148,12 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             leans = [(float(fld.angle), float(fld.direction) + 180.0)]
         else:
             leans = [(fld.tilt_deg(), None)]
+        worst = None
         for tilt, az in leans:
             allowed = head.max_slope_deg(az, gap=lh) if az is not None else head.min_max_slope_deg(gap=lh)
-            if tilt > allowed + 0.5:
-                st.warnings.append(f"layers lean {tilt:.0f} deg; the head ({head.name}) clears about {allowed:.0f} deg that way")
-                return
+            if tilt > allowed + 0.5 and (worst is None or tilt - allowed > worst[0] - worst[1]):
+                worst = (tilt, allowed)
+        return worst
 
     # ------------------------------------------------------------ supports
     def _on_supports(self, ctx):
@@ -995,8 +1387,27 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         sp = float(cfg["curved_tops"].get("speed") or 0)
         if sp > 0:
             settings.top_speed = sp
-        rw = GcodeRewriter(settings, [object_transform(s, settings.z_offset) for s in states])
+        transforms = [object_transform(s, settings.z_offset) for s in states]
+        vases = _vase_params(states, transforms, text, get, settings)
+        weaves = _weave_params(states, transforms, text, settings)
+        rw = GcodeRewriter(settings, transforms)
         out = rw.rewrite(text)
+        if vases:  # single wall, as Orca's Spiral vase: on the finished G-code, as Orca does it on its own
+            from .gcode import vase
+
+            lines, vstats, vnotes = vase.apply(out.splitlines(), vases, settings.relative_e)
+            out = "\n".join(lines) + "\n"
+            for k, v in vstats.items():
+                rw.stats[k] = rw.stats.get(k, 0) + v
+            rw.warnings += vnotes
+        if weaves:  # woven walls: on the finished G-code too
+            from .gcode import weave
+
+            lines, wstats, wnotes = weave.apply(out.splitlines(), weaves, settings.relative_e)
+            out = "\n".join(lines) + "\n"
+            for k, v in wstats.items():
+                rw.stats[k] = max(rw.stats.get(k, 0), v) if k == "woven_walls" else rw.stats.get(k, 0) + v
+            rw.warnings += wnotes
         if (rw.stats.get("support_in_air_mm") and "tree" in str(get("support_type") or "").lower()
                 and any(isinstance(s.layer_field, SegmentField) and not s.support_reslice for s in states)):
             rw.warnings.append("tree supports with cut planes, planned on the tilted layers: branches that move in the "
@@ -1014,19 +1425,123 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         warnings = list(dict.fromkeys(rw.warnings))
         summary = _summary(rw.stats)
         LAST_GCODE[0] = {"time": time.strftime("%H:%M"), "summary": summary, "objects": [s.name for s in states]}
+        FRESH[0] = True  # the slice is done: the next one lists its own objects
         _status_to_windows()
         notify("Non-planar: " + summary + ("\n" + short(warnings) if warnings else ""), warning=bool(warnings))
         msgs = list(dict.fromkeys(warnings + [w for s in states for w in s.warnings]))
         return orca.ExecutionResult.success("non-planar: " + summary + ("; " + "; ".join(msgs) if msgs else ""))
 
 
-_SUMMARY = (("bridges_curved", "{} bridge lines curved"), ("moves_clipped", "{} planar moves trimmed for curved bottoms"),
+def _vase_params(states, transforms, text, get, settings) -> list:
+    """Single wall, as Orca's Spiral vase, for the objects that print alone in their spiral layers (as Orca's own
+    needs); the others print with Helical, and the note says why. Orca's numbers for the pass (gcode/vase.py)."""
+    from .gcode import vase
+
+    out = []
+    want = [(s, t) for s, t in zip(states, transforms) if s.vase is not None]
+    if not want:
+        return out
+
+    def values(key, default):
+        v = get(key)
+        vals = []
+        for part in re.split(r"[,;]", str(v)) if v is not None else []:
+            part = part.strip().rstrip("%")
+            try:
+                vals.append(float(part))
+            except ValueError:
+                pass
+        return vals or [default]
+
+    per = {k: values(k, d) for k, d in (
+        ("fan_min_speed", 60.0), ("fan_max_speed", 100.0), ("slow_down_layer_time", 6.0),
+        ("fan_cooling_layer_time", 60.0), ("close_fan_the_first_x_layers", 1), ("full_fan_speed_layer", 0),
+        ("reduce_fan_stop_start_freq", 0), ("slow_down_min_speed", 20.0), ("slow_down_for_layer_cooling", 1),
+        ("dont_slow_down_outer_wall", 0), ("filament_max_volumetric_speed", 0.0))}
+    nozzle = _num(get, "nozzle_diameter", 0.4)
+    for s, t in want:
+        z_first = s.vase + t.z_shift
+        why = vase.blocked(text, s.name, z_first, settings.relative_e)
+        if why:
+            s.warnings.append(f"single wall (as Orca's Spiral vase) needs the object to print alone in its layers, as "
+                              f"Orca's own does (one object on the plate, or Print sequence: By object); {why}, so "
+                              "it prints with Helical instead")
+            continue
+        t.helical = None
+        out.append(vase.VaseParams(
+            name=s.name, z_first=z_first,
+            start_flow=_num(get, "spiral_starting_flow_ratio", 0.0),
+            finish_flow=_num(get, "spiral_finishing_flow_ratio", 0.0),
+            smooth=_on(get, "spiral_mode_smooth"),
+            smooth_reach=_num(get, "spiral_mode_max_xy_smoothing", 2.0 * nozzle, nozzle),
+            min_segment=max(1e-6, 2.0 * _num(get, "resolution", 0.012)),
+            clockwise=str(get("wall_direction") or "ccw").strip().lower() in ("cw", "clockwise"),
+            outer_speed=_num(get, "outer_wall_speed", 200.0) or 200.0,
+            filament_area=settings.filament_area, travel_feed=settings.travel_speed * 60.0,
+            z_feed=settings.travel_speed_z * 60.0, retract=settings.retract_length,
+            retract_feed=settings.retract_speed * 60.0, deretract_feed=settings.deretract_speed * 60.0,
+            max_segment=settings.max_segment, fan_min_pwm=int(_num(get, "part_cooling_fan_min_pwm", 0)),
+            width=s.vase_width, per=per))
+    return out
+
+
+def _weave_params(states, transforms, text, settings) -> list:
+    """Woven walls for the objects that print alone in their layers; the others keep Helical's older spiralling outer
+    wall, and the note says why (gcode/weave.py)."""
+    from .gcode import weave
+
+    out = []
+    for s, t in zip(states, transforms):
+        if s.weave is None:
+            continue
+        z_from, z_to = s.weave[0] + t.z_shift, s.weave[1] + t.z_shift
+        why = weave.blocked(text, s.name, z_from, z_to, settings.relative_e)
+        if why:
+            s.warnings.append(f"woven walls need the object to print alone in its layers (one object on the plate, or "
+                              f"Print sequence: By object); {why}, so its outer wall spirals as before instead (needs "
+                              "Orca's seam position Aligned)")
+            continue
+        t.helical = None
+        out.append(weave.WeaveParams(
+            name=s.name, z_from=z_from, z_to=z_to, change=s.weave[2], scarf=bool(s.weave[3]) if len(s.weave) > 3 else True,
+            travel_feed=settings.travel_speed * 60.0, z_feed=settings.travel_speed_z * 60.0,
+            retract=settings.retract_length, retract_feed=settings.retract_speed * 60.0,
+            deretract_feed=settings.deretract_speed * 60.0, lift=max(0.2, settings.travel_lift),
+            min_travel=max(settings.retract_min_travel, 0.5), max_segment=settings.max_segment))
+    return out
+
+
+_SUMMARY = (("vase_layers", "{} layers printed as one spiralling wall, as Orca's Spiral vase (no seam, retraction or "
+                            "lift between them)"),
+            ("overhangs_printed", "{} overhangs printed as arcs or waves"),
+            ("overhang_lines_curved", "{} overhang lines printed in curved layers"), ("bridges_curved", "{} bridge lines curved"), ("moves_clipped", "{} planar moves trimmed for curved bottoms or overhangs"),
+            ("interface_moves_curved", "{} support moves bent to the curved underside"),
+            ("interface_moves_left_out", "{} support moves left out under the curved interface layer"),
+            ("woven_layers", "{} layers printed with woven walls"),
+            ("helical_wall_moves", "{} wall moves made helical (no step at the seam)"),
+            ("contoured_moves", "{} top-surface moves contoured towards the real top"),
+            ("walls_lowered", "{} wall moves lowered to the real top"),
+            ("tip_points_raised", "{} contoured points kept out of the bead beside them (the nozzle's flat tip)"),
+            ("tip_points_pressing", "{} contoured points would press the nozzle's flat tip into the bead beside them "
+                                    "(tip check Report: left as they are)"),
+            ("orca_contours_leveled", "{} moves of Orca's Z contouring printed at their layer (Orca measures its "
+                                      "shifts from flat layers; in the plugin's layers its own Z contouring, Layers "
+                                      "tab, follows the real top)"),
+            ("helical_loops_skipped", "{} wall loops left flat (seam not aligned with the layer below or the wall "
+                                      "beside, or not closed)"),
+            ("helical_loops_reversed", "{} wall loops left flat: beside a spiralling wall that runs the other way "
+                                       "round (Orca prints the walls around a hole clockwise)"),
+            ("helical_one_wall", "{} object(s) one wall thick: Helical's Single wall (as Orca's Spiral vase) prints "
+                                 "this spiral without the retraction and lift at each layer change that Helical keeps "
+                                 "(the head's jump at each layer's start)"),
             ("wave_moves", "{} moves waved"), ("support_moves_dropped", "{} support moves inside the part left out"),
             ("flow_limited_moves", "{} thick-layer moves slowed to the filament's flow limit"),
             ("support_moves_unneeded", "{} support moves holding nothing up left out"),
             ("support_resliced_layers", "tree supports re-sliced into {} of the plugin's layers"),
             ("support_interleaved", "supports printed flat in {} pieces between the plugin's layers"),
             ("moves_lifted_by_check", "{} travels lifted over printed plastic by the final check"),
+            ("spiral_lifts_straight", "{} spiral lifts made straight (the turn would pass through plastic printed "
+                                      "higher)"),
             ("filament_changes_added", "{} filament changes added (copies of Orca's) for support in its own filament"),
             ("filament_changes_left_out", "{} of Orca's filament changes left out: nothing of the object printed in "
                                           "that filament there any more"),
@@ -1079,7 +1594,7 @@ def _planes_in_use(cfg, name, eff, directives) -> tuple[dict | None, list]:
         by = f"its np:{explicit} modifier" if cfgmod.explicit_mode(directives) else f"its own mode in the plugin window ({explicit})"
         return None, [f"{name!r} has cut planes, but {by} wins: planes not used"]
     out = []
-    if eff["mode"] in ("conformal", "conical", "planar"):
+    if eff["mode"] in ("conformal", "conical", "spherical", "planar", "helical", "overhangs"):
         out.append(f"{name!r} has cut planes from the Cut planes tool: printed in tilted layers, not {eff['mode']}. "
                    f"Remove its planes, or add an np:{eff['mode']} modifier, for {eff['mode']}")
     eff["mode"] = "tilted"
@@ -1097,9 +1612,28 @@ def object_transform(st: ObjectState, z_offset: float) -> ObjectTransform:
         t.flow_of = lambda x, y, zg: fld.thickness_factor(x, y, np.asarray(zg, dtype=float) - zs)
         t.phi_of = lambda x, y, zg: fld.phi(x, y, np.asarray(zg, dtype=float) - zs) + zs
         t.layer_slope = notes.layer_slope(fld)
+        if st.layer_print_z and len(st.layer_heights) == len(st.layer_print_z):
+            tops_g = np.asarray(st.layer_print_z, dtype=float) + z_offset
+            hs = np.asarray(st.layer_heights, dtype=float)
+
+            def layer_h_at(zg, tops_g=tops_g, hs=hs):  # the thickness of the layer whose top is nearest
+                zg = np.asarray(zg, dtype=float)
+                if len(tops_g) == 1:
+                    return np.full(zg.shape, hs[0])
+                i = np.clip(np.searchsorted(tops_g, zg), 1, len(tops_g) - 1)
+                return hs[np.where(np.abs(tops_g[i - 1] - zg) <= np.abs(tops_g[i] - zg), i - 1, i)]
+
+            t.layer_h_at = layer_h_at
         if isinstance(fld, SegmentField):
             t.z_of_owned = lambda x, y, zg, zown: fld.z_of(x, y, np.asarray(zg, dtype=float) - zs,
                                                            phi_own=np.asarray(zown, dtype=float) - zs) + zs
+            cuts = fld.cut_heights()
+            if cuts is not None and st.mesh is not None:
+                t.first_over = lambda x, y, zg, zown: fld.first_over(x, y, np.asarray(zg, dtype=float) - zs,
+                                                                     np.asarray(zown, dtype=float) - zs)
+                lo, hi = st.mesh.bounds
+                t.floor_box = (float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1]))
+                t.floor_z = (cuts[0] - 1.0 + zs, cuts[1] + 1.0 + zs)
             if (st.support_flat or st.support_reslice) and st.support_real_shape:
                 # supports planned on the part cut flat print in the flat base layers (re-sliced:
                 # only under the cut planes; above them the rewrite prints them in the tilted layers)
@@ -1125,10 +1659,32 @@ def object_transform(st: ObjectState, z_offset: float) -> ObjectTransform:
             t.shells_after_z.setdefault(round(st.layer_print_z[s.insert_after_layer], 3), []).append(s)
         for ob in bp.obstacles:
             t.obstacles_after_z.setdefault(round(st.layer_print_z[ob.after_layer], 3), []).append((ob.footprint, ob.z_top))
+    ct = st.contouring
+    if ct is not None and fld is not None:
+        t.contour = ct
+    if st.curved_interface is not None and fld is None:
+        t.curved_interface = st.curved_interface
+    if st.helical is not None and fld is None:
+        t.helical = (st.helical[0] + zs, st.helical[1] + zs, *st.helical[2:])
     if st.wave is not None and st.wave_mode in ("top", "infill") and fld is None:
         t.wave_mode, t.wave = st.wave_mode, st.wave
     if st.bridge_params is not None and st.bridge_air:
         t.bridge_params, t.bridge_air = st.bridge_params, dict(st.bridge_air)
+    op = st.overhang_plan
+    if op is not None and not op.empty:
+        for s in op.shells:
+            t.shells_after_z.setdefault(round(st.layer_print_z[s.insert_after_layer], 3), []).append(s)
+        for L, geom in (getattr(op, "above", None) or {}).items():  # slower over the overhang's arcs or waves
+            t.cool_by_z[round(st.layer_print_z[L], 3)] = geom
+        if getattr(op, "above", None):
+            t.cool_speed, t.cool_fan, t.cool_max = op.above_speed, op.above_fan, getattr(op, "above_max", 0.0)
+        if getattr(op, "nozzle_drop", 0.0) > 0 and not getattr(op, "is_curved", False):
+            t.cool_temp = op.nozzle_drop
+            t.temp_z = {round(st.layer_print_z[s.insert_after_layer], 3) for s in op.shells} \
+                | {round(st.layer_print_z[L], 3) for L in (getattr(op, "above", None) or {})}
+        for L, geom in (getattr(op, "clips", None) or {}).items():  # curved overhangs: Orca's moves in the skin
+            key = round(st.layer_print_z[L], 3)
+            t.clip_by_z[key] = geom if key not in t.clip_by_z else shapely.union_all([t.clip_by_z[key], geom])
     if st.plan is not None and not st.plan.empty:
         for s in st.plan.shells:
             t.shells_after_z.setdefault(round(st.layer_print_z[s.insert_after_layer], 3), []).append(s)
@@ -1243,6 +1799,28 @@ def _top_slope(mesh, grid) -> np.ndarray:
     return gaussian_smooth(raw, 0.4 / grid.res, np.isfinite(H))
 
 
+def _set_fan(plan, oc) -> int:
+    """The part fan for the plugin's hanging lines (Overhangs: part fan, %; -1: Orca's) and the speed of the
+    travels between them (travel speed, mm/s; 0: Orca's)."""
+    try:
+        fan = int(round(float(-1 if oc.get("fan") is None else oc["fan"])))
+    except (TypeError, ValueError):
+        fan = -1
+    fan = min(fan, 100) if fan >= 0 else -1
+    try:
+        travel = max(float(40.0 if oc.get("travel_speed") is None else oc["travel_speed"]), 0.0)
+    except (TypeError, ValueError):
+        travel = 40.0
+    for sh in plan.shells:
+        sh.fan, sh.travel_speed = fan, travel
+    return fan
+
+
+def _fan_words(fan: int) -> str:
+    """How the hanging lines are cooled, for the notes."""
+    return (f"with the part fan at {fan} % (Part fan)" if fan >= 0 else "with Orca's part fan (full helps)") \
+        + ", slower if they droop"
+
 def _apply_cuts(layers, cuts: dict) -> None:
     """Take each layer's cut (layer index -> area) out of its regions."""
     for L, cut in cuts.items():
@@ -1295,6 +1873,42 @@ def _bridge_air(layers) -> dict:
                 out[round(float(layer.print_z), 3)] = air
         below = cur
     return out
+
+
+def _interface_gap(bcfg: dict, get) -> float:
+    g = float(bcfg.get("interface_gap", -1.0) if bcfg.get("interface_gap") is not None else -1.0)
+    return _num(get, "support_top_z_distance", 0.2) if g < 0 else g
+
+
+def _interface_surface(plan, bcfg: dict, get, supports: bool):
+    """Where Orca's support ends under the curved bottom pieces: (grid, S, layers that bend). S is the underside
+    of the plugin's own curved interface layer (the underside less the gap and a layer), only under the pieces
+    (elsewhere Orca's own bottom layer sits on the support's flat top): Orca's support above it is left out, the
+    ``n`` layers under it bend up to it."""
+    if not supports or str(bcfg.get("curved_interface", "auto")).lower() == "off" or plan.interface_floor is None:
+        return None
+    n = int(bcfg.get("interface_layers", 2) or 0)
+    if n <= 0:
+        return None
+    return (plan.grid, plan.interface_floor, n)
+
+
+def _pieces_note(plan, whole: bool = True) -> str:
+    """How the curved bottoms print: whole pieces (a warning where the head needs one split), or the bands asked."""
+    parts = []
+    for count, rise in plan.pieces:
+        if count == 1:
+            parts.append(f"one curved piece ({rise:.1f} mm rise)")
+        elif whole:
+            parts.append(f"{count} pieces, not one ({rise:.1f} mm rise; the head needs it split: in one piece it "
+                         "would hit the part or its support)")
+        else:
+            parts.append(f"{count} bands ({rise:.1f} mm rise)")
+    note = "curved bottoms: " + ", ".join(parts)
+    if plan.waiting_layers:
+        note += (f"; {plan.waiting_layers} layer piece(s) of the part over and beside them wait for them "
+                 f"(printed solid, flat, right after)")
+    return note
 
 
 def _first_layer_bbox(layer):

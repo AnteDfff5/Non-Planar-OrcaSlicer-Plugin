@@ -19,7 +19,7 @@ import numpy as np
 import shapely
 
 from .planes import Segment
-from .geometry.mesh import Mesh, MeshSlicer, as_multipolygon
+from .geometry.mesh import Mesh, MeshSlicer, PlaneSectioner, as_multipolygon
 
 
 @dataclass
@@ -63,6 +63,16 @@ def track_branches(mesh: Mesh, dz: float = 1.0, min_area: float = 1.0):
     return zs, branches
 
 
+def _over_the_cut(mesh: Mesh, origin, nrm, foot):
+    """The branch's footprint grown over what the cut plane passes through beside it. The Y's trunk (16 x 8 mm)
+    reaches over each branch's tilted plane at its outer end, 1 mm wider than the branch (6 mm) and its 0.5 mm margin:
+    that strip stayed in the flat base, printed up to the trunk's top before the tilted layers started at the plane
+    right beside it (R84). Pieces of the section that touch the footprint join it."""
+    sec = PlaneSectioner(mesh, nrm).section(float(np.dot(nrm, origin)))
+    near = [p for p in as_multipolygon(sec).geoms if p.intersects(foot)] if not sec.is_empty else []
+    return shapely.union_all([foot] + [p.buffer(0.5) for p in near]) if near else foot
+
+
 def auto_cuts(mesh: Mesh, max_tilt: float = 30.0, min_lean: float = 10.0, min_length: float = 5.0,
               dz: float = 1.0, smooth: int = 2) -> list[Segment]:
     zs, branches = track_branches(mesh, dz)
@@ -101,7 +111,7 @@ def auto_cuts(mesh: Mesh, max_tilt: float = 30.0, min_lean: float = 10.0, min_le
                 u = vv / max(np.hypot(*vv), 1e-12)
                 nrm = (math.sin(math.radians(tilt)) * u[0], math.sin(math.radians(tilt)) * u[1], math.cos(math.radians(tilt)))
                 origin = (float(cen[k, 0]), float(cen[k, 1]), float(z[k] - 0.5 * dz))
-                foot = shapely.union_all(br.islands[k:]).buffer(0.5)
+                foot = _over_the_cut(mesh, origin, nrm, shapely.union_all(br.islands[k:]).buffer(0.5))
                 cuts.append(Segment(origin=origin, normal=nrm, footprint=foot, name=f"auto:{bi}:{k}"))
             k = e + 1
     # keep footprints of different cuts apart where they are not nested

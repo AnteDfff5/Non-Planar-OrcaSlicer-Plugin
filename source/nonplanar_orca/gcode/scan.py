@@ -221,5 +221,14 @@ def moves_points(arc, ij, start, end, max_seg: float) -> tuple[np.ndarray, np.nd
     return P, counts
 
 
+def per_point(z, shape) -> np.ndarray:
+    """``z`` (one number or one per point) as an array of ``shape``: np.broadcast_to's numbers, without its cost
+    per call for one number."""
+    z = np.asarray(z, dtype=float)
+    if z.shape == shape:
+        return z
+    return np.full(shape, float(z)) if z.ndim == 0 else np.broadcast_to(z, shape)
+
+
 def cumlen(pts: np.ndarray) -> np.ndarray:
     return np.concatenate([[0.0], np.cumsum(np.hypot(np.diff(pts[:, 0]), np.diff(pts[:, 1])))])

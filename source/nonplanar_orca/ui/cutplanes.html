@@ -3,43 +3,66 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Cut planes</title>
 <style>
-:root {
-  --bg: var(--orca-bg, #ffffff); --fg: var(--orca-fg, #1f2a2c); --muted: var(--orca-muted, #6a7376);
-  --border: var(--orca-border, #d0d6d7); --accent: var(--orca-accent, #009688); --accent-fg: var(--orca-accent-fg, #fff);
-  --font: var(--orca-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+/* Orca's own look (as the settings page): its palette, value boxes, combos, check boxes, buttons, the 3D / Front / Side /
+   Top pill. The 3D view keeps its own colours. */
+:root { color-scheme: light dark;
+  --bg: #ffffff; --bg2: #f4f4f4; --fg: #262e30; --label: #363636; --muted: #6b6b6b; --dis: #acacac;
+  --border: #dbdbdb; --rule: #eeeeee; --accent: #009688; --fill: #009688; --fill-h: #26a69a; --accent-fg: #fefefe;
+  --btn: #dfdfdf; --btn-h: #d4d4d4; --pill: #d9d9d9; --pill-fg: #727272; --soft: #e5f0ee;
+  --font: "HarmonyOS Sans SC", var(--orca-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='11.5 6.5 6.5 9.5 1.5 6.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cpolyline points='12 5 5.5 10 2.5 6.5' style='fill:none;stroke:%23fff;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
   --card: rgba(127,127,127,.06); --line: rgba(127,127,127,.24); --line2: rgba(127,127,127,.13);
-  --warn: #a35f00; --warn-bg: rgba(255,170,0,.14); --err: #c62828; --err-bg: rgba(229,57,53,.10);
-  --view-top: #f4f7f8; --view-bot: #e3e9eb; color-scheme: light dark;
+  --warn: #f07e4a; --warn-bg: rgba(240,126,74,.12); --err: #e14747; --err-bg: rgba(225,71,71,.11);
+  --view-top: #f4f7f8; --view-bot: #e3e9eb;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-orca-theme="light"]) { --bg: var(--orca-bg, #25292b); --fg: var(--orca-fg, #e3e7e8); --muted: var(--orca-muted, #a2aaad);
-    --border: var(--orca-border, #444c4f); --warn: #ffb74d; --err: #ff8a80; --view-top: #30363a; --view-bot: #1f2326; }
+  :root:not([data-orca-theme="light"]) { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a;
+    --border: #4a4a51; --rule: #4c4c55; --fill: #00675b; --fill-h: #008172; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d;
+    --soft: #283232; --warn-bg: rgba(240,126,74,.16); --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
 }
-:root[data-orca-theme="dark"] { --warn: #ffb74d; --err: #ff8a80; --view-top: #30363a; --view-bot: #1f2326; }
+:root[data-orca-theme="dark"] { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a;
+  --border: #4a4a51; --rule: #4c4c55; --fill: #00675b; --fill-h: #008172; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d;
+  --soft: #283232; --warn-bg: rgba(240,126,74,.16); --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
 body { font: 13px/1.4 var(--font); }
-.app { padding: 10px 12px 64px; max-width: 760px; margin: 0 auto; }
+.app { padding: 8px 12px 64px; max-width: 760px; margin: 0 auto; }
 header { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-.ttl { font-weight: 650; font-size: 15px; white-space: nowrap; }
+.ttl { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 15px; color: var(--label); white-space: nowrap; }
+[data-icon]::before { content: ""; flex: none; width: 16px; height: 16px; background: center / contain no-repeat; }
+[data-icon="cut"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M1.5,.5h14a1,1,0,0,1,1,1v14a1,1,0,0,1-1,1H1.5a1,1,0,0,1-1-1V1.5A1,1,0,0,1,1.5.5Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M.5,13.5 16.5,5.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2.6 2.2'/%3E%3C/svg%3E"); }
 header select { flex: 1; min-width: 0; }
-select, input[type="number"] { font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 3px 6px; min-width: 0; }
-input[type="number"] { width: 64px; }
+select, input[type="number"] { height: 28px; margin: 0; font: 14px var(--font); color: var(--fg); background-color: var(--bg); border: 1px solid var(--border);
+  border-radius: 0; padding: 0 6px; min-width: 0; outline: none; }
+select:hover, select:focus, input[type="number"]:hover, input[type="number"]:focus { border-color: var(--accent); }
+select { appearance: none; -webkit-appearance: none; padding-left: 24px; cursor: pointer; text-overflow: ellipsis;
+  background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
+input[type="number"] { width: 64px; appearance: textfield; -moz-appearance: textfield; }
+input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+select:disabled, input:disabled { color: var(--dis); }
 input[type="range"] { flex: 1; min-width: 60px; accent-color: var(--accent); margin: 0; }
-select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.view { position: relative; border-radius: 10px; overflow: hidden; border: 1px solid var(--line);
+input[type="checkbox"] { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: var(--cb, 15px); height: var(--cb, 15px); margin: 0; vertical-align: -3px;
+  min-width: var(--cb, 15px); max-width: var(--cb, 15px); min-height: var(--cb, 15px); max-height: var(--cb, 15px); padding: 0;  /* (R103) */
+  border: 1px solid var(--border); border-radius: 0; background: var(--bg) center / contain no-repeat; background-origin: border-box; cursor: pointer; }
+input[type="checkbox"]:hover { border-color: var(--accent); }
+input[type="checkbox"]:checked { border-color: var(--accent); background-color: var(--accent); background-image: var(--tick); }
+input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
+button:focus-visible, input[type="checkbox"]:focus-visible, input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.view { position: relative; border-radius: 4px; overflow: hidden; border: 1px solid var(--border);
   background: linear-gradient(180deg, var(--view-top), var(--view-bot)); height: 300px; }
 #cv { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 #cv.drag { cursor: grabbing; }
-.vbtns { position: absolute; top: 8px; right: 8px; display: flex; border-radius: 7px; overflow: hidden; border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--bg) 85%, transparent); background: var(--bg); }
-.vbtns button { font: inherit; font-size: 11.5px; border: 0; border-right: 1px solid var(--line); background: transparent; color: var(--fg); padding: 3px 8px; cursor: pointer; }
-.vbtns button:last-child { border-right: 0; }
-.vbtns button.on { background: var(--accent); color: var(--accent-fg); }
-.hint { position: absolute; left: 10px; right: 10px; bottom: 7px; font-size: 11px; color: var(--muted); pointer-events: none; }
+/* 3D / Front / Side / Top: Orca's pill (Global / Objects) */
+.vbtns { position: absolute; top: 8px; right: 8px; display: flex; height: 22px; border-radius: 11px; background: var(--pill); }
+.vbtns button { font: 12.5px/22px var(--font); border: 0; border-radius: 11px; background: transparent; color: var(--pill-fg); padding: 0 9px; cursor: pointer; }
+.vbtns button:hover { color: var(--fg); }
+.vbtns button.on { background: var(--fill); color: var(--accent-fg); }
+.hint { margin: 5px 2px 0; font-size: 11px; color: var(--muted); }  /* under the view: nothing written over the model */
 .gbar { position: absolute; top: 8px; left: 8px; display: flex; gap: 6px; }
-.gbtn { font: inherit; font-size: 11.5px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 7px; padding: 3px 9px; cursor: pointer; }
-.gbtn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.gbtn { font: 12.5px var(--font); height: 22px; border: 0; background: var(--btn); color: var(--fg); border-radius: 11px; padding: 0 10px; cursor: pointer; }
+.gbtn:hover { background: var(--btn-h); }
+.gbtn[aria-pressed="true"] { background: var(--fill); color: var(--accent-fg); }
 #cv.pick { cursor: crosshair; }
 #cv.handle { cursor: pointer; }
 .card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
@@ -49,73 +72,124 @@ select:focus-visible, input:focus-visible, button:focus-visible { outline: 2px s
   padding: 4px 7px; border-radius: 6px; transform: translate(12px, -26px); white-space: nowrap; }
 .ahint { font-size: 11.5px; color: var(--muted); padding: 0 0 4px 100px; min-height: 0; }
 .ahint.warn { color: var(--warn); }
-.pipe { margin: 0 0 8px; padding: 7px 9px; border-radius: 6px; background: var(--err-bg); color: var(--err); font-size: 12px; }
-.pipe button { margin-left: 6px; }
+.pipe { margin: 0 0 8px; padding: 8px 10px; border-radius: 4px; background: var(--err-bg); box-shadow: inset 3px 0 0 var(--err); font-size: 12.5px; }
+.pipe button { margin-left: 6px; height: 24px; min-width: 0; padding: 0 11px; border-radius: 12px; font-size: 13px; }
 .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); pointer-events: none; }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11.5px; color: var(--muted); margin: 7px 2px 2px; min-height: 16px; }
 .legend i, .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; }
 .tools { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
-.btn { font: inherit; border: 1px solid var(--border); background: var(--bg); color: var(--fg); border-radius: 7px; padding: 5px 12px; cursor: pointer; }
-.btn:hover { border-color: var(--accent); }
-.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); font-weight: 600; }
+/* Orca's buttons: the main one teal, the others grey */
+.btn { height: 32px; min-width: 74px; font: 14px var(--font); border: 0; background: var(--btn); color: var(--fg); border-radius: 4px; padding: 0 14px; cursor: pointer; }
+.btn:hover { background: var(--btn-h); }
+.btn.primary { background: var(--fill); color: var(--accent-fg); }
+.btn.primary:hover { background: var(--fill-h); }
 .btn:disabled { opacity: .5; cursor: default; }
-.icon { font: inherit; font-size: 16px; line-height: 1; border: 1px solid var(--border); background: var(--bg); color: var(--fg); border-radius: 7px; width: 30px; height: 28px; cursor: pointer; }
-.card { border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin-bottom: 10px; overflow: hidden; }
-.card-h { display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-bottom: 1px solid var(--line2); }
-.card-h .name { font-weight: 600; flex: 1; }
+.icon { font: 17px/1 var(--font); border: 0; background: none; color: #949494; border-radius: 4px; width: 28px; height: 28px; cursor: pointer; flex: none; }
+.icon:hover { background: var(--btn); color: var(--fg); }
+.icon:disabled { opacity: .35; cursor: default; background: none; color: #949494; }
+.card { border: 1px solid var(--border); border-radius: 4px; background: var(--bg); margin-bottom: 10px; overflow: hidden; }
+.card-h { display: flex; align-items: center; gap: 8px; padding: 6px 10px; min-height: 34px; background: var(--bg2); }
+.card-h .name { font-weight: 700; font-size: 14px; color: var(--label); flex: 1; }
 .card-h .meta { color: var(--muted); font-size: 11.5px; }
-.card-h .onoff { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--muted); margin-left: auto; cursor: pointer; }
-.card-h .onoff input { margin: 0; accent-color: var(--accent); }
-.card-h .reset { font: inherit; font-size: 11px; border: 1px solid var(--line); background: transparent; color: var(--fg); border-radius: 4px; padding: 1px 6px; cursor: pointer; }
-.del { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; padding: 0 4px; }
+.card-h .onoff { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); margin-left: auto; cursor: pointer; }
+.card-h .onoff input { margin: 0; }
+.card-h .reset { font: 12px var(--font); height: 22px; border: 0; background: var(--btn); color: var(--fg); border-radius: 11px; padding: 0 9px; cursor: pointer; }
+.card-h .reset:hover { background: var(--btn-h); }
+.del { border: 0; background: none; color: #949494; font-size: 16px; cursor: pointer; padding: 0 4px; }
 .del:hover { color: var(--err); }
 .card-b { padding: 4px 10px 8px; }
-.row { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; padding: 5px 0; }
+.row { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; min-height: 32px; padding: 1px 0; }
+.row > label, .row > span:first-child { color: var(--label); font-size: 14px; }
+.row > label.ring { font-weight: 600; }
 .ctl { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.unit { color: var(--muted); font-size: 12px; min-width: 10px; }
+.unit { color: var(--muted); font-size: 11px; }
+/* Orca: the unit inside the value box, bottom right */
+.ctl input[type="number"] { width: 76px; padding-right: 24px; }
+.ctl .unit { margin-left: -31px; width: 24px; padding: 0 6px 7px 0; text-align: right; align-self: flex-end; pointer-events: none; line-height: 1; }
 .dial { width: 52px; height: 52px; flex: none; cursor: grab; touch-action: none; }
 .dial circle.r { fill: var(--bg); stroke: var(--border); }
 .dial line.t { stroke: var(--muted); stroke-width: 1; }
 .dial line.n { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
 .dial circle.h { fill: var(--accent); }
 .dial text { fill: var(--muted); font-size: 8px; font-family: var(--font); }
-.parts { margin-top: 4px; border-top: 1px solid var(--line2); padding-top: 6px; }
-.parts .lbl { font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+.parts { margin-top: 4px; border-top: 1px solid var(--rule); padding-top: 6px; }
+.parts .lbl { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
 .part { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; padding: 4px 0; }
-.part .pn { min-width: 0; }
-.part .pn small { color: var(--muted); display: block; font-size: 11px; }
+.part .pn { min-width: 0; color: var(--label); font-size: 14px; }
+.part .cutp { margin-right: 4px; }
+.part .cutp input { margin: 0 2px 0 0; }
+.part.flat .pn { color: var(--muted); }
+.part .pn small { color: var(--muted); display: block; font-size: 11.5px; }
 .part .custom { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; padding-left: 15px; }
-.switchrow { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 12.5px; }
-details.more summary { cursor: pointer; color: var(--accent); font-size: 12px; padding: 4px 0; }
-.note { font-size: 12px; color: var(--muted); margin: 6px 0; }
-.note.warn, .w { background: var(--warn-bg); border-left: 3px solid var(--warn); color: var(--fg); padding: 6px 9px; border-radius: 6px; margin: 0 0 6px; font-size: 12px; }
+.part .fil { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; padding-left: 15px; font-size: 12px; color: var(--muted); }
+/* a filament, as in Orca's Filament panel: a square in the filament's colour with its number */
+.fpick { display: inline-flex; align-items: center; height: 28px; padding: 0 4px 0 24px; margin: 0; border: 1px solid var(--border); border-radius: 0;
+  font: 14px var(--font); color: var(--fg); cursor: pointer; outline: none;
+  background: var(--bg) var(--chevron) no-repeat 4px 50% / 16px 16px; }
+.fpick:hover, .fpick:focus, .fpick[aria-expanded="true"] { border-color: var(--accent); }
+.chip { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 2px;
+  font: 15px/20px var(--font); border-radius: 0; }
+.chip.auto { min-width: 0; color: var(--fg); background: transparent; padding: 0 3px; }
+/* the filament's name beside its square, as Orca's Filament panel shows it ("PLA Basic", "Generic PETG") */
+.fname { margin-left: 7px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px var(--font); color: var(--fg); }
+.fmenu { position: fixed; z-index: 30; display: flex; flex-direction: column; gap: 4px; padding: 5px; background: var(--bg);
+  border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.22); }
+.fmenu [role="option"] { display: flex; align-items: center; padding: 2px 4px; border-radius: 3px; cursor: pointer; outline: none; }
+.fmenu [role="option"]:hover, .fmenu [role="option"]:focus { background: var(--btn); }
+.fmenu [role="option"][aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+.switchrow { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; }
+details.more summary, .help summary { cursor: pointer; color: var(--accent); list-style: none; display: inline-flex; align-items: center; gap: 2px; padding: 4px 0; font-size: 13px; }
+details.more summary::-webkit-details-marker, .help summary::-webkit-details-marker { display: none; }
+details.more summary::before, .help summary::before { content: ""; flex: none; width: 16px; height: 16px; background: var(--chevron) center / 16px 16px no-repeat; transform: rotate(-90deg); }
+details[open].more > summary::before, details[open].help > summary::before { transform: none; }
+.note { font-size: 12.5px; color: var(--muted); margin: 6px 0; }
+.note.warn, .w { background: var(--warn-bg); box-shadow: inset 3px 0 0 var(--warn); color: var(--fg); padding: 7px 10px; border-radius: 4px; margin: 0 0 6px; font-size: 12.5px; }
 .mod { font-size: 12px; color: var(--muted); padding: 2px 0; }
-.help { border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; margin-top: 10px; background: var(--card); }
-.help summary { cursor: pointer; font-weight: 600; }
-.help ol { padding-left: 18px; margin: 6px 0; } .help li { margin: 3px 0; } .help p { margin: 6px 0; color: var(--muted); font-size: 12px; }
+.help { border-top: 1px solid var(--rule); padding: 6px 0; margin-top: 10px; }
+.help summary { font-weight: 600; }
+.help ol { padding-left: 18px; margin: 6px 0; } .help li { margin: 3px 0; } .help p { margin: 6px 0; color: var(--muted); font-size: 12.5px; }
 code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: rgba(127,127,127,.14); padding: 1px 4px; border-radius: 4px; }
-footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); border-top: 1px solid var(--line); display: flex; gap: 8px; align-items: center; padding: 8px 12px; }
+footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background: var(--bg); border-top: 1px solid var(--rule); display: flex; gap: 10px; align-items: center; padding: 8px 12px; }
 #status { flex: 1; font-size: 12px; color: var(--muted); }
 #status.dirty::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
 #status.ok { color: var(--accent); } #status.bad { color: var(--err); }
 [hidden] { display: none !important; }
-</style></head>
+/* (R105) the dropdowns keep Orca's arrow and square corners even if Orca's own sheet for plugin pages (its "select"
+   rule) comes after this one under another name */
+:root select { appearance: none; -webkit-appearance: none; border-radius: 0; padding-left: 24px; background-color: var(--bg);
+  background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
+:root select:hover, :root select:focus { border-color: var(--accent); }
+</style>
+<script>
+// (R105) Orca adds a sheet of its own to a plugin's docked panel (<style id="orca-plugin-defaults">: inputs, dropdowns
+// and buttons padded, on its background, with rounded corners), and it can land after this page's styles and win:
+// it took the arrow off every dropdown (Orca 2.5.4) and made the toggle boxes 18 x 15 (R103). This page styles all of
+// that itself, so the sheet is switched off wherever and whenever it lands.
+(function () {
+  function off() { var s = document.getElementById("orca-plugin-defaults"); if (s && s.media !== "not all") s.media = "not all"; }
+  off();
+  if (window.MutationObserver) new MutationObserver(off).observe(document.documentElement, {childList: true, subtree: true});
+  document.addEventListener("DOMContentLoaded", off);
+})();
+</script></head>
 <body>
 <div class="app">
   <div class="pipe" id="pipe" role="alert" hidden>Orca isn't running Non-planar when it slices: it isn't selected in this process preset (Process → Others → Slicing pipeline plugin, shown in Advanced mode). Saving selects it, or: <button class="btn primary" id="pipeSelect">Select it</button></div>
   <header>
-    <div class="ttl">Cut planes</div>
+    <div class="ttl" data-icon="cut">Cut planes</div>
     <select id="obj" aria-label="Object"></select>
+    <button class="icon" id="undo" title="Undo: back to the planes before your last change (Ctrl+Z)" aria-label="Undo" disabled>&#x21b6;</button>
     <button class="icon" id="reload" title="Reload the objects on the plate" aria-label="Reload">&#x21bb;</button>
   </header>
   <div class="view" id="view">
     <canvas id="cv" aria-label="3D view of the object and its cut planes"></canvas>
     <div class="vbtns"><button data-view="iso" class="on">3D</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button></div>
-    <div class="gbar"><button class="gbtn" id="pick" aria-pressed="false" title="Click a face of the part: the plane lies on it">Select face</button></div>
-    <div class="hint" id="hint">Drag to turn &middot; scroll to zoom &middot; Shift-drag to move</div>
+    <div class="gbar"><button class="gbtn" id="pick" aria-pressed="false" title="Click a face of the part: the plane lies on it (or double-click a face any time)">Select face</button></div>
     <div class="gtip" id="gtip" hidden></div>
     <div class="empty" id="empty">Pick an object to start.</div>
   </div>
+  <div class="hint" id="hint">Drag to turn &middot; scroll to zoom &middot; Shift-drag to move</div>
+  <div class="fmenu" id="fmenu" role="listbox" aria-label="Filament" hidden></div>
   <div class="legend" id="legend"></div>
   <div class="tools">
     <button class="btn primary" id="add">+ Add plane</button>
@@ -129,12 +203,21 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     <summary>How it works</summary>
     <ol>
       <li>Pick an object. Grey parts print in normal flat layers.</li>
-      <li><b>Add a plane</b> where a part starts to lean or overhang, or press <b>Select face</b> and click the face to cut along (an overhang's underside, say).</li>
+      <li><b>Add a plane</b> where a part starts to lean or overhang, or double-click the face to cut along (an overhang's underside, say): the selected plane lies on it. <b>Select face</b> does the same with one click.</li>
       <li>Move it in the 3D view: drag the blue arrows to raise or lower it, the red ring to turn it around X, the green ring to turn it around Y,
         the grey ball to slide it. Or use the three sliders: height, angle X and angle Y.</li>
       <li>Everything above the plane gets a colour and is printed after everything below it. The stripes show its layers.</li>
       <li>Separate pieces above one plane (two branches, say) are separate <b>parts</b>. Each part gets a build direction:
-        the plane's, flat, following its own lean, or your own.</li>
+        the plane's, following its own lean, or your own. Untick a part's box to keep it flat: it prints in flat layers, as if
+        the plane didn't cut it, and its layers wait for the cut parts so the head doesn't hit a taller neighbour.</li>
+      <li>With two filaments or more, each part can print in its own <b>filament</b>. Orca has to have that filament in the
+        object somewhere: add a small modifier in it (right-click the object, Add modifier, any shape, best inside that part).
+        Parts that share layers change filament in each of them.</li>
+      <li>Where two planes meet, both stop at their line; past it they are gone and stop no other plane. A part's tilt
+        carries on up to its top until another plane changes it. Under a plane's <b>More</b>: its <b>shape</b> (Standard
+        reaches across the whole object; a rectangle or a circle cuts only inside it, around the plane's centre, but a
+        branch it cuts right through keeps its tilt to the tip) and <b>Intersectable</b>, which lets that plane go on
+        through the others. A plane's shape never limits the planes above it.</li>
       <li><b>Save</b>, then slice again. On printers other than Bambu Lab, check the exported G-code in <code>tools/gcode-viewer.html</code>.</li>
     </ol>
     <p>Planes are kept per object name and size. <code>np:cut</code> modifiers still work; they show here as dashed planes.
@@ -143,9 +226,35 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
 </div>
 <footer><button class="btn primary" id="save" disabled>Save</button><span id="status" role="status" aria-live="polite"></span></footer>
 <script>
+// The toggle boxes sit on whole device pixels. At a fractional screen scale (Windows 125 / 150 / 175 %) a 15 px box is
+// 18.75 device pixels and its place is rarely a whole pixel, so its edges blur unevenly: not a perfect square, as
+// Orca's. The size is a whole number of device pixels (15 CSS px, or 16 where that is whole) and each box is
+// nudged onto the pixel grid (position: relative; left / top), again whenever the page changes or scrolls.
+(function () {
+  var root = document.documentElement, queued = false;
+  function snap() {
+    queued = false;
+    var r = window.devicePixelRatio || 1, S = 15, best = 9, c, e;
+    [15, 16, 14, 17, 13, 18].forEach(function (k) { e = Math.abs(k * r - Math.round(k * r)); if (e < best - 1e-9) { best = e; S = k; } });
+    root.style.setProperty("--cb", S + "px");
+    var all = [].slice.call(document.querySelectorAll("input[type=checkbox]")), rects = [];
+    all.forEach(function (el) { el.style.left = el.style.top = "0px"; });
+    all.forEach(function (el) { rects.push(el.offsetParent ? el.getBoundingClientRect() : null); });
+    all.forEach(function (el, i) { var b = rects[i]; if (!b) return;
+      el.style.left = ((Math.round(b.left * r) - b.left * r) / r) + "px"; el.style.top = ((Math.round(b.top * r) - b.top * r) / r) + "px"; });
+  }
+  function later() { if (!queued) { queued = true; requestAnimationFrame(snap); } }
+  window.addEventListener("resize", later); window.addEventListener("scroll", later, true); window.addEventListener("load", later);
+  document.addEventListener("DOMContentLoaded", function () {
+    snap(); new MutationObserver(later).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "open"] });
+  });
+})();
+</script>
+<script>
 (function () {
   "use strict";
   var host = window.orca || null;
+  var RING = {rx: "#e05555", ry: "#4caf50"};  // the red ring turns the plane around X (θ), the green one around Y (φ)
   var PALETTE = ["#26a69a", "#ef8a3c", "#5b8def", "#d6588c", "#8bbf3f", "#a57be0", "#e8b931", "#45b6e6"];
   var S = {objects: [], oid: null, name: "", mesh: null, size: [1, 1, 1], planes: [], mods: [], pv: null, seq: 0, dirty: false,
     limits: {max_tilt: 0, segment_tilt: 40}, view: {yaw: -0.75, pitch: 0.42, zoom: 1, px: 0, py: 0},
@@ -156,7 +265,17 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   function num(v, d) { var x = Number(v); return isFinite(x) ? x : d; }
   function fmt(x, d) { var p = Math.pow(10, d == null ? 1 : d); return String(Math.round(x * p) / p); }
   function rad(d) { return d * Math.PI / 180; }
-  function colorOf(slot) { return slot <= 0 ? null : PALETTE[(slot - 1) % PALETTE.length]; }
+  // a part set to a filament shows in that filament's colour; the others keep the plugin's own colours
+  var slotFil = null;
+  function colorOf(slot) {
+    if (slot <= 0) return null;
+    if (!slotFil) {
+      slotFil = {};
+      ((S.pv && S.pv.planes) || []).forEach(function (pi) { (pi.parts || []).forEach(function (q) {
+        if (q.filament && S.filaments && S.filaments[q.filament - 1]) slotFil[q.slot] = filColour(q.filament); }); });
+    }
+    return slotFil[slot] || PALETTE[(slot - 1) % PALETTE.length];
+  }
   function dark() { var t = document.documentElement.getAttribute("data-orca-theme"); if (t) return t === "dark";
     return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
 
@@ -165,7 +284,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   function onMessage(m) {
     if (!m || typeof m !== "object") return;
     if (m.type === "objects") {
-      S.objects = m.objects || []; S.limits = m.limits || S.limits;
+      S.objects = m.objects || []; S.limits = m.limits || S.limits; S.filaments = m.filaments || []; S.filamentNames = m.filament_names || []; slotFil = null;
       var sel = $("obj"); sel.innerHTML = "";
       S.objects.forEach(function (o) {
         sel.appendChild(new Option(o.name + (o.planes ? "  • " + o.planes + (o.planes > 1 ? " planes" : " plane") : ""), o.id));
@@ -179,11 +298,11 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       S.mesh = {v: new Float32Array(m.vertices), f: new Uint32Array(m.faces)};
       S.mesh.n = normals(S.mesh);
       S.planes = (m.planes || []).map(function (p) { return withAngles(Object.assign({split: true, parts: []}, p)); });
-      S.pv = null; S.dirty = false; S.sel = 0; $("stale").hidden = !m.stale; $("empty").hidden = true;
+      S.pv = null; S.dirty = false; S.sel = 0; $("stale").hidden = !m.stale; $("empty").hidden = true; resetHistory();
       setView("iso"); buildCards(); preview(true); status("");
     } else if (m.type === "preview") {
       if (m.seq !== S.seq) return;
-      S.pv = m; syncParts(); buildParts(); renderWarnings(); legend(); render();
+      S.pv = m; slotFil = null; syncParts(); buildParts(); renderWarnings(); legend(); render();
     } else if (m.type === "auto") {
       if (m.object !== S.oid) return;
       if (m.planes.length) { S.planes = m.planes.map(withAngles); S.dirty = true; buildCards(); preview(); }
@@ -206,8 +325,38 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   }
   $("pipeSelect").addEventListener("click", function () { send({cmd: "select"}); status("Selecting…"); });
   function load(oid) { S.oid = oid; S.mesh = null; S.pv = null; $("empty").textContent = "Loading…"; $("empty").hidden = false; render(); send({cmd: "load", object: oid}); }
+  // ------------------------------------------------------------ undo: back to the planes before each change
+  // every change ends in a preview request: the planes as they were before a run of changes (a drag, a slider
+  // pulled, typing) are kept, one step per run
+  var hist = {stack: [], last: "[]", timer: 0, MAX: 100};
+  function snap() { return JSON.stringify(S.planes); }
+  function resetHistory() { clearTimeout(hist.timer); hist.timer = 0; hist.stack = []; hist.last = snap(); undoState(); }
+  function noteChange() {
+    if (!hist.timer) {
+      var now = snap();
+      if (now !== hist.last) { hist.stack.push(hist.last); if (hist.stack.length > hist.MAX) hist.stack.shift(); }
+    }
+    clearTimeout(hist.timer);
+    hist.timer = setTimeout(function () { hist.timer = 0; hist.last = snap(); }, 600);
+    undoState();
+  }
+  function undoState() { var b = $("undo"); if (b) b.disabled = !hist.stack.length; }
+  function undo() {
+    if (!hist.stack.length || !S.mesh) return;
+    clearTimeout(hist.timer); hist.timer = 0;
+    var prev = hist.stack.pop();
+    S.planes = JSON.parse(prev); hist.last = prev;
+    S.sel = Math.max(0, Math.min(S.sel, S.planes.length - 1));
+    S.dirty = true; closeFil(false); buildCards(); render(); preview(false, true); undoState();
+    status("Back to the planes before your last change." + (hist.stack.length ? "" : " (Nothing more to undo.)"));
+  }
+  $("undo").addEventListener("click", undo);
+  document.addEventListener("keydown", function (ev) {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && (ev.key === "z" || ev.key === "Z")) { ev.preventDefault(); undo(); }
+  });
   var pvTimer = 0;
-  function preview(now) {
+  function preview(now, quiet) {
+    if (!quiet && !now) noteChange();
     clearTimeout(pvTimer);
     var go = function () { S.seq++; send({cmd: "preview", object: S.oid, planes: S.planes, seq: S.seq}); };
     if (now) go(); else pvTimer = setTimeout(go, 140);
@@ -224,14 +373,19 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     S.planes.forEach(function (p, i) {
       var pi = info[i]; if (!pi) return;
       if (p.split === false) return;
-      p.parts = pi.parts.filter(function (q) { return q.at; }).map(function (q) { return {at: q.at, build: q.build || "plane"}; });
+      p.parts = pi.parts.filter(function (q) { return q.at; }).map(function (q) {
+        var e = {at: q.at, build: q.build || "plane"};
+        if (q.filament) e.filament = q.filament;
+        return e;
+      });
     });
   }
 
   // ------------------------------------------------------------ cards
-  function slider(i, key, label, min, max, step, unit, title) {
+  function slider(i, key, label, min, max, step, unit, title, colour) {
     var v = num(S.planes[i][key], 0);
-    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + label + '</label><div class="ctl">' +
+    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '"' +
+      (colour ? ' class="ring" style="color:' + colour + '"' : "") + '>' + label + '</label><div class="ctl">' +
       '<input type="range" data-i="' + i + '" data-k="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '" aria-label="' + label + '">' +
       '<input type="number" id="p' + i + key + '" data-i="' + i + '" data-k="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '">' +
       '<span class="unit">' + unit + "</span></div></div>";
@@ -273,8 +427,16 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     el.textContent = "Layers lean " + fmt(t, 1) + "° " + leanWord(num(p.dir, 0)) + (cl != null ? (t > cl + 0.5 ? " — your head clears about " + fmt(cl, 0) + "° that way: it slices, with a warning" : " — your head clears about " + fmt(cl, 0) + "° that way") : "");
     el.className = "ahint" + (cl != null && t > cl + 0.5 ? " warn" : "");
   }
+  // owner: a plane's size and shape under More; "Standard" (no shape) reaches across the whole object as before
+  var SHAPES = [["", "Standard (whole object)"], ["rect", "Rectangle"], ["circle", "Circle"]];
+  function sizeRow(i, key, label, title) {
+    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + label + '</label><div class="ctl">' +
+      '<input type="number" id="p' + i + key + '" data-i="' + i + '" data-k="' + key + '" min="1" max="2000" step="0.5" value="' + num(S.planes[i][key], 0) + '">' +
+      '<span class="unit">mm</span></div></div>';
+  }
   function buildCards() {
-    var H = Math.max(1, S.size[2]), R = Math.ceil(Math.max(S.size[0], S.size[1]) / 2);
+    var H = Math.max(1, S.size[2]), R = Math.ceil(Math.max(S.size[0], S.size[1]) / 2), open = {};
+    document.querySelectorAll("details.more[open]").forEach(function (d) { open[d.getAttribute("data-more")] = true; });
     $("planes").innerHTML = S.planes.map(function (p, i) {
       return '<div class="card' + (i === S.sel ? " sel" : "") + '" data-card="' + i + '"><div class="card-h"><span class="sw" style="background:' + planeColor(i) + '"></span>' +
         '<span class="name">Plane ' + (i + 1) + '</span><span class="meta" id="meta' + i + '"></span>' +
@@ -285,11 +447,18 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
         slider(i, "x", "Move X", -R, R, 0.5, "mm", "Slides the plane left / right") +
         slider(i, "y", "Move Y", -R, R, 0.5, "mm", "Slides the plane to the front / back") +
         slider(i, "z", "Move Z", 0, fmt(H, 1), 0.1, "mm", "Raises / lowers the plane") +
-        slider(i, "ay", "φ (phi)", -75, 75, 0.5, "°", "Tilts the plane left / right, around the Y axis (the green ring): + its face turns to the right (its left edge rises). Never changes θ") +
-        slider(i, "ax", "θ (theta)", -75, 75, 0.5, "°", "Tilts the plane towards / away from you, around the X axis (the red ring): + its face turns towards you (its back edge rises). Never changes φ") +
+        slider(i, "ay", "φ (phi)", -75, 75, 0.5, "°", "Tilts the plane left / right, around the Y axis (the green ring): + its face turns to the right (its left edge rises). Never changes θ", RING.ry) +
+        slider(i, "ax", "θ (theta)", -75, 75, 0.5, "°", "Tilts the plane towards / away from you, around the X axis (the red ring): + its face turns towards you (its back edge rises). Never changes φ", RING.rx) +
         '<div class="ahint" id="ah' + i + '"></div>' +
-        '<details class="more"><summary>More</summary>' +
-        '<label class="switchrow"><input type="checkbox" data-i="' + i + '" data-k="split"' + (p.split !== false ? " checked" : "") + '> Separate pieces above it are separate parts</label></details>' +
+        '<details class="more" data-more="' + i + '"' + (open[i] ? " open" : "") + '><summary>More</summary>' +
+        '<label class="switchrow"><input type="checkbox" data-i="' + i + '" data-k="split"' + (p.split !== false ? " checked" : "") + '> Separate pieces above it are separate parts</label>' +
+        '<div class="row" title="Standard: the plane reaches across the whole object. A rectangle or a circle cuts only inside its shape, around the plane\'s centre; a branch it cuts right through keeps its tilt to the tip">' +
+        '<label for="shape' + i + '">Shape</label><div class="ctl"><select id="shape' + i + '" data-i="' + i + '" data-k="shape">' +
+        SHAPES.map(function (o) { return '<option value="' + o[0] + '"' + ((sized(p) ? p.shape : "") === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
+        "</select></div></div>" +
+        (p.shape === "rect" ? sizeRow(i, "w", "Width", "Along X") + sizeRow(i, "l", "Length", "Along Y") : p.shape === "circle" ? sizeRow(i, "d", "Diameter", "") : "") +
+        '<label class="switchrow" title="On: the plane goes through other planes and cuts on past the line where they meet (as planes did before). Off: it stops at that line">' +
+        '<input type="checkbox" data-i="' + i + '" data-k="intersect"' + (p.intersect ? " checked" : "") + "> Intersectable: goes through other planes</label></details>" +
         '<div class="parts" id="parts' + i + '"></div></div></div>';
     }).join("");
     $("mods").innerHTML = S.mods.length ? '<div class="note">From modifiers (move them in Orca): ' + S.mods.map(function (m) {
@@ -304,6 +473,111 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     var t = rad(num(p.tilt, 0)), d = rad(num(p.dir, 0)); return [Math.sin(t) * Math.cos(d), Math.sin(t) * Math.sin(d), Math.cos(t)];
   }
   function tiltLimit() { return 80; }  // planes you place aren't held to the head's limits: you get a warning instead
+  // owner: planes don't go through each other. Where two meet, each stops at their line, keeping the side its
+  // centre is on, in the view and when slicing (cutplanes.plane_reaches); an "Intersectable" plane goes through.
+  // Sized planes meet only where their shapes both reach the line, and a plane that stopped meets nothing past it.
+  function sideOf(o, n, q) { return n[0] * (q[0] - o[0]) + n[1] * (q[1] - o[1]) + n[2] * (q[2] - o[2]); }
+  function originOf(p) { return [num(p.x, 0), num(p.y, 0), num(p.z, 0)]; }
+  function crossing(i, j) {  // planes i and j, both on, not parallel
+    var a = S.planes[i], b = S.planes[j]; if (!a || !b || a.enabled === false || b.enabled === false) return false;
+    var na = normalOf(a), nb = normalOf(b), c = [na[1] * nb[2] - na[2] * nb[1], na[2] * nb[0] - na[0] * nb[2], na[0] * nb[1] - na[1] * nb[0]];
+    return Math.hypot(c[0], c[1], c[2]) > 1e-4;
+  }
+  function clipTo(poly, o, n, keep) {  // the part of a polygon on one side (keep: +1 / -1) of a plane
+    var out = [];
+    for (var k = 0; k < poly.length; k++) {
+      var p0 = poly[k], p1 = poly[(k + 1) % poly.length], d0 = keep * sideOf(o, n, p0), d1 = keep * sideOf(o, n, p1);
+      if (d0 >= 0) out.push(p0);
+      if ((d0 >= 0) !== (d1 >= 0)) { var t = d0 / (d0 - d1); out.push([p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1]), p0[2] + t * (p1[2] - p0[2])]); }
+    }
+    return out;
+  }
+  function stdHalf() { var sz = S.size || [10, 10, 10]; return Math.max(sz[0], sz[1], sz[2]) * 0.62 + 2; }
+  function sized(p) { return !!p && (p.shape === "rect" || p.shape === "circle"); }
+  function planeAxes(n) {  // its edges as drawn: along X and along Y, lifted onto the plane (cutplanes.plane_axes)
+    var nz = Math.max(1e-6, n[2]), u = [1, 0, -n[0] / nz], v = [0, 1, -n[1] / nz];
+    var lu = Math.hypot(u[0], u[1], u[2]), lv = Math.hypot(v[0], v[1], v[2]);
+    return [[u[0] / lu, u[1] / lu, u[2] / lu], [v[0] / lv, v[1] / lv, v[2] / lv]];
+  }
+  function outlineOf(p, half) {  // the plane's outline: its shape, or the standard square (cutplanes.shape_outline)
+    var o = originOf(p), n = normalOf(p), ax = planeAxes(n), u = ax[0], v = ax[1];
+    if (p.shape === "circle") {
+      var ln = Math.hypot(n[0], n[1], n[2]) || 1, w = [(n[1] * u[2] - n[2] * u[1]) / ln, (n[2] * u[0] - n[0] * u[2]) / ln, (n[0] * u[1] - n[1] * u[0]) / ln];
+      var r = num(p.d, 0) / 2, out = [];
+      for (var k = 0; k < 64; k++) {
+        var c = r * Math.cos(k * Math.PI / 32), sn = r * Math.sin(k * Math.PI / 32);
+        out.push([o[0] + c * u[0] + sn * w[0], o[1] + c * u[1] + sn * w[1], o[2] + c * u[2] + sn * w[2]]);
+      }
+      return out;
+    }
+    var a = p.shape === "rect" ? num(p.w, 0) / 2 : (half != null ? half : stdHalf()), b = p.shape === "rect" ? num(p.l, 0) / 2 : a;
+    return [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(function (c) {
+      return [o[0] + c[0] * a * u[0] + c[1] * b * v[0], o[1] + c[0] * a * u[1] + c[1] * b * v[1], o[2] + c[0] * a * u[2] + c[1] * b * v[2]]; });
+  }
+  function chordOn(poly, ob, nb, d) {  // where an outline crosses a plane, as a stretch [lo, hi] along their line d
+    var lo = Infinity, hi = -Infinity;
+    for (var k = 0; k < poly.length; k++) {
+      var p0 = poly[k], p1 = poly[(k + 1) % poly.length], s0 = sideOf(ob, nb, p0), s1 = sideOf(ob, nb, p1);
+      if ((s0 >= 0) === (s1 >= 0)) continue;
+      var t = s0 / (s0 - s1), at = 0;
+      for (var c = 0; c < 3; c++) at += (p0[c] + t * (p1[c] - p0[c])) * d[c];
+      lo = Math.min(lo, at); hi = Math.max(hi, at);
+    }
+    return lo <= hi ? [lo, hi] : null;
+  }
+  function shapesMeet(i, j) {  // two crossing planes' shapes both reach their line (a standard one: all of it)
+    var a = S.planes[i], b = S.planes[j];
+    if (!sized(a) && !sized(b)) return true;
+    var na = normalOf(a), nb = normalOf(b), d = [na[1] * nb[2] - na[2] * nb[1], na[2] * nb[0] - na[0] * nb[2], na[0] * nb[1] - na[1] * nb[0]];
+    var ia = sized(a) ? chordOn(outlineOf(a), originOf(b), nb, d) : [-Infinity, Infinity];
+    var ib = sized(b) ? chordOn(outlineOf(b), originOf(a), na, d) : [-Infinity, Infinity];
+    return !!ia && !!ib && Math.max(ia[0], ib[0]) < Math.min(ia[1], ib[1]) - 1e-6;
+  }
+  function stopAt(poly, i, j) {  // plane i (outline poly) stopped by plane j: the side of j its centre is on
+    var ob = originOf(S.planes[j]), nb = normalOf(S.planes[j]);
+    return clipTo(poly, ob, nb, sideOf(ob, nb, originOf(S.planes[i])) >= 0 ? 1 : -1);
+  }
+  function liveOutline(i, meet, skip) {  // plane i as it is, stopped by every plane it meets but skip
+    var p = S.planes[i], poly = outlineOf(p, sized(p) ? null : 40 * stdHalf());  // a standard plane: unbounded
+    if (p.intersect) return poly;
+    meet.forEach(function (m) { var j = m[0] === i ? m[1] : m[1] === i ? m[0] : -1;
+      if (j >= 0 && j !== skip && poly.length >= 3) poly = stopAt(poly, i, j); });
+    return poly;
+  }
+  // Two planes meet only where their line crosses both as they are, each already stopped by the others: past the
+  // line where a plane stops it is gone, and a plane crossing where it would have gone on isn't stopped there (R92,
+  // no "ghost planes"; as cutplanes.plane_reaches)
+  function meetings() {
+    var pairs = [];
+    for (var i = 0; i < S.planes.length; i++)
+      for (var j = i + 1; j < S.planes.length; j++) if (crossing(i, j) && shapesMeet(i, j)) pairs.push([i, j]);
+    var meet = pairs.slice();
+    for (var it = 0; it < 2 * S.planes.length + 2; it++) {
+      var now = pairs.filter(function (m) {
+        var a = S.planes[m[0]], b = S.planes[m[1]], na = normalOf(a), nb = normalOf(b);
+        var d = [na[1] * nb[2] - na[2] * nb[1], na[2] * nb[0] - na[0] * nb[2], na[0] * nb[1] - na[1] * nb[0]];
+        var pa = liveOutline(m[0], meet, m[1]), pb = liveOutline(m[1], meet, m[0]);
+        if (pa.length < 3 || pb.length < 3) return false;
+        var ia = chordOn(pa, originOf(b), nb, d), ib = chordOn(pb, originOf(a), na, d);
+        return !!ia && !!ib && Math.max(ia[0], ib[0]) < Math.min(ia[1], ib[1]) - 1e-6;
+      });
+      var same = now.length === meet.length && now.every(function (m, k) { return m === meet[k]; });
+      meet = now;
+      if (same) break;
+    }
+    return meet;
+  }
+  function meets(i, j) {  // whether planes i and j meet (and so stop each other)
+    return meetings().some(function (m) { return (m[0] === i && m[1] === j) || (m[0] === j && m[1] === i); });
+  }
+  function clipPlane(i, poly) {
+    if (S.planes[i].intersect) return poly;  // goes through the others
+    meetings().forEach(function (m) {
+      var j = m[0] === i ? m[1] : m[1] === i ? m[0] : -1;
+      if (j >= 0 && poly.length >= 3) poly = stopAt(poly, i, j);
+    });
+    return poly;
+  }
   function setNormal(p, n) {  // a normal (a picked face) -> the two angles; true when they had to be limited
     var l = Math.sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) || 1;
     var nz = Math.max(1e-9, n[2] / l), ax = Math.atan(-n[1] / l / nz) * 180 / Math.PI, ay = Math.atan(n[0] / l / nz) * 180 / Math.PI;
@@ -327,16 +601,17 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   function updateHint() {
     var h = $("hint"); if (!h) return;
     if (S.pick) h.textContent = "Click a face: the plane lies on it. Esc to cancel.";
-    else if (S.planes.length) h.textContent = "Plane " + (S.sel + 1) + ": drag the arrows to raise it, the red / green rings to turn it, ● to slide it";
-    else h.textContent = "Drag to turn · scroll to zoom · Shift-drag to move";
+    else if (S.planes.length) h.textContent = "Plane " + (S.sel + 1) + ": drag the arrows to raise it, the red / green rings to turn it, ● to slide it · double-click a face: the plane lies on it";
+    else h.textContent = "Drag to turn · scroll to zoom · Shift-drag to move · double-click a face to cut along it";
   }
   function planeColor(i) {
     var info = S.pv && S.pv.planes && S.pv.planes[i], slot = info && info.parts[0] ? info.parts[0].slot : (S.mods.length + i + 1);
     return colorOf(slot) || "#999";
   }
-  var BUILDS = [["plane", "Same as the plane"], ["lean", "Follow its lean"], ["vertical", "Flat layers"], ["custom", "Custom"]];
+  // "vertical" (flat layers) is a part's Cut box unticked: kept flat, it waits for the plane's cut parts
+  var BUILDS = [["plane", "Same as the plane"], ["lean", "Follow its lean"], ["custom", "Custom"]];
   function buildParts() {
-    var info = (S.pv && S.pv.planes) || [];
+    var info = (S.pv && S.pv.planes) || [], ae = document.activeElement, refocus = ae && ae.classList && ae.classList.contains("fpick") ? ae.getAttribute("data-fil") : null;
     S.planes.forEach(function (p, i) {
       var el = $("parts" + i), meta = $("meta" + i); if (!el) return;
       var pi = info[i];
@@ -345,20 +620,94 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       if (pi.off) { el.innerHTML = '<div class="lbl">Off: kept, but not used when slicing.</div>'; if (meta) meta.textContent = "off"; return; }
       if (!pi.parts.length) { el.innerHTML = '<div class="lbl">This plane doesn’t cut the object.</div>'; if (meta) meta.textContent = ""; return; }
       if (meta) meta.textContent = pi.parts.length + (pi.parts.length > 1 ? " parts" : " part");
-      el.innerHTML = '<div class="lbl">Build direction of each part</div>' + pi.parts.map(function (q, j) {
+      el.innerHTML = '<div class="lbl">Build direction of each part' + (pi.parts.length > 1 ? " · untick one to keep it flat" : "") + "</div>" + pi.parts.map(function (q, j) {
         var b = p.split === false ? (p.build || "plane") : q.build || "plane", kind = typeof b === "object" ? "custom" : b;
         var lean = q.lean ? "the part leans " + fmt(q.lean[0], 0) + "°" + (q.lean[0] > 0.5 ? " " + leanWord(q.lean[1]) : "") : "";
-        var layers = q.tilt > 0.5 ? "its layers " + fmt(q.tilt, 0) + "° " + leanWord(q.dir) : "flat layers";
+        var flat = kind === "vertical", many = pi.parts.length > 1;
+        var layers = flat ? "kept flat: flat layers, they wait for the cut parts" : q.tilt > 0.5 ? "its layers " + fmt(q.tilt, 0) + "° " + leanWord(q.dir) : "flat layers";
         var ct = typeof b === "object" ? b : {tilt: Math.round(q.tilt), dir: Math.round(q.dir)};
-        return '<div class="part"><div class="pn"><span class="sw" style="background:' + (colorOf(q.slot) || "#999") + '"></span>' +
-          (pi.parts.length > 1 ? "Part " + String.fromCharCode(97 + j) : "Above the plane") + "<small>" + [lean, layers].filter(Boolean).join(" · ") + "</small></div>" +
-          '<select data-part="' + i + ":" + j + '" aria-label="Build direction">' + BUILDS.map(function (o) {
-            return '<option value="' + o[0] + '"' + (o[0] === kind ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") + "</select>" +
+        return '<div class="part' + (flat ? " flat" : "") + '"><div class="pn">' +
+          (many ? '<label class="cutp" title="Untick: this part stays in flat layers, as if the plane didn’t cut it. Its layers wait for the cut parts, so the head doesn’t hit a taller neighbour.">' +
+            '<input type="checkbox" data-cut="' + i + ":" + j + '"' + (flat ? "" : " checked") + ' aria-label="Cut part ' + String.fromCharCode(97 + j) + '"></label>' : "") +
+          '<span class="sw" style="background:' + (colorOf(q.slot) || "#999") + '"></span>' +
+          (many ? "Part " + String.fromCharCode(97 + j) : "Above the plane") + "<small>" + [lean, layers].filter(Boolean).join(" · ") + "</small></div>" +
+          '<select data-part="' + i + ":" + j + '" aria-label="Build direction"' + (flat ? " disabled" : "") + ">" + BUILDS.map(function (o) {
+            return '<option value="' + o[0] + '"' + (o[0] === kind ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
+            (flat ? '<option value="vertical" selected>Flat layers</option>' : "") + "</select>" +
+          (S.filaments && S.filaments.length > 1 ? '<div class="fil">Filament ' + filPicker(i, j, q.filament) + "</div>" : "") +
           (kind === "custom" ? '<div class="custom">Tilt <input type="number" data-pc="' + i + ":" + j + ':tilt" min="0" max="85" step="1" value="' + ct.tilt + '">° towards ' +
             '<input type="number" data-pc="' + i + ":" + j + ':dir" min="0" max="359" step="15" value="' + ct.dir + '">°</div>' : "") + "</div>";
       }).join("");
     });
+    if (refocus) { var rb = document.querySelector('button.fpick[data-fil="' + refocus + '"]'); if (rb) rb.focus(); }
+    if (fm.key) {  // the filament menu stays with its (rebuilt) button
+      var nb = document.querySelector('button.fpick[data-fil="' + fm.key + '"]');
+      if (nb) { fm.btn = nb; nb.setAttribute("aria-expanded", "true"); placeFil(); } else closeFil(false);
+    }
   }
+  // ------------------------------------------------------------ filament picker: Orca's chips (the colour, its number)
+  function filColour(f) { var c = String(S.filaments[f - 1] || "").trim(); return /^#[0-9a-fA-F]{6}/.test(c) ? c.slice(0, 7) : "#888888"; }
+  function chipInk(hex) {  // white numbers on dark and middling colours, black on light ones, as Orca draws them
+    var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? "#000000" : "#ffffff";
+  }
+  function filName(f) { return f ? String((S.filamentNames || [])[f - 1] || "") : ""; }
+  function chipHtml(f) {
+    if (!f) return '<span class="chip auto">as in Orca</span>';
+    var c = filColour(f), nm = filName(f);
+    return '<span class="chip" style="background:' + c + ";color:" + chipInk(c) + '">' + f + "</span>" +
+      (nm ? '<span class="fname">' + esc(nm) + "</span>" : "");  // no tooltip: it covered the menu (real Orca)
+  }
+  function filPicker(i, j, f) {
+    return '<button type="button" class="fpick" data-fil="' + i + ":" + j + '" data-v="' + (f || "") + '" aria-haspopup="listbox" aria-expanded="false" ' +
+      'aria-label="Filament: ' + (f ? esc(f + (filName(f) ? " " + filName(f) : "")) : "as in Orca") + '">' + chipHtml(f) + "</button>";
+  }
+  var fm = {btn: null, key: ""};
+  function openFil(btn) {
+    var m = $("fmenu"), cur = btn.getAttribute("data-v") || "";
+    m.innerHTML = [0].concat(S.filaments.map(function (c, f) { return f + 1; })).map(function (f) {
+      var v = f ? String(f) : "";
+      return '<div role="option" tabindex="-1" data-v="' + v + '" aria-selected="' + (v === cur) + '">' + chipHtml(f) + "</div>"; }).join("");
+    fm.btn = btn; fm.key = btn.getAttribute("data-fil"); btn.setAttribute("aria-expanded", "true");
+    m.hidden = false; placeFil();
+    (m.querySelector('[aria-selected="true"]') || m.firstChild).focus();
+  }
+  function placeFil() {
+    var m = $("fmenu"), r = fm.btn.getBoundingClientRect(), h = m.offsetHeight, top = r.bottom + 2;
+    if (top + h > window.innerHeight - 4 && r.top - h - 2 > 4) top = r.top - h - 2;  // no room below: open upwards
+    m.style.left = Math.max(4, Math.min(r.left, window.innerWidth - m.offsetWidth - 4)) + "px"; m.style.top = top + "px";
+  }
+  function closeFil(refocus) {
+    var m = $("fmenu"), b = fm.btn; if (m.hidden) return;
+    m.hidden = true; fm.btn = null; fm.key = "";
+    if (b) { b.setAttribute("aria-expanded", "false"); if (refocus && document.body.contains(b)) b.focus(); }
+  }
+  function chooseFil(v) {
+    var key = fm.key; closeFil(false); if (!key) return;
+    var a = key.split(":"); setPartFil(+a[0], +a[1], v);
+    var nb = document.querySelector('button.fpick[data-fil="' + key + '"]'); if (nb) nb.focus();
+  }
+  document.addEventListener("click", function (ev) {
+    var t = ev.target, opt = t.closest ? t.closest('#fmenu [role="option"]') : null;
+    if (opt) { chooseFil(opt.getAttribute("data-v")); return; }
+    var b = t.closest ? t.closest("button.fpick") : null;
+    if (b) { var again = fm.btn === b; closeFil(false); if (!again) openFil(b); return; }
+    if (!(t.closest && t.closest("#fmenu"))) closeFil(false);
+  });
+  document.addEventListener("keydown", function (ev) {
+    var t = ev.target, k = ev.key;
+    if (t.classList && t.classList.contains("fpick") && (k === "ArrowDown" || k === "ArrowUp" || k === "Enter" || k === " ")) { ev.preventDefault(); openFil(t); return; }
+    var m = $("fmenu"); if (m.hidden || !(t.closest && t.closest("#fmenu"))) return;
+    var os = Array.prototype.slice.call(m.querySelectorAll('[role="option"]')), at = os.indexOf(t);
+    if (k === "ArrowDown" || k === "ArrowUp" || k === "Home" || k === "End") {
+      ev.preventDefault();
+      os[k === "Home" ? 0 : k === "End" ? os.length - 1 : Math.max(0, Math.min(os.length - 1, at + (k === "ArrowDown" ? 1 : -1)))].focus();
+    } else if (k === "Enter" || k === " ") { ev.preventDefault(); chooseFil(t.getAttribute("data-v")); }
+    else if (k === "Escape") { ev.preventDefault(); ev.stopPropagation(); closeFil(true); }
+    else if (k === "Tab") closeFil(false);
+  });
+  window.addEventListener("resize", function () { if (fm.btn) placeFil(); });
+  document.addEventListener("scroll", function () { if (fm.btn) placeFil(); }, true);
   function setPartBuild(i, j, b) {
     var p = S.planes[i], q = S.pv && S.pv.planes[i] && S.pv.planes[i].parts[j];
     if (!q) return;
@@ -368,6 +717,21 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
     p.parts.forEach(function (e) { if (e.at && q.at && Math.abs(e.at[0] - q.at[0]) + Math.abs(e.at[1] - q.at[1]) + Math.abs(e.at[2] - q.at[2]) < 0.01) hit = e; });
     if (hit) hit.build = b; else p.parts.push({at: q.at, build: b});
     q.build = b; changed(); buildParts();
+  }
+  function setPartFil(i, j, f) {
+    var p = S.planes[i], q = S.pv && S.pv.planes[i] && S.pv.planes[i].parts[j];
+    if (!q) return;
+    f = parseInt(f, 10) || 0;
+    if (p.split === false) {
+      if (f) p.filament = f; else delete p.filament;
+    } else {
+      p.parts = p.parts || [];
+      var hit = null;
+      p.parts.forEach(function (e) { if (e.at && q.at && Math.abs(e.at[0] - q.at[0]) + Math.abs(e.at[1] - q.at[1]) + Math.abs(e.at[2] - q.at[2]) < 0.01) hit = e; });
+      if (!hit) { hit = {at: q.at, build: q.build || "plane"}; p.parts.push(hit); }
+      if (f) hit.filament = f; else delete hit.filament;
+    }
+    q.filament = f; slotFil = null; changed(); buildParts(); legend();
   }
   function renderWarnings() {
     var w = (S.pv && S.pv.warnings) || [];
@@ -389,9 +753,10 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   // ------------------------------------------------------------ inputs
   document.addEventListener("input", function (ev) {
     var t = ev.target, i = t.getAttribute("data-i"), k = t.getAttribute("data-k");
-    if (i != null && k && k !== "split") {
+    if (i != null && k && k !== "split" && k !== "shape" && k !== "intersect" && k !== "enabled") {
       var v = Number(t.value); if (!isFinite(v)) return;
       var pl0 = S.planes[+i];
+      if (k === "w" || k === "l" || k === "d") { if (!(v > 0)) return; v = Math.max(1, v); }
       if (k === "ax" || k === "ay") { var a0 = anglesOf(pl0); setAngles(pl0, k === "ax" ? v : a0[0], k === "ay" ? v : a0[1]); angleHint(+i); }
       else pl0[k] = v;
       document.querySelectorAll('[data-i="' + i + '"][data-k="' + k + '"]').forEach(function (o) { if (o !== t && o.tagName === "INPUT") o.value = v; });
@@ -407,11 +772,25 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   document.addEventListener("change", function (ev) {
     var t = ev.target;
     if (t.getAttribute("data-k") === "split") { S.planes[+t.getAttribute("data-i")].split = t.checked; changed(); return; }
+    if (t.getAttribute("data-k") === "shape") {  // a new shape starts at the size the standard plane is drawn
+      var sp = S.planes[+t.getAttribute("data-i")], size = Math.round(2 * stdHalf()), to = t.value;
+      ["shape", "w", "l", "d"].forEach(function (k) { if (to !== "rect" || (k !== "w" && k !== "l")) delete sp[k]; });
+      if (to === "rect") { sp.shape = "rect"; if (!(num(sp.w, 0) > 0)) sp.w = size; if (!(num(sp.l, 0) > 0)) sp.l = size; }
+      else if (to === "circle") { sp.shape = "circle"; sp.d = size; }
+      buildCards(); changed(); return;
+    }
+    if (t.getAttribute("data-k") === "intersect") {
+      var xp = S.planes[+t.getAttribute("data-i")];
+      if (t.checked) xp.intersect = true; else delete xp.intersect;
+      changed(); return;
+    }
     if (t.getAttribute("data-k") === "enabled") {
       var ep = S.planes[+t.getAttribute("data-i")];
       if (t.checked) delete ep.enabled; else ep.enabled = false;
       changed(); return;
     }
+    var pcut = t.getAttribute("data-cut");
+    if (pcut) { var ac = pcut.split(":"); setPartBuild(+ac[0], +ac[1], t.checked ? "plane" : "vertical"); return; }
     var pa = t.getAttribute("data-part");
     if (pa) {
       var a = pa.split(":"), v = t.value, q = S.pv.planes[+a[0]].parts[+a[1]];
@@ -511,6 +890,10 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       var a1 = P(g, -B, 0), a2 = P(g, B, 0), b1 = P(-B, g, 0), b2 = P(B, g, 0);
       ctx.beginPath(); ctx.moveTo(a1[0], a1[1]); ctx.lineTo(a2[0], a2[1]); ctx.moveTo(b1[0], b1[1]); ctx.lineTo(b2[0], b2[1]); ctx.stroke();
     }
+    // the X, Y and Z axes at the plate's front-left corner, as Orca draws them at the bed's origin; over the part
+    // when that corner is nearer than the part's middle
+    var axesOver = P(-B, -B, 0)[2] < P(0, 0, zc)[2];
+    if (!axesOver) plateAxes(ctx, P, B);
     // mesh
     var v = S.mesh.v, f = S.mesh.f, nrm = S.mesh.n, nv = v.length / 3, nf = f.length / 3;
     var X = new Float32Array(nv), Y = new Float32Array(nv), D = new Float32Array(nv);
@@ -541,6 +924,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       ctx.beginPath(); ctx.moveTo(X[a], Y[a]); ctx.lineTo(X[b], Y[b]); ctx.lineTo(X[c], Y[c]); ctx.closePath();
       ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = fill; ctx.lineWidth = 0.6; ctx.stroke();
     }
+    if (axesOver) plateAxes(ctx, P, B);
     // planes
     var half = Math.max(sz[0], sz[1], sz[2]) * 0.62 + 2;
     // the plane drawn like a table top: its edges run along X and Y and only rise or fall with the two
@@ -553,8 +937,10 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       });
     }
     S.quads = [];
-    function quad(x, y, z, n, colour, dashed, selected) {
-      var corners = quadCorners(x, y, z, n), pts = corners.map(function (q) { return P(q[0], q[1], q[2]); });
+    function quad(x, y, z, n, colour, dashed, selected, i) {
+      var corners = i != null ? outlineOf(S.planes[i], half) : quadCorners(x, y, z, n);
+      if (i != null && S.planes[i].enabled !== false) corners = clipPlane(i, corners);  // stops where it meets another
+      var pts = corners.map(function (q) { return P(q[0], q[1], q[2]); });
       S.quads.push(corners);
       ctx.beginPath(); pts.forEach(function (pp, j) { if (j) ctx.lineTo(pp[0], pp[1]); else ctx.moveTo(pp[0], pp[1]); }); ctx.closePath();
       ctx.globalAlpha = 0.16; ctx.fillStyle = colour; ctx.fill(); ctx.globalAlpha = 0.85;
@@ -562,7 +948,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       var pc = P(x, y, z); ctx.beginPath(); ctx.arc(pc[0], pc[1], 3.2, 0, 2 * Math.PI); ctx.fillStyle = colour; ctx.fill();
       return pc;
     }
-    S.centres = S.planes.map(function (pl, i) { return quad(num(pl.x, 0), num(pl.y, 0), num(pl.z, 0), normalOf(pl), pl.enabled === false ? "#9a9a9a" : planeColor(i), false, i === S.sel && !S.pick); });
+    S.centres = S.planes.map(function (pl, i) { return quad(num(pl.x, 0), num(pl.y, 0), num(pl.z, 0), normalOf(pl), pl.enabled === false ? "#9a9a9a" : planeColor(i), false, i === S.sel && !S.pick, i); });
     S.mods.forEach(function (m) { var t = rad(num(m.tilt, 0)), d = rad(num(m.dir, 0));
       quad(m.x, m.y, m.z, [Math.sin(t) * Math.cos(d), Math.sin(t) * Math.sin(d), Math.cos(t)], colorOf(1), true); });
     // build directions
@@ -576,10 +962,42 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
       ctx.beginPath(); ctx.arc(a0[0], a0[1], 2.6, 0, 2 * Math.PI); ctx.fill();
     });
     drawHandles(ctx, P, diag, dk);
+    cornerAxes(ctx, H);
+  }
+  // Orca's axis colours (its 3D view and view cube): X red, Y green, Z blue
+  var AXES = [["X", [1, 0, 0], "#ff3c5b"], ["Y", [0, 1, 0], "#64c818"], ["Z", [0, 0, 1], "#2f88e9"]];
+  function plateAxes(ctx, P, B) {
+    var L = B * 0.5, o = P(-B, -B, 0);
+    ctx.lineWidth = 2; ctx.lineCap = "butt";
+    AXES.forEach(function (a) {
+      var e = P(-B + L * a[1][0], -B + L * a[1][1], L * a[1][2]);
+      ctx.strokeStyle = a[2]; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(e[0], e[1]); ctx.stroke();
+    });
+  }
+  // the axes again in the view's bottom-left corner, labelled and turning with the view (Orca's view cube)
+  function cornerAxes(ctx, H) {
+    var k = S.cam, ox = 30, oy = H - 30, L = 21;
+    var arms = AXES.map(function (a) {
+      var d = a[1], xr = d[0] * k.cy - d[1] * k.sy, yr = d[0] * k.sy + d[1] * k.cy;
+      return {a: a, x: xr, y: -(yr * k.sp + d[2] * k.cp), depth: yr * k.cp - d[2] * k.sp};
+    });
+    arms.sort(function (p, q) { return q.depth - p.depth; });  // the far ones first
+    ctx.fillStyle = dark() ? "rgba(38,38,42,0.78)" : "rgba(255,255,255,0.72)";  // a backing, as Orca's cube has
+    ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(3, H - 63, 60, 60, 6); else ctx.rect(3, H - 63, 60, 60); ctx.fill();
+    ctx.lineWidth = 2.5; ctx.lineCap = "round"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.font = "600 11px " + getComputedStyle(document.body).fontFamily;
+    arms.forEach(function (m) {
+      ctx.strokeStyle = m.a[2]; ctx.fillStyle = m.a[2];
+      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox + L * m.x, oy + L * m.y); ctx.stroke();
+      var r = Math.hypot(m.x, m.y);
+      if (r > 0.2) ctx.fillText(m.a[0], ox + (L + 8) * m.x / Math.max(r, 0.6), oy + (L + 8) * m.y / Math.max(r, 0.6));
+      else ctx.fillText(m.a[0], ox + 9, oy - 9);  // pointing at you: its letter beside the middle
+    });
+    ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
   }
   // ------------------------------------------------------------ gizmo (Unlayered-style handles)
   // blue arrows: height; red ring: turn around X; green ring: turn around Y; grey ball: slide
-  var HANDLE = {move: "#8c969b", height: "#3d8bfd", rx: "#e05555", ry: "#4caf50", stick: "#e8c547"};
+  var HANDLE = {move: "#8c969b", height: "#3d8bfd", rx: RING.rx, ry: RING.ry, stick: "#e8c547"};
   function handleLen() { return Math.max(4, (S.cam ? S.cam.diag : 20) * 0.22); }
   // a ring's plane (two unit directions; its angles run from e1 towards e2). The red ring turns the plane about its
   // own left-right line (so its left-right slope stays), the green one about its own front-back line.
@@ -775,14 +1193,18 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; background: var(--bg); b
   cv.addEventListener("pointerup", function () { if (drag && drag.handle) preview(true); drag = null; S.dragging = ""; showTip(null); cv.classList.remove("drag"); render(); });
   cv.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
   cv.addEventListener("wheel", function (ev) { ev.preventDefault(); S.view.zoom = Math.max(0.3, Math.min(8, S.view.zoom * Math.exp(-ev.deltaY * 0.0015))); render(); }, {passive: false});
-  cv.addEventListener("dblclick", function () { setView("iso"); });
+  // double-click a face of the part: the selected plane (a new one if none) lies on it; off the part: the 3D view
+  cv.addEventListener("dblclick", function (ev) { var m = local(ev); if (S.mesh && pickFace(m[0], m[1])) return; setView("iso"); });
   if (window.ResizeObserver) new ResizeObserver(render).observe($("view")); else window.addEventListener("resize", render);
   if (window.matchMedia) try { window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () { legend(); render(); }); } catch (e) {}
+  if (window.MutationObserver) new MutationObserver(function () { legend(); render(); })  // Orca switched light / dark
+    .observe(document.documentElement, {attributes: true, attributeFilter: ["data-orca-theme"]});
 
   status("");
   send({cmd: "hello"});
   window.__cp = {state: S, onMessage: onMessage, pickFace: pickFace, select: select, setPick: setPick, anglesOf: anglesOf,
-    normalFromAngles: normalFromAngles, ringAngle: ringAngle, hitHandle: hitHandle};
+    normalFromAngles: normalFromAngles, ringAngle: ringAngle, hitHandle: hitHandle, rings: RING, colorOf: colorOf,
+    palette: PALETTE, undo: undo, sideOf: sideOf, outlineOf: outlineOf, meets: meets, history: function () { return hist.stack.length; }};
 })();
 </script>
 </body></html>

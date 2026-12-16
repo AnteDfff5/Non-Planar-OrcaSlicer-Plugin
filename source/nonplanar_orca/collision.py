@@ -123,14 +123,15 @@ def material_grid(xmin, ymin, xmax, ymax, head: HeadEnvelope, res: float = 0.5) 
 
 
 def check_field_layers(mesh, fld, layer_phis, head: HeadEnvelope, res: float = 1.0, max_checks: int = 24,
-                       max_points: int = 6000, active_from: float = 0.0):
+                       max_points: int = 6000, active_from: float = 0.0, where: list | None = None):
     """Head-collision scan for field-sliced (slant / conical / segment) prints.
 
     For a sample of layers, the material printed so far is approximated from
     the part's top/bottom height maps and the layer surface ``z(x, y, phi)``
     (layers are monotonic, so everything below the surface is done), and the
     head is tested at points of the current layer. Returns a list of
-    ``(phi, colliding_points, box_names)`` for layers with collisions.
+    ``(phi, colliding_points, box_names)`` for layers with collisions; ``where`` (a list) receives the
+    colliding nozzle points of each, ``(n, 3)`` arrays.
     """
     from .geometry.raster import rasterize
 
@@ -172,6 +173,8 @@ def check_field_layers(mesh, fld, layer_phis, head: HeadEnvelope, res: float = 1
         rep = ClearanceMap(head, M, grid, nozzle_tolerance=tol, min_tip_z=float(pts[:, 2].min())).check(pts)
         if rep.any:
             out.append((phi, rep.count, rep.worst_box))
+            if where is not None:
+                where.append(pts[rep.colliding])
     return out
 
 
