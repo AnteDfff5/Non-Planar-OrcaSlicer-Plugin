@@ -658,6 +658,9 @@ class GcodeRewriter:
         self.cond_depth, self.cond_from = 0, None  # inside a block the printer runs only if a flag is set
         temp_layer, temp_drop = None, 0.0  # the layer whose nozzle temperature was last set; how much cooler
         fan_layer, fan_on = None, False  # the layer (z) whose fan was last set; the fan is set over an overhang's layers
+        # the print's last extrusion: past it (Orca's end G-code turns the fan and the heater off) nothing is held
+        ext = getattr(self, "extrusions", None)
+        end_li = int(np.max(self.mv.line[ext])) if ext is not None and len(ext) else len(lines)
         # flat material matters only to travels planned over it
         need_raised = any(o.z_of is not None or o.shells_after_z or o.wave is not None or o.obstacles_after_z
                           for o in self.transforms)
@@ -674,7 +677,14 @@ class GcodeRewriter:
                 floor_layer = a.layer
             if not self.started and raw.startswith("; printing object"):
                 self.started = True
-            if self.fan_over and self.started and round(a.layer_z, 3) != fan_layer:  # (at the layer's Z tag)
+            if li > end_li and (fan_on or temp_drop):  # the print is done: Orca's fan, and its end G-code as it is (R118)
+                if fan_on:
+                    out.append((self._fan or "M107") + " ; non-planar: Orca's fan again")
+                    self._fan_now = self._fan or "M107"
+                fan_on, temp_drop = False, 0.0  # (no heating back up: the end G-code turns the heater off)
+            if li > end_li:
+                pass
+            elif self.fan_over and self.started and round(a.layer_z, 3) != fan_layer:  # (at the layer's Z tag)
                 fan_layer = round(a.layer_z, 3)
                 pct = self.fan_over.get(fan_layer)
                 if pct is not None:  # the layers over an overhang printed as arcs or waves: the fan as set for them
@@ -683,10 +693,10 @@ class GcodeRewriter:
                     self._fan_now = out[-1].split(";", 1)[0].strip()
                     fan_on = True
                 elif fan_on:
-                    out.append(self._fan or "M107")  # Orca's fan again
+                    out.append((self._fan or "M107") + " ; non-planar: Orca's fan again")
                     self._fan_now = self._fan or "M107"
                     fan_on = False
-            if self.temp_over and self.started and round(a.layer_z, 3) != temp_layer:
+            if self.temp_over and self.started and li <= end_li and round(a.layer_z, 3) != temp_layer:
                 temp_layer = round(a.layer_z, 3)
                 d = self.temp_over.get(temp_layer, 0.0) if self._nozzle_temp > 0 else 0.0
                 if d != temp_drop:  # the overhang's layers and those over it: a cooler nozzle (R115)

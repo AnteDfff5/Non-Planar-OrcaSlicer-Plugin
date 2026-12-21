@@ -47,7 +47,7 @@ Licensed under the GNU Affero General Public License v3.0 or later.
 __version__ = "0.1.0"
 __author__ = "AnteDfff5 (co-author: Claude)"
 #: which build this is (the single-file build stamps a short hash of its sources; "dev" when run from the repo)
-BUILD = "62b4f15"
+BUILD = "732e993"
 #: the installed file's name without .py (set by the single-file build): Orca's key for the plugin
 PLUGIN_KEY = ""
 '''[1:]
@@ -8372,6 +8372,9 @@ class GcodeRewriter:
         self.cond_depth, self.cond_from = 0, None  # inside a block the printer runs only if a flag is set
         temp_layer, temp_drop = None, 0.0  # the layer whose nozzle temperature was last set; how much cooler
         fan_layer, fan_on = None, False  # the layer (z) whose fan was last set; the fan is set over an overhang's layers
+        # the print's last extrusion: past it (Orca's end G-code turns the fan and the heater off) nothing is held
+        ext = getattr(self, "extrusions", None)
+        end_li = int(np.max(self.mv.line[ext])) if ext is not None and len(ext) else len(lines)
         # flat material matters only to travels planned over it
         need_raised = any(o.z_of is not None or o.shells_after_z or o.wave is not None or o.obstacles_after_z
                           for o in self.transforms)
@@ -8388,7 +8391,14 @@ class GcodeRewriter:
                 floor_layer = a.layer
             if not self.started and raw.startswith("; printing object"):
                 self.started = True
-            if self.fan_over and self.started and round(a.layer_z, 3) != fan_layer:  # (at the layer's Z tag)
+            if li > end_li and (fan_on or temp_drop):  # the print is done: Orca's fan, and its end G-code as it is (R118)
+                if fan_on:
+                    out.append((self._fan or "M107") + " ; non-planar: Orca's fan again")
+                    self._fan_now = self._fan or "M107"
+                fan_on, temp_drop = False, 0.0  # (no heating back up: the end G-code turns the heater off)
+            if li > end_li:
+                pass
+            elif self.fan_over and self.started and round(a.layer_z, 3) != fan_layer:  # (at the layer's Z tag)
                 fan_layer = round(a.layer_z, 3)
                 pct = self.fan_over.get(fan_layer)
                 if pct is not None:  # the layers over an overhang printed as arcs or waves: the fan as set for them
@@ -8397,10 +8407,10 @@ class GcodeRewriter:
                     self._fan_now = out[-1].split(";", 1)[0].strip()
                     fan_on = True
                 elif fan_on:
-                    out.append(self._fan or "M107")  # Orca's fan again
+                    out.append((self._fan or "M107") + " ; non-planar: Orca's fan again")
                     self._fan_now = self._fan or "M107"
                     fan_on = False
-            if self.temp_over and self.started and round(a.layer_z, 3) != temp_layer:
+            if self.temp_over and self.started and li <= end_li and round(a.layer_z, 3) != temp_layer:
                 temp_layer = round(a.layer_z, 3)
                 d = self.temp_over.get(temp_layer, 0.0) if self._nozzle_temp > 0 else 0.0
                 if d != temp_drop:  # the overhang's layers and those over it: a cooler nozzle (R115)
@@ -19417,7 +19427,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       ["contouring.tip_diameter", "Nozzle tip diameter (mm)", "num", "The flat face around the hole. 0: 2.5 × the nozzle (1 mm for 0.4). About 1 mm on Bambu nozzles: measure yours.", 0, 3, 0.1]],
     overhangs: [["overhangs.style", "Style", "sel", "Waves: rows that follow the supported edge. Arcs: circles grown from start points on the edge, as many as the overhang's shape needs (as Steven McCulloch's arc overhangs). Curved layers: the skin under shallow overhangs leans down to the free edge (as PancakeSlicer's curved overhangs).", 0, 0, 0, [["wave", "Waves"], ["arc", "Arcs"], ["curved", "Curved layers"]]],
       ["overhangs.speed", "Speed (mm/s)", "num", "Arcs and waves. Slow: each line must set before the next hangs on it.", 0.5, 30, 0.5],
-      ["overhangs.fan", "Part fan (%)", "num", "While the plugin prints its hanging lines (all styles); Orca's fan after them. -1 (standard): as Orca has it; on the A1 the arcs warped less with it than at full fan (the arc-overhang programs' 100).", -1, 100, 5],
+      ["overhangs.fan", "Part fan (%)", "num", "While the plugin prints its hanging lines (all styles); Orca's fan after them. -1 (standard): as Orca has it; on the A1 the arcs warped less with it than at full fan (the arc-overhang programs' 100).", -1, 100, 1],
       ["overhangs.travel_speed", "Travel between lines (mm/s)", "num", "Between the hanging lines (all styles): a fast travel beside a line still soft drags it (the PrusaSlicer wave fork: 40, the PrusaSlicer arc port: 30). 0: Orca's travel speed.", 0, 500, 5],
       ["overhangs.min_time", "Short lines: at least (s)", "num", "A line that would print faster slows down to take this long, so a tiny arc cools before the next one hangs on it (the PrusaSlicer arc port: 3 s). 0: off.", 0, 20, 0.5],
       ["overhangs.min_speed", "Short lines: slowest (mm/s)", "num", "... but never slower than this.", 0.1, 10, 0.1],
@@ -19437,7 +19447,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       ["overhangs.above_height", "Layers above: height (mm)", "num", "The layers on top of an arc or wave overhang warp it most while it cools. Those up to this far over it print slower, over the overhang only (below). The arc-overhang programs treat about 3 mm so. 0: as Orca prints them.", 0, 20, 0.2],
       ["overhangs.above_speed", "Layers above: speed (%)", "num", "Of Orca's speed, for the paths over the overhang. 100: no change.", 10, 100, 5],
       ["overhangs.above_max_speed", "Layers above: at most (mm/s)", "num", "And never faster than this over the overhang (the PrusaSlicer arc port: 10 for solid fill, 3 for walls; McCulloch 6, CNC Kitchen 20). 0: no limit.", 0, 200, 1],
-      ["overhangs.above_fan", "Layers above: part fan (%)", "num", "The part fan for the whole of those layers. -1 (standard): as Orca has it. The layers on the arcs shrink as they cool and pull them up, more the further out: a print on the A1 bent less with Orca's fan than with 10 % (the PrusaSlicer arc port's). 100: full fan, to test.", -1, 100, 5],
+      ["overhangs.above_fan", "Layers above: part fan (%)", "num", "The part fan for the whole of those layers. -1 (standard): as Orca has it. The layers on the arcs shrink as they cool and pull them up, more the further out: a print on the A1 bent less with Orca's fan than with 10 % (the PrusaSlicer arc port's). 100: full fan, to test.", -1, 100, 1],
       ["overhangs.nozzle_drop", "Layers above: nozzle cooler by (°C)", "num", "In the overhang's layer and the layers above, the nozzle prints this much under the filament's temperature (M104), then goes back: the hanging lines and the lines on them set before they curl (the wave-overhang authors print PLA hanging lines at 170-180 °C). 0: the filament's temperature.", 0, 60, 5],
       ["overhangs.skin", "Curved layers: skin (mm)", "num", "How much of the overhang's bottom is printed in curved layers. 0: Orca's bottom shells.", 0, 5, 0.1]],
     planar: [], planar_more: [], off: [], off_more: [],

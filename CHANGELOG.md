@@ -2,6 +2,11 @@
 
 ## Unreleased (since 0.1.0)
 
+- **Fixed** (R117): *Part fan* and *Layers above: part fan* (Overhangs) took only -1, 4, 9... and turned red on
+  0, 50 or 100; they now take any whole percent.
+- **Fixed** (R118): when the layers over an overhang reached the part's top, the part fan kept running after
+  the print (Orca's fan-off at the end was held back). Checked in real Orca with several fan percentages.
+
 Owner's polish batch (16 Dec 2026), stand-in checks (woven walls also in real Orca 2.5.3):
 
 - **Woven walls**: *Spiral starts at* -1 now starts right above the bottom shells (the vase's flat floor). The
