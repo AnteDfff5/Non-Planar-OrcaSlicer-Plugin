@@ -32,6 +32,7 @@ from .motion import RaisedMap, State, bead_ratio, drop_idle_primes, hold, simpli
 from .scan import (Ann, NUM, annotate, cumlen, fmt, is_stop, move_points, moves_points, parse_words, per_point,
                    rebuild, scan_moves, strip_z)
 from .settings import MachineSettings, ObjectTransform
+from .toolchanger import ToolChanges
 
 #: the first line of every file we wrote (Orca can post-process a Bambu file twice)
 PROCESSED_MARKER = "; non-planar post-processed by nonplanar-orca-plugin"
@@ -83,7 +84,7 @@ class GcodeRewriter:
         self.worst_dip = 0.0
         self.fan_over: dict[float, int] = {}  # layer z -> part fan %, over printed arcs or waves
         self.temp_over: dict[float, float] = {}  # layer z -> degrees cooler, over printed arcs or waves
-        self._nozzle_temp = 0.0  # Orca's last nozzle temperature (M104/M109 S), deg C
+        self.temps = above.NozzleTemps(settings.tool_heaters)
 
     def bump(self, key: str, n: float = 1) -> None:
         self.stats[key] = self.stats.get(key, 0) + n
@@ -150,6 +151,11 @@ class GcodeRewriter:
         loaded (with the lifts raised over what is printed by then)."""
         self._changes: dict = {}
         self._tower_src: dict = {}  # (from, to) -> Orca's prime tower lines after that change, or None
+        self.toolch = None
+        if self.s.tool_heaters:  # a tool per filament: its changes are the printer's own (R122)
+            if not self.s.change_moves_after:
+                self.toolch = ToolChanges(self)
+            return
         for a, b, n, _own in self._change_spans(self.lines, 600, True):
             key = (self._tool_line[a - 1] if a > 0 else 0, n)
             if key not in self._changes:
@@ -632,12 +638,16 @@ class GcodeRewriter:
     def _emit_all(self) -> list[str]:
         lines, ann, mv = self.lines, self.ann, self.mv
         last_stop: dict = {}
+        tool_stop: dict = {}
         all_stops: set = set()
         for li, a in enumerate(ann):
             if a.obj is not None and is_stop(lines[li]):
-                last_stop[(a.obj, a.layer, round(a.layer_z, 3))] = li
+                key = (a.obj, a.layer, round(a.layer_z, 3))
+                last_stop[key] = li
+                tool_stop[(*key, self._tool_line[li])] = li
                 all_stops.add(li)
         last_stop = set(last_stop.values())
+        self._tool_stops = set(tool_stop.values())  # an object's last section in a layer in each filament
         self._emitted_shells: set = set()
         out = [PROCESSED_MARKER]
         self.st = st = State(relative_e=self.s.relative_e)
@@ -698,23 +708,16 @@ class GcodeRewriter:
                     fan_on = False
             if self.temp_over and self.started and li <= end_li and round(a.layer_z, 3) != temp_layer:
                 temp_layer = round(a.layer_z, 3)
-                d = self.temp_over.get(temp_layer, 0.0) if self._nozzle_temp > 0 else 0.0
-                if d != temp_drop:  # the overhang's layers and those over it: a cooler nozzle (R115)
-                    out.append(f"M104 S{self._nozzle_temp - d:.0f} ; non-planar: "
-                               + (f"nozzle {d:g} C cooler over the overhang's arcs or waves" if d else
-                                  "Orca's nozzle temperature again"))
-                    temp_drop = d
+                # the overhang's layers and those over it: a cooler nozzle (R115)
+                temp_drop = self.temp_over.get(temp_layer, 0.0)
+                out += self.temps.hold(self._tool_line[li], temp_drop)
             k = self.k_of_line.get(li)
             if k is None:
-                if temp_drop or self.temp_over:
-                    tc = raw.split(";", 1)[0].strip()
-                    tm = re.match(r"M10[49]\b(?!.*\bT[1-9])(.*?)\bS\s*(\d+\.?\d*)", tc, re.I) if tc[:3].upper() == "M10" else None
-                    if tm is not None and float(tm.group(2)) > 0:
-                        self._nozzle_temp = float(tm.group(2))
-                        if temp_drop:  # Orca sets its temperature in a cooled layer: keep it that much cooler
-                            out.append(f"{tc[:tm.start(2)]}{self._nozzle_temp - temp_drop:.0f}{tc[tm.end(2):]}"
-                                       " ; non-planar: cooler over the overhang")
-                            continue
+                if self.temp_over and raw[:3].upper() == "M10":
+                    cooler = self.temps.line(raw, self._tool_line[li], temp_drop)
+                    if cooler is not None:  # Orca sets its temperature in a cooled layer: keep it that much cooler
+                        out.append(cooler)
+                        continue
                 if li in all_stops:  # a section of an object ends: what goes in it (its filament), or all that's left
                     self._insert_after(out, a, last=li in last_stop, tool=self._tool_line[li])
                     out.append(raw)
@@ -754,9 +757,13 @@ class GcodeRewriter:
                         self.z_floor = z_was if self.started and "." in head else None
                         st.real_z, st.cmd_z = None, 0.0
                         self.z_unknown = True
-                    if self.started and not self.s.bbl_tags and self._moves_head(head):
+                    switched = len(head) > 1 and head[0] == "T" and head[1:].isdigit()
+                    changes = switched and int(head[1:]) != (self._tool_line[li - 1] if li else 0)
+                    if self.started and (changes and self._TWO_NOZZLES.match(code) if self.s.bbl_tags else
+                                         changes or self._moves_head(head)):
                         # a macro or pause the printer runs itself (Klipper's timelapse park, M600...): the plugin
-                        # can't see where it moves the nozzle, so it starts over everything printed
+                        # can't see where it moves the nozzle, so it starts over everything printed; a tool change
+                        # too: a toolchanger drives to its dock at the height it is at (Snapmaker U1, H2D; R119)
                         self._emit(out, self._over_everything(f"over everything printed, for the printer's own {head}"),
                                    fix=False)
                     if head in ("G90", "G91", "M82", "M83", "G92"):
@@ -764,8 +771,12 @@ class GcodeRewriter:
                     elif head in ("G10", "G11") and not re.search(r"\b[PRSLXYZ][-+]?\d", code[len(head):], re.I):
                         # firmware retraction (RepRapFirmware's G10 P.. S.. R.. sets temperatures and offsets)
                         st.retracted = head == "G10"
-                    elif len(head) > 1 and head[0] == "T" and head[1:].isdigit():
+                    elif switched:
                         self.s.use_tool(int(head[1:]))  # per-filament values for what we insert
+                        if self.temp_over and self.started and li <= end_li:  # this nozzle as cool as the layer asks (R120)
+                            out.append(raw)
+                            out += self.temps.hold(int(head[1:]), temp_drop)
+                            continue
                 out.append(raw)
                 continue
             self.k = k
@@ -846,6 +857,8 @@ class GcodeRewriter:
             out.append(f"G1 Z{fmt(max(st.real_z, st.cmd_z))} ; non-planar: final height")
         self._drop_idle_changes(out)
         self._push_back(out)
+        if self.toolch is not None:
+            self.toolch.settle(out)
         self._merge_empty_layers(out)
         # the last check: no move without plastic goes into what is printed
         start = next((i for i, ln in enumerate(out) if ln.startswith("; printing object")), len(out))
@@ -1443,6 +1456,8 @@ class GcodeRewriter:
                 key = "support_moves_resliced"  # above a cut plane: printed again in the tilted layers
             if drop is not None and drop.all():  # left out whole: the nozzle doesn't go along it
                 return self._skip(k, de, key)
+        if m.ins is None and o.clip_by_z and extras.clip_state(self, k, o, a) == "whole":
+            return self._skip(k, de, "moves_clipped")  # Orca's patch that loads a filament for the shells (toolplan)
         feat = a.feature.lower()
         walls = feat in ("outer wall", "inner wall") and o.contour is not None and len(o.contour) > 7
         if o.contour is not None and m.ins is None and (feat == "top surface" or walls) and len(z) > 1:
@@ -1611,8 +1626,9 @@ class GcodeRewriter:
 
     # ============================================================ insertions
     def _insert_after(self, out: list[str], a: Ann, last: bool = True, tool: int | None = None) -> None:
-        """At the end of an object's section in a layer: the insertions for that section's filament; at
-        its last section, all that's left (curved shells, support of a filament with no section here)."""
+        """At the end of an object's section in a layer: the insertions for that section's filament (the plugin's own
+        layers after the last one in it); at its last section, all that's left (curved shells, support of a filament
+        with no section here)."""
         o = self.tf(a.obj)
         if o is None:
             return
@@ -1625,7 +1641,8 @@ class GcodeRewriter:
         if shells:
             mark = (a.obj, key)
             shells = [sh for sh in shells if (mark, id(sh)) not in self._emitted_shells
-                      and (last or (sh.tool is not None and sh.tool == tool))]
+                      and (last or (sh.tool is not None and sh.tool == tool and not sh.in_order
+                                    and (sh.is_support or self.li in self._tool_stops)))]
             for sh in shells:
                 self._emitted_shells.add((mark, id(sh)))
         if shells:
@@ -1646,19 +1663,30 @@ class GcodeRewriter:
         runs: list = []
         for sh in shells:
             t = sh.tool if sh.tool is not None and tool is not None and sh.tool != tool else None
+            if t is not None and not sh.is_support and not sh.in_order:
+                # Orca has no section in its filament here (a filament change set by layer: all of it prints in that)
+                self.bump("shells_other_filament")
+                t = None
             if runs and runs[-1][0] == t:
                 runs[-1][1].append(sh)
             else:
                 runs.append((t, [sh]))
         pulled = 0.0  # the filament is pulled back this far by a copied change (its own retraction)
+        away = False  # a tool was changed: the nozzle is where the printer or the tower left it
         for t, group in runs:
             to = back = None
+            if t is not None and group[0].is_support and self.toolch is not None \
+                    and self.toolch.run(out, group, t, tool, off, lz, z_shift, layer):
+                away, pulled = True, 0.0
+                continue
             if t is not None:
                 tz = self._tower_heights(t, tool) if self._change(t, tool) is not None else None
                 to = self._change(t, tool, tower_z=tz[0] if tz else None)
                 back = self._change(tool, t, tower_z=tz[1] if tz else None)
             if to is None or back is None:
-                if t is not None:  # no change of Orca's to copy: the filament loaded
+                if t is not None and not group[0].is_support:
+                    self.bump("shells_other_filament", len(group))
+                elif t is not None:  # no change of Orca's to copy: the filament loaded
                     self.bump("support_pieces_other_filament_two_nozzles" if getattr(self, "two_nozzles", False)
                               else "support_pieces_other_filament", len(group))
                 self._emit(out, self._shells(group, off, lz, z_shift, layer, pulled=pulled), fix=False)
@@ -1683,7 +1711,7 @@ class GcodeRewriter:
             if self._fan is not None:
                 out.append(self._fan + " ; non-planar: the fan as before the change")
                 self._fan_now = self._fan
-        if pulled > 0 or runs and runs[-1][0] is not None and self._change(runs[-1][0], tool) is not None:
+        if pulled > 0 or away or runs and runs[-1][0] is not None and self._change(runs[-1][0], tool) is not None:
             # after a change: over everything to where Orca's next move starts, the filament as Orca left it
             ex, ey = expected
             safe = self._safe_to(ex, ey, st.z)
@@ -1720,10 +1748,11 @@ class GcodeRewriter:
         return safe
 
     def _shells(self, shells, off, layer_z: float, z_shift: float, layer: int, back: bool = True,
-                pulled: float = 0.0) -> list[str]:
+                pulled: float = 0.0, loaded: bool = True) -> list[str]:
         """Print ``shells`` (curved top shells or support the plugin prints itself) from the nozzle's
         place; back there at the end (``back``). ``pulled``: the filament starts pulled back this far
-        (a filament change's own retraction), pushed back at the first path."""
+        (a filament change's own retraction), pushed back at the first path. Not ``loaded``: just taken from its dock,
+        pulled back by as much as it was left there (``ToolChanges.settle``)."""
         st, s = self.st, self.s
         sup_only = all(sh.is_support for sh in shells)
         oh_only = all(sh.is_overhang for sh in shells)
@@ -1791,12 +1820,13 @@ class GcodeRewriter:
                     out.append(f"G1 X{fmt(p[0, 0])} Y{fmt(p[0, 1])} {txy}")
                 elif moved:  # over what is between here and the path's start, not the whole shell's top
                     safe = self._safe_to(float(p[0, 0]), float(p[0, 1]), max(cur_z, float(p[0, 2])) + s.travel_lift)
-                    retract = d > 1.0 and can_retract and pulled <= 0
+                    retract = d > 1.0 and can_retract and pulled <= 0 and loaded
                     if retract:
                         out.append(self._retract())
                     out += [self._zmove(safe), f"G1 X{fmt(p[0, 0])} Y{fmt(p[0, 1])} {txy}", self._zmove(float(p[0, 2]))]
                     if retract:
                         out.append(self._unretract())
+                loaded = True
                 if pulled > 0:  # after a filament change: its retraction undone here, as Orca does at its tower
                     out.append(f"G1 {st.emit_e(pulled, 0.0)} F{fmt(s.deretract_speed * 60, 0)}")
                     pulled = 0.0

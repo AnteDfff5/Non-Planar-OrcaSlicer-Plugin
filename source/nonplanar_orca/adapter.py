@@ -38,7 +38,7 @@ from shapely.geometry import Polygon
 import orca
 
 from . import config as cfgmod
-from . import cutplanes, notes
+from . import cutplanes, notes, toolplan
 from .collision import check_field_layers
 from .curved_tops import CurvedTopsParams, CurvedTopsPlan, count_collisions, plan_curved_tops
 from .fields import ConformalField, ConicalField, Field, SlantField, SphericalField, WaveField
@@ -46,6 +46,7 @@ from .gcode import PROCESSED_MARKER, GcodeRewriter, ObjectTransform, settings_fr
 from .geometry.mesh import Mesh, as_multipolygon
 from .head import HeadEnvelope, head_from_clearance
 from .notify import no_bytecode, notify, short, trace
+from .nozzles import Nozzles, feature_getter, main_region, nozzle_range, region_filament
 from .planes import Segment, SegmentField, build_segment_field
 from .regions import assign_filaments, filament_regions, segment_filaments, split_by_regions
 
@@ -161,6 +162,8 @@ class ObjectState:
     support_flat: bool = False  # ...flat, printed in the flat base layers?
     support_reslice: bool = False  # ...flat and re-sliced into the tilted layers (tree supports)?
     support_interleave: bool = False  # ...flat at Orca's heights, each piece before our layers reach it?
+    filament: int = 0  # the filament (1-based) of most of the object's walls (0: not known)
+    carriers: list = field(default_factory=list)  # toolplan.Carrier: patches that make Orca load the shells' filaments
 
 
 # ----------------------------------------------------------------- utilities
@@ -417,6 +420,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             eff["head_check"] = "off"
             st.warnings.append("measured clearance has envelope radius 0: head collision check is off")
         get = getter(ctx, obj)
+        st.filament = region_filament(main_region(layers), "wall") if layers else 0
         try:
             self._plan_object(obj, layers, mesh, named, eff, st, get)
         except Refused as exc:  # nothing was changed yet: print this object flat and say so
@@ -467,6 +471,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         which = str(hl.get("walls", "outer")).lower()
         which = which if which in ("outer", "all") else "outer"  # Helical is the switch: an older "off" is outer
         if st.mode == "helical" and st.layer_field is None:
+            wall = feature_getter(get, main_region(layers), "wall")
             lh = _num(get, "layer_height", 0.2)
             z_lo = float(layers[0].print_z) - st.raft
             top = st.top if st.top > 0 else float(layers[-1].print_z) - st.raft
@@ -481,7 +486,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                     st.warnings.append("single wall (as Orca's Spiral vase): the part is no taller than its bottom "
                                        "shells; printed as Orca slices it")
                 st.vase_width = max(0.0, float(hl.get("vase_width", 0.0) or 0.0))
-                nz = _num(get, "nozzle_diameter", 0.4)
+                nz = wall.nozzle
                 if st.vase is not None and st.vase_width > 2.0 * nz + 1e-9:
                     st.warnings.append(f"single wall: width {st.vase_width:.2f} mm is more than twice the nozzle "
                                        f"({nz:.2f} mm); a bead that wide may come out uneven")
@@ -502,7 +507,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                        "them, right after the innermost wall")
             if stop - start > 2 * lh:
                 ctc = eff.get("contouring") or {}
-                tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * _num(get, "nozzle_diameter", 0.4)
+                tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * wall.nozzle
                 st.helical = (start, stop, max(1, int(hl.get("transition_layers", 2) or 1)),
                               float(hl.get("max_seam_jump", 2.0)), which, 0.5 * min(max(tip_d, 0.2), 5.0))
                 what = "helical outer wall" if which == "outer" else "helical walls (all)"
@@ -558,7 +563,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             st.warnings.append(f"Overhangs: Support is on, so Orca's support holds the overhangs and none are printed "
                                f"as {name}. Turn Support off (Support tab) to print them as {name}")
             return
-        nozzle = _num(get, "nozzle_diameter", 0.4)
+        get = feature_getter(get, main_region(layers), "wall")  # (the arcs and waves print with the wall's filament)
+        nozzle = get.nozzle
         w = float(oc.get("line_width", 0.0) or 0.0) or _num(get, "outer_wall_line_width", 0.0, nozzle) \
             or _num(get, "line_width", 0.0, nozzle) or nozzle
         params = OverhangParams(style=style, line_width=w, thickness=_num(get, "layer_height", 0.2),
@@ -591,6 +597,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                f"(and at least {params.min_area:g} mm2): this prints like Off")
             return
         st.overhang_plan = plan
+        toolplan.shell_filaments(plan.shells, layers, _region_snapshot(layers), get)
         fan_now = _set_fan(plan, oc)
         _apply_cuts(layers, plan.cuts)
         plan.above_speed = min(max(float(oc.get("above_speed", 60.0) or 100.0), 5.0), 100.0) / 100.0
@@ -685,6 +692,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                    "flat layers print) are only a few stray cells: this prints like Off")
             return
         st.overhang_plan = plan
+        toolplan.shell_filaments(plan.shells, layers, _region_snapshot(layers), get)
         fan_now = _set_fan(plan, oc)
         st.warnings.append(f"Overhangs: {plan.areas} shallow overhang(s) printed in curved layers: their bottom "
                            f"{params.skin_mm:.2f} mm leans down towards the free edge (up to {plan.bend:.0f} deg), so "
@@ -693,8 +701,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                            f"They cool in the air {_fan_words(fan_now)}")
 
     # -------------------------------------------------------- curved tops
-    def _curved_tops_params(self, c, eff, st, get, collision_check=None) -> CurvedTopsParams:
-        nozzle, lh = _num(get, "nozzle_diameter", 0.4), _num(get, "layer_height", 0.2)
+    def _curved_tops_params(self, c, eff, st, get, layers, collision_check=None) -> CurvedTopsParams:
+        get = feature_getter(get, main_region(layers), "top")
+        nozzle, lh = get.nozzle, _num(get, "layer_height", 0.2)
         return CurvedTopsParams(
             shells=int(c["shells"]), thickness=lh, max_angle=float(c["max_angle"]), min_angle=float(c["min_angle"]),
             min_area=float(c["min_area"]), resolution=float(c["resolution"]),
@@ -709,7 +718,17 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             continuous=bool(c.get("continuous", False)),
             wave_dz=st.wave.top_dz(lh) if (st.wave is not None and st.wave_mode == "top") else None)
 
-    def _conformal_top_shells(self, layers, mesh_phi, fld, named, eff, st, get, mesh=None):
+    @staticmethod
+    def _top_filaments(plan, layers, tops, st, get, snap=None, z_real=None) -> None:
+        """The shells in the top surface's filament (each colour of a part in several), and Orca made to load it."""
+        if snap is None:
+            snap = _region_snapshot(layers)
+        st.carriers, n = toolplan.top_filaments(plan, layers, tops, snap, get, z_real)
+        if n > 1:
+            st.warnings.append(f"curved tops in {n} filaments: each colour keeps its place on the top (to about 0.3 mm), "
+                               "with a filament change per shell and colour")
+
+    def _conformal_top_shells(self, layers, mesh_phi, fld, named, eff, st, get, mesh=None, snap=None):
         """Conformal layers finished with curved top shells. In layer space the conformal layers are flat,
         so the curved tops planner runs there unchanged on the part as the layers see it: its cuts trim the
         conformal layers under the shells, and its shells go back to real heights through the field (their
@@ -722,7 +741,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         c["shells"] = int(p["top_shells"])
         if float(p.get("top_max_angle") or 0) > 0:
             c["max_angle"] = float(p["top_max_angle"])
-        params = self._curved_tops_params(c, eff, st, get, collision_check=False)
+        params = self._curved_tops_params(c, eff, st, get, layers, collision_check=False)
         if mesh is not None:  # the shells lie a full thickness apart on the real top, not the eased one
             from dataclasses import replace as _replace
 
@@ -737,6 +756,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             st.warnings.extend(held)
             st.warnings.append("conformal: no top found to finish with curved shells")
             return
+        X, Y = plan.grid.centers()
+        H = np.where(np.isfinite(plan.H), plan.H, 0.0)
+        z_real = np.asarray(fld.z_of(X.ravel(), Y.ravel(), H.ravel()), dtype=float).reshape(H.shape)
+        self._top_filaments(plan, layers, tops, st, get, snap, np.where(np.isfinite(plan.H), z_real, np.nan))
         stepped, foot = masks.get("stepped"), masks.get("foot")
         if held and stepped is not None and stepped.any() and foot is not None and foot.any():
             from .geometry.raster import sample
@@ -779,7 +802,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         st.warnings.append(msg)
 
     def _curved_tops(self, layers, mesh, named, eff, st, get):
-        params = self._curved_tops_params(eff["curved_tops"], eff, st, get)
+        params = self._curved_tops_params(eff["curved_tops"], eff, st, get, layers)
         block = _union_shadows(named, lambda n, v: _is_negative(v) or _kind(n) == "block")  # never over a hole
         enforce = _union_shadows(named, lambda n, v: _kind(n) == "enforce")
         tops = np.array([L.print_z for L in layers]) - st.raft
@@ -798,6 +821,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             if n:
                 st.warnings.append(f"the print head may touch the curved top in {n} small areas ({head.name}); "
                                    "printed as asked. Set the head check to avoid to keep those areas flat")
+        self._top_filaments(plan, layers, tops, st, get)
         _apply_cuts(layers, plan.layer_cuts)
         if plan.empty:
             st.warnings.append("no curved top found")
@@ -817,12 +841,15 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         else:
             if not supports:
                 st.warnings.append("curved bottoms without supports: the shells hang in the air under overhangs")
-        nozzle = _num(get, "nozzle_diameter", 0.4)
+        region, ask = main_region(layers), get
+        ifil = int(_num(get, "support_interface_filament", 0))
+        ig = feature_getter(get, region, "wall", ifil if ifil > 0 else None)  # (Default: the filament loaded)
+        get, wall = feature_getter(get, region, "bottom"), feature_getter(get, region, "wall")
+        nozzle = get.nozzle
         lw = _num(get, "bottom_surface_line_width", 0.0, nozzle) or _num(get, "top_surface_line_width", 0.0, nozzle) or nozzle * 1.05
         lh = _num(get, "layer_height", 0.2)
         interface = supports and str(bcfg.get("curved_interface", "auto")).lower() != "off"
-        iw = _num(get, "support_line_width", 0.0, nozzle) or nozzle * 1.05
-        ifil = int(_num(get, "support_interface_filament", 0))
+        iw = _num(ig, "support_line_width", 0.0, ig.nozzle) or ig.nozzle * 1.05
         params = BottomParams(shells=nb, thickness=lh, max_angle=max_angle,
                               min_area=float(bcfg.get("min_area", 10.0)), line_width=lw,
                               collision_check=eff["head_check"] == "avoid",
@@ -830,9 +857,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                               interface=interface, gap=_interface_gap(bcfg, get), interface_thickness=lh,
                               interface_pitch=iw + max(_num(get, "support_interface_spacing", 0.5), 0.0),
                               interface_width=iw, interface_tool=ifil - 1 if ifil > 0 else None,
-                              interface_speed=_num(get, "support_interface_speed", 0.0) or None,
+                              interface_speed=_num(ig, "support_interface_speed", 0.0) or None,
                               fill_speed=_num(get, "internal_solid_infill_speed", 0.0) or None,
-                              wall_speed=_num(get, "outer_wall_speed", 0.0) or None)
+                              wall_speed=_num(wall, "outer_wall_speed", 0.0) or None)
         tops = np.array([L.print_z for L in layers]) - st.raft
         plan = plan_curved_bottoms(mesh, tops, np.array([L.height for L in layers]), params,
                                    head=head_for(eff) if eff["head_check"] != "off" else None,
@@ -840,6 +867,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         st.warnings.extend(plan.warnings)
         if not plan.empty:
             st.bottom_plan = plan
+            toolplan.shell_filaments(plan.shells, layers, _region_snapshot(layers), ask, lambda s: s.insert_after_layer + 1,
+                                     in_order=True)
             st.warnings.append(_pieces_note(plan, params.whole_pieces))
             st.curved_interface = _interface_surface(plan, bcfg, get, supports)
             if st.curved_interface is not None:
@@ -861,11 +890,12 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         if fld is None:
             return
         st.warnings.extend(notes.max_tilt_warnings(eff, st.mode, fld))
-        st.warnings.extend(notes.tip_rub_warnings(eff, st.mode, fld, _num(get, "nozzle_diameter", 0.4)))
+        thin, wide = nozzle_range(get, layers)
+        st.warnings.extend(notes.tip_rub_warnings(eff, st.mode, fld, wide))
         late = notes.ramp_note(eff, st.mode, fld, mesh)
         if late:
             st.warnings.append(late)
-        notes.check_thickest_layer(fld, mesh, [float(L.height) for L in layers], _num(get, "nozzle_diameter", 0.4), st)
+        notes.check_thickest_layer(fld, mesh, [float(L.height) for L in layers], thin, st)
         if eff["head_check"] != "off":
             try:
                 head = head_for(eff)
@@ -957,7 +987,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             H, nz = rasterize(mesh, grid, "top")
             slope = np.where(np.isfinite(H), np.degrees(np.arccos(np.clip(nz, 0.0, 1.0))), np.nan)
             tip_mode = str(ctc.get("tip_check", "fix")).lower()
-            tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * _num(get, "nozzle_diameter", 0.4)
+            tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * wide
             st.contouring = (grid, H, min(max(float(ctc.get("max_shift", 0.5)), 0.0), 0.5),
                              min(max(float(ctc.get("min_layer", 0.5)), 0.1), 1.0),
                              tip_mode if tip_mode in ("fix", "report", "off") else "fix", min(max(tip_d, 0.2), 5.0),
@@ -970,7 +1000,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                "plugin's own Z contouring (Layers tab)")
         if st.mode == "conformal" and int((eff.get("conformal") or {}).get("top_shells", 0) or 0) > 0 \
                 and getattr(slicer, "mesh_phi", None) is not None:
-            self._conformal_top_shells(layers, slicer.mesh_phi, fld, named, eff, st, get, mesh)
+            self._conformal_top_shells(layers, slicer.mesh_phi, fld, named, eff, st, get, mesh, snap)
         if st.conformal_steps is not None:  # no top shells planned after all
             st.warnings.extend(st.conformal_steps[0])
             st.conformal_steps = None
@@ -1306,6 +1336,16 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         st = _state_for(obj) if obj is not None else None
         if st is None or st.plan is None or st.plan.empty or not st.plan.layer_cuts:
             return orca.ExecutionResult.success()
+        try:
+            return self._skin(ctx, obj, st)
+        finally:
+            layers = obj.layers()
+            for c in st.carriers:  # (toolplan.py) a filament the shells need, loaded by Orca itself
+                layers[c.layer].regions()[c.region].fill_surfaces.append(shapely_to_expolygons(c.area),
+                                                                         orca.host.SurfaceType.stTop)
+
+    @staticmethod
+    def _skin(ctx, obj, st):
         get = getter(ctx, obj)
         lh = _num(get, "layer_height", 0.2)
         k = int(_num(get, "top_shell_layers", 4))
@@ -1387,6 +1427,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         sp = float(cfg["curved_tops"].get("speed") or 0)
         if sp > 0:
             settings.top_speed = sp
+            settings.per_tool.pop("top_speed", None)
         transforms = [object_transform(s, settings.z_offset) for s in states]
         vases = _vase_params(states, transforms, text, get, settings)
         weaves = _weave_params(states, transforms, text, settings)
@@ -1458,8 +1499,10 @@ def _vase_params(states, transforms, text, get, settings) -> list:
         ("fan_cooling_layer_time", 60.0), ("close_fan_the_first_x_layers", 1), ("full_fan_speed_layer", 0),
         ("reduce_fan_stop_start_freq", 0), ("slow_down_min_speed", 20.0), ("slow_down_for_layer_cooling", 1),
         ("dont_slow_down_outer_wall", 0), ("filament_max_volumetric_speed", 0.0))}
-    nozzle = _num(get, "nozzle_diameter", 0.4)
+    nozzles = Nozzles(get, exported=True)
     for s, t in want:
+        tool = max(s.filament - 1, 0)
+        nozzle, settings = nozzles.diameter(tool), settings.of_tool(tool)
         z_first = s.vase + t.z_shift
         why = vase.blocked(text, s.name, z_first, settings.relative_e)
         if why:
@@ -1476,7 +1519,7 @@ def _vase_params(states, transforms, text, get, settings) -> list:
             smooth_reach=_num(get, "spiral_mode_max_xy_smoothing", 2.0 * nozzle, nozzle),
             min_segment=max(1e-6, 2.0 * _num(get, "resolution", 0.012)),
             clockwise=str(get("wall_direction") or "ccw").strip().lower() in ("cw", "clockwise"),
-            outer_speed=_num(get, "outer_wall_speed", 200.0) or 200.0,
+            outer_speed=nozzles.value("outer_wall_speed", tool, 200.0) or 200.0,
             filament_area=settings.filament_area, travel_feed=settings.travel_speed * 60.0,
             z_feed=settings.travel_speed_z * 60.0, retract=settings.retract_length,
             retract_feed=settings.retract_speed * 60.0, deretract_feed=settings.deretract_speed * 60.0,
@@ -1502,6 +1545,7 @@ def _weave_params(states, transforms, text, settings) -> list:
                               "Orca's seam position Aligned)")
             continue
         t.helical = None
+        settings = settings.of_tool(max(s.filament - 1, 0))
         out.append(weave.WeaveParams(
             name=s.name, z_from=z_from, z_to=z_to, change=s.weave[2], scarf=bool(s.weave[3]) if len(s.weave) > 3 else True,
             travel_feed=settings.travel_speed * 60.0, z_feed=settings.travel_speed_z * 60.0,
@@ -1549,12 +1593,15 @@ _SUMMARY = (("vase_layers", "{} layers printed as one spiralling wall, as Orca's
                                               "(macros, pauses: the plugin can't see where they move the nozzle)"),
             ("tower_layers_added", "{} prime tower layers added on top of Orca's for those changes (Orca's own purge "
                                    "and priming there)"),
+            ("tower_wipes", "{} thin wipes on the prime tower after those changes"),
             ("filament_purged_mm", "those changes purge {} mm of filament more into the chute than Orca's (Orca "
                                    "purges that on its prime tower; the plugin's changes have none)"),
             ("travels_retracted", "{} travels retracted that Orca didn't retract for (lifted off the layer or after "
                                   "left-out support, they'd string)"),
             ("support_pieces_other_filament", "{} support pieces printed with the filament loaded then: no filament "
                                               "change of Orca's to copy"),
+            ("shells_other_filament", "{} of the plugin's own layers printed with the filament loaded then: Orca loads no "
+                                      "other for them there"),
             ("support_pieces_other_filament_two_nozzles", "{} support pieces printed with the filament loaded then: Orca "
                                                           "has no section of their filament in time, and the plugin adds "
                                                           "no filament changes on a printer with two nozzles (H2D)"),
@@ -1686,6 +1733,9 @@ def object_transform(st: ObjectState, z_offset: float) -> ObjectTransform:
             key = round(st.layer_print_z[L], 3)
             t.clip_by_z[key] = geom if key not in t.clip_by_z else shapely.union_all([t.clip_by_z[key], geom])
     if st.plan is not None and not st.plan.empty:
+        for c in st.carriers:  # Orca's patches that loaded a filament: left out, the shells print there
+            key, area = round(st.layer_print_z[c.layer], 3), c.area.buffer(0.3)
+            t.clip_by_z[key] = area if key not in t.clip_by_z else shapely.union_all([t.clip_by_z[key], area])
         for s in st.plan.shells:
             t.shells_after_z.setdefault(round(st.layer_print_z[s.insert_after_layer], 3), []).append(s)
     for v in t.shells_after_z.values():
@@ -1994,7 +2044,12 @@ def _support_checks(st: ObjectState, get, force: bool = False) -> None:
         # automatic supports: Orca decided in layer space what needs support; keep only what holds
         # up a surface that needs it with the real layers (a manual type keeps every enforcer)
         try:
-            nozzle = _num(get, "nozzle_diameter", 0.4)
+            try:
+                own = int(_num(get, "support_filament", 0))
+            except (TypeError, ValueError):
+                own = 0
+            get = feature_getter(get, None, "wall", own or st.filament or None)
+            nozzle = get.nozzle
             thr = _num(get, "support_threshold_angle", 30.0)
             if thr <= 0:
                 lw = _num(get, "support_line_width", 0.0, nozzle) or _num(get, "line_width", 0.0, nozzle) or 1.05 * nozzle

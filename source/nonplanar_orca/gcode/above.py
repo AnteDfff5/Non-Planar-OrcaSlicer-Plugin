@@ -107,3 +107,58 @@ def temp_layers(rw) -> dict[float, float]:
             for z in o.temp_z:
                 out[z] = max(out.get(z, 0.0), float(o.cool_temp))
     return out
+
+
+class NozzleTemps:
+    """Orca's nozzle temperatures and how much cooler each nozzle is held over an overhang (R115), every nozzle of
+    a toolchanger on its own (R120)."""
+
+    _SET = re.compile(r"M10[49]\b(.*)$", re.I)
+
+    def __init__(self, per_tool: bool):
+        self.per_tool = per_tool
+        self.temp: dict[int, float] = {}  # nozzle -> Orca's temperature for printing with it
+        self.held: dict[int, float] = {}  # nozzle -> how much under that it is set now
+
+    def _nozzle(self, tool: int) -> int:
+        return int(tool) if self.per_tool else 0
+
+    def hold(self, tool: int, drop: float) -> list[str]:
+        """The nozzle in use ``drop`` degrees under Orca's temperature (0: at it), if it isn't yet."""
+        n = self._nozzle(tool)
+        if self.temp.get(n, 0.0) <= 0 or self.held.get(n, 0.0) == drop:
+            return []  # (not heated yet, or parked: Orca heats it before it prints)
+        self.held[n] = drop
+        return [f"M104 S{self.temp[n] - drop:.0f} ; non-planar: "
+                + (f"nozzle {drop:g} C cooler over the overhang's arcs or waves" if drop else
+                   "Orca's nozzle temperature again")]
+
+    def line(self, raw: str, tool: int, drop: float) -> str | None:
+        """Follow a line of Orca's; the line in its place when it sets a temperature to be held cooler."""
+        code, _, com = raw.partition(";")
+        code = code.strip()
+        m = self._SET.match(code)
+        s = re.search(r"\bS\s*(\d+\.?\d*)", m.group(1), re.I) if m else None
+        if s is None:
+            return None
+        a, b = (m.start(1) + k for k in s.span(1))
+        if not self.per_tool and re.search(r"\bN\s*\d", m.group(1), re.I):
+            # Bambu's two nozzles (M104 T1 S220 N0): a nozzle warmed or cooled ahead of a change, not the print's
+            most = self.temp.get(0, 0.0) - drop
+            if drop and 0 < most < float(s.group(1)):
+                return f"{code[:a]}{most:.0f}{code[b:]} ; non-planar: cooler over the overhang"
+            return None
+        t = re.search(r"\bT\s*(\d+)", m.group(1), re.I)
+        if t is not None and not self.per_tool and int(t.group(1)):
+            return None
+        n = self._nozzle(int(t.group(1)) if t else tool)
+        temp = float(s.group(1))
+        if temp <= 0 or self.per_tool and "cooldown" in com:  # off, or parked (Orca's mark for a standby temperature)
+            if self.per_tool:
+                self.temp.pop(n, None)
+                self.held.pop(n, None)
+            return None
+        self.temp[n], self.held[n] = temp, drop
+        if not drop:
+            return None
+        return f"{code[:a]}{temp - drop:.0f}{code[b:]} ; non-planar: cooler over the overhang"

@@ -202,6 +202,7 @@ def guard(lines: list[str], travel_lift: float, z_feed: str, start_at: int = 0) 
             if pending_z is not None:
                 out.append(f"G1 Z{_fmt(pending_z)} {z_feed} ; non-planar: check: step down")
                 z = pending_z
+                nz = w.get("Z", z)  # (the line prints at that height)
                 pending_z = None
             out.append(ln)
             hm.add(x, y, z, nx, ny, nz)

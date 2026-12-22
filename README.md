@@ -155,7 +155,16 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
   left in the air.
 - Orca runs no plugin step when only support settings change: slice the object again after changing them.
 
-### Support interface in another filament (Bambu printers)
+### Several filaments and nozzles
+
+- **The plugin's own layers print in the filament Orca would use there**: curved top shells in the *Top surface*
+  filament, and a top in two colours (a part, a modifier or painted) in both, cut where the colours meet. Curved
+  bottoms, bridges, arcs and waves print in their part's own.
+- **Nozzle sizes** (0.4 + 0.6 mm on one printer): line widths, layer checks, retraction, lift, speed and flow limits
+  are those of the nozzle that prints the feature.
+- Where Orca loads no such filament in time, the plugin prints with the one loaded and says so.
+
+### Support interface in another filament
 
 - Each support piece prints in the filament Orca planned it in (for example a PETG interface under PLA).
 - When Orca's section of that filament comes too late for the tilted layers, the plugin adds **its own
@@ -164,11 +173,14 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
   there is one change, not two.
 - If the prime tower can't be used (Orca builds it on after that layer, or something tall stands near it),
   the change purges everything into the chute instead (Orca's purge plus its tower share, 20 % more).
+- **Toolchangers** (Snapmaker U1, Prusa XL, IDEX): the same, with a copy of Orca's tool change: over everything
+  printed, the waiting nozzle heated first, its filament pushed back at its first line (on the prime tower, or a
+  thin wipe on it, when there is one). Not where the printer's change G-code drives into the dock itself.
 - **H2D (two nozzles):** the plugin adds no filament changes of its own (Orca heats the other nozzle around
   its own changes). A piece Orca has no section of its filament for in time prints with the filament loaded,
   and the plugin says so.
-- **Other printers** (Prusa MMU, toolchangers): pieces go in Orca's own sections of their filament; the
-  plugin adds no filament changes there.
+- **Other printers with one nozzle and several filaments** (Prusa MMU...): pieces go in Orca's own sections of their
+  filament; the plugin adds no filament changes there.
 
 ## Printers
 
@@ -179,6 +191,18 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
   cut plane and the interface in another filament. Prusa MK4S, Voron 2.4 350 and Creality K1C with their stock
   profiles (a cut plane, top waves, curved tops, a catenary bridge; exported G-code): every part reshaped, no
   move into printed plastic, Klipper's `PRINT_START` / `EXCLUDE_OBJECT` and Prusa's `M486` kept.
+- **Several nozzles** (stock profiles in OrcaSlicer 2.5.3; the G-code is checked, not yet printed on these; enter your
+  print head on the *Print head* tab, the standard one is the A1's):
+
+  | Printer | Checked |
+  |---|---|
+  | **Snapmaker U1** (0.4 and 0.4 + 0.6 mm) | Conical, tilted with the support interface in filament 2 (with and without a prime tower), two-colour curved tops and conformal, curved bottoms, arcs and waves |
+  | **Prusa XL** (5 tools) | Tilted with the support interface in filament 2, without a prime tower |
+  | **RatRig V-Core 4 IDEX 300** | Tilted with the support interface in filament 2 (with and without a prime tower) |
+  | **Bambu Lab H2D** | Tilted, two-colour curved tops, arcs |
+
+  On each: no move into printed plastic, every change over the print, each nozzle at its own temperature, no filament
+  lost or missing on any tool.
 - **Nozzles** (OrcaSlicer 2.5.3, A1 with the 0.2, 0.4, 0.6 and 0.8 mm nozzles and Bambu's standard process for
   each): the whole test kit slices on every one, with no move into printed plastic. On the 0.2 mm nozzle the
   thicker tilted layers often reach the filament's flow limit and the plugin slows those moves (it says how many).
@@ -191,8 +215,9 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
 - **Other printers:** your printer's own macros and pauses (Klipper's timelapse, `PAUSE`, `M600`...) move
   the nozzle by paths the plugin can't see, so it lifts over everything printed before them. A macro that
   doesn't bring the nozzle back to where it was isn't safe with non-planar layers.
-- If Orca closes while exporting, please open an issue with Orca's log (*Help → Show Configuration Folder*,
-  `log`): it happened once here, before the plugin's step had started, and not again.
+- **Linux:** OrcaSlicer 2.5.3 can close while exporting (seen twice here, before the plugin's step had started): for
+  post-processing it writes its settings into environment variables while its window reads them. Export again.
+  If it closes on Windows, please open an issue with Orca's log (*Help → Show Configuration Folder*, `log`).
 
 ## Checking the result
 

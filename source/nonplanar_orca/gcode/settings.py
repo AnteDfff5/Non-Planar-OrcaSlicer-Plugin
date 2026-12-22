@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
+
+from ..nozzles import Nozzles
+from .toolchanger import moves_after_tool
 
 
 @dataclass
@@ -41,6 +44,8 @@ class MachineSettings:
     top_speed: float = 60.0  # mm/s for inserted shells
     iron_speed: float = 20.0
     bbl_tags: bool = False  # write "; FEATURE:" instead of ";TYPE:"
+    tool_heaters: bool = False  # each T<n> is a nozzle with its own heater (a toolchanger, IDEX...)
+    change_moves_after: bool = False  # its change G-code moves sideways after the tool command (no copies then)
     z_offset: float = 0.0  # G-code Z = print_z + z_offset
     max_print_height: float = 0.0  # refuse output above this (0: Orca's printable height)
     printable_height: float = 0.0
@@ -53,13 +58,19 @@ class MachineSettings:
     #: Orca's support and support interface filaments (1 on; 0: Default, the one loaded; None: not known)
     support_filament: int | None = None
     support_interface_filament: int | None = None
-    #: per-filament values from Orca's lists (index = tool); ``use_tool`` copies them in
+    #: values that differ between filaments or their nozzles (index = tool); ``use_tool`` copies them in
     per_tool: dict = field(default_factory=dict)
 
     def use_tool(self, tool: int) -> None:
         for key, values in self.per_tool.items():
             if values:
                 setattr(self, key, values[min(max(int(tool), 0), len(values) - 1)])
+
+    def of_tool(self, tool: int) -> "MachineSettings":
+        """A copy with ``tool``'s values."""
+        s = replace(self, per_tool=dict(self.per_tool))
+        s.use_tool(tool)
+        return s
 
     @property
     def filament_area(self) -> float:
@@ -179,36 +190,58 @@ def settings_from_config(get: Callable[[str], str | None]) -> MachineSettings:
         return None if v is None or str(v).strip() == "" else str(v).strip().lower() in ("1", "true")
 
     s = MachineSettings()
-    s.filament_diameter = num("filament_diameter", s.filament_diameter)
-    s.flow_ratio = num("filament_flow_ratio", num("extrusion_multiplier", s.flow_ratio))
-    s.retract_length = num("retraction_length", s.retract_length)
-    s.retract_speed = num("retraction_speed", s.retract_speed)
-    s.retract_min_travel = num("retraction_minimum_travel", s.retract_min_travel)
-    s.deretract_speed = num("deretraction_speed", 0.0) or s.retract_speed
-    s.travel_speed = num("travel_speed", s.travel_speed)
-    # Orca's travel_speed_z 0 means as fast as the machine allows (A1: 30 mm/s)
-    s.travel_speed_z = num("travel_speed_z", 0.0) or min(s.travel_speed, num("machine_max_speed_z", 12.0))
-    s.travel_lift = max([s.travel_lift] + values("z_hop"))
-    s.top_speed = num("top_surface_speed", s.top_speed)
-    s.iron_speed = num("ironing_speed", s.iron_speed)
-    s.z_offset = num("z_offset", 0.0)
-    s.printable_height = num("printable_height", 0.0)
-    s.firmware_retract = bool(flag("use_firmware_retraction"))
-    s.max_volumetric = num("filament_max_volumetric_speed", 0.0)
+    nozzles = Nozzles(get, exported=True)
     for key in ("support_filament", "support_interface_filament"):
         v = values(key)
         if v:
             setattr(s, key, int(v[0]))
-    flow = values("filament_flow_ratio") or values("extrusion_multiplier")
-    deret = [d or r for d, r in zip(values("deretraction_speed"), values("retraction_speed"))]
-    for key, vals in (("filament_diameter", values("filament_diameter")), ("flow_ratio", flow),
-                      ("retract_length", values("retraction_length")), ("retract_speed", values("retraction_speed")),
-                      ("retract_min_travel", values("retraction_minimum_travel")),
-                      ("deretract_speed", deret), ("max_volumetric", values("filament_max_volumetric_speed"))):
-        if len(vals) > 1:
+    s.z_offset = num("z_offset", 0.0)
+    s.printable_height = num("printable_height", 0.0)
+    s.firmware_retract = bool(flag("use_firmware_retraction"))
+    zmax = num("machine_max_speed_z", 12.0)
+    flow = "filament_flow_ratio" if values("filament_flow_ratio") else "extrusion_multiplier"
+
+    def of_filament(key, default):
+        vals = values(key)
+        return lambda t: vals[t if t < len(vals) else -1] if vals else default
+
+    def of_nozzle(key, default, override=False):  # the nozzle's, or the filament's own (Orca's filament overrides)
+        return lambda t: nozzles.value(key, t, default, override)
+
+    r_speed = of_nozzle("retraction_speed", s.retract_speed, True)
+    de_speed = of_nozzle("deretraction_speed", 0.0, True)
+    travel = of_nozzle("travel_speed", s.travel_speed)
+    travel_z = of_nozzle("travel_speed_z", 0.0)
+    lift = s.travel_lift
+    per = {
+        "filament_diameter": of_filament("filament_diameter", s.filament_diameter),
+        "flow_ratio": of_filament(flow, s.flow_ratio),
+        "max_volumetric": of_filament("filament_max_volumetric_speed", 0.0),
+        "retract_length": of_nozzle("retraction_length", s.retract_length, True),
+        "retract_speed": r_speed,
+        "deretract_speed": lambda t: de_speed(t) or r_speed(t),
+        "retract_min_travel": of_nozzle("retraction_minimum_travel", s.retract_min_travel, True),
+        "travel_speed": travel,
+        # Orca's travel_speed_z 0 means as fast as the machine allows (A1: 30 mm/s)
+        "travel_speed_z": lambda t: travel_z(t) or min(travel(t), zmax),
+        "travel_lift": lambda t: max(lift, of_nozzle("z_hop", 0.0, True)(t)),
+        "top_speed": of_nozzle("top_surface_speed", s.top_speed),
+        "iron_speed": of_nozzle("ironing_speed", s.iron_speed),
+    }
+    n = max(len(values("filament_diameter")), len(values(flow)), len(values("filament_max_volumetric_speed")),
+            nozzles.count if nozzles.toolchanger else 0, 0 if nozzles.known else len(values("retraction_length")), 1)
+    for key, of in per.items():
+        vals = [of(t) for t in range(n)]
+        setattr(s, key, vals[0])
+        if any(v != vals[0] for v in vals):
             s.per_tool[key] = vals
+    s.travel_lift = max(per["travel_lift"](t) for t in range(n))  # the highest: lifts cross every filament's paths
+    s.per_tool.pop("travel_lift", None)
     printer = f"{get('printer_model') or ''} {get('printer_settings_id') or ''}".lower()
     s.bbl_tags = "bambu" in printer or str(get("gcode_flavor") or "").lower() == "bbl"
+    # (Bambu's two nozzles: T<n> is the filament there, not the nozzle)
+    s.tool_heaters = not s.bbl_tags and nozzles.toolchanger
+    s.change_moves_after = s.tool_heaters and moves_after_tool(get("change_filament_gcode"))
     rel = flag("use_relative_e_distances")
     if rel is not None:
         s.relative_e = rel

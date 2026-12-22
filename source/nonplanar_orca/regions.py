@@ -13,6 +13,7 @@ import shapely
 from .geometry.mesh import as_multipolygon
 from .geometry.paths import mask_to_polygons
 from .geometry.raster import Grid
+from .nozzles import region_filament
 
 
 def split_by_regions(geom, phi: float, fld, snap: list, tops, nreg: int, res: float = 0.3) -> list:
@@ -111,42 +112,6 @@ def split_by_regions(geom, phi: float, fld, snap: list, tops, nreg: int, res: fl
 
 
 # ------------------------------------------------------------ a filament per cut part
-#: a region's filament as Orca 2.5.3 names it on the region (strings: '2'); older names after it
-_FILAMENT_KEYS = ("outer_wall_filament_id", "wall_filament", "extruder")
-
-
-def _as_filament(v) -> int:
-    if isinstance(v, (list, tuple)):
-        v = v[0] if v else None
-    try:
-        f = int(str(v).strip().strip("'\""))
-    except (TypeError, ValueError):
-        return 0
-    return f if f >= 1 else 0
-
-
-def region_filament(region) -> int:
-    """The filament (1-based) a layer region prints in, 0 when it can't be read."""
-    getters = []
-    try:
-        pr = region.region()
-        getters.append(pr.config_value)
-    except Exception:
-        pass
-    getters.append(getattr(region, "config_value", None))
-    for get in getters:
-        if get is None:
-            continue
-        for key in _FILAMENT_KEYS:
-            try:
-                f = _as_filament(get(key))
-            except Exception:
-                f = 0
-            if f:
-                return f
-    return 0
-
-
 def filament_regions(layer) -> dict[int, int]:
     """filament -> the first of the layer's regions printing in it (Orca keeps every region on every layer)."""
     out: dict[int, int] = {}

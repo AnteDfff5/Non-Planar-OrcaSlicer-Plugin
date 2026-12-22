@@ -32,6 +32,7 @@ class Shell:
     speed: float | None = None  # mm/s; None: the role's default
     kind: str = ""  # what it is, written as a comment
     tool: int | None = None  # the filament Orca printed it with (None: whatever is loaded at the end of the layer)
+    in_order: bool = False  # printed only after what comes before it (a curved bottom on its interface)
     inside: bool = False  # inside the part, nothing to mark: line to line straight across, as Orca does in a layer
     fan: int = -1  # the part fan (%) while it prints (-1: as Orca has it)
     travel_speed: float = 0.0  # mm/s of the travels between its paths (0: Orca's travel speed)

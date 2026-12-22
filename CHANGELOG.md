@@ -6,6 +6,21 @@
   0, 50 or 100; they now take any whole percent.
 - **Fixed** (R118): when the layers over an overhang reached the part's top, the part fan kept running after
   the print (Orca's fan-off at the end was held back). Checked in real Orca with several fan percentages.
+- **Fixed** (R119): toolchangers (Snapmaker U1) and the H2D changed nozzles near the flat layer's height, under the
+  top of a tilted part: the head could hit it. It now goes over everything printed before each tool change.
+- **Fixed** (R120): *Layers above: nozzle cooler by* follows every nozzle of a toolchanger and leaves a parked
+  nozzle's standby temperature alone; on the H2D, Orca's pre-heating is no longer taken for the print's temperature.
+
+Several nozzles and filaments (22 Dec 2026), sliced in real OrcaSlicer 2.5.3 for the Snapmaker U1, Prusa XL, RatRig
+IDEX, H2D and A1, not yet printed on the printers with several nozzles:
+
+- **Curved tops in the right filament** (R121): the *Top surface* filament, and a two-colour top in both colours.
+- **Tool changes on toolchangers** (R122: Snapmaker U1, Prusa XL, IDEX): support and support interface print in their
+  own filament with tilted layers, as on Bambu printers; the plugin adds the changes Orca's plan lacks.
+- **Each nozzle's own values** (R123): retraction, lift, speeds, flow limit and line widths of the nozzle and
+  filament that print, also with 0.4 + 0.6 mm nozzles in one printer.
+- **Fixed** (R124, any printer): after holding back a step down, the final G-code check lost track of the nozzle's
+  height and could let a travel pass 0.2 mm through the print.
 
 Owner's polish batch (16 Dec 2026), stand-in checks (woven walls also in real Orca 2.5.3):
 

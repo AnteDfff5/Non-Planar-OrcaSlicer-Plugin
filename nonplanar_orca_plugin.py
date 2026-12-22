@@ -47,7 +47,7 @@ Licensed under the GNU Affero General Public License v3.0 or later.
 __version__ = "0.1.0"
 __author__ = "AnteDfff5 (co-author: Claude)"
 #: which build this is (the single-file build stamps a short hash of its sources; "dev" when run from the repo)
-BUILD = "732e993"
+BUILD = "7e500c3"
 #: the installed file's name without .py (set by the single-file build): Orca's key for the plugin
 PLUGIN_KEY = ""
 '''[1:]
@@ -95,7 +95,7 @@ from shapely.geometry import Polygon
 import orca
 
 from . import config as cfgmod
-from . import cutplanes, notes
+from . import cutplanes, notes, toolplan
 from .collision import check_field_layers
 from .curved_tops import CurvedTopsParams, CurvedTopsPlan, count_collisions, plan_curved_tops
 from .fields import ConformalField, ConicalField, Field, SlantField, SphericalField, WaveField
@@ -103,6 +103,7 @@ from .gcode import PROCESSED_MARKER, GcodeRewriter, ObjectTransform, settings_fr
 from .geometry.mesh import Mesh, as_multipolygon
 from .head import HeadEnvelope, head_from_clearance
 from .notify import no_bytecode, notify, short, trace
+from .nozzles import Nozzles, feature_getter, main_region, nozzle_range, region_filament
 from .planes import Segment, SegmentField, build_segment_field
 from .regions import assign_filaments, filament_regions, segment_filaments, split_by_regions
 
@@ -218,6 +219,8 @@ class ObjectState:
     support_flat: bool = False  # ...flat, printed in the flat base layers?
     support_reslice: bool = False  # ...flat and re-sliced into the tilted layers (tree supports)?
     support_interleave: bool = False  # ...flat at Orca's heights, each piece before our layers reach it?
+    filament: int = 0  # the filament (1-based) of most of the object's walls (0: not known)
+    carriers: list = field(default_factory=list)  # toolplan.Carrier: patches that make Orca load the shells' filaments
 
 
 # ----------------------------------------------------------------- utilities
@@ -474,6 +477,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             eff["head_check"] = "off"
             st.warnings.append("measured clearance has envelope radius 0: head collision check is off")
         get = getter(ctx, obj)
+        st.filament = region_filament(main_region(layers), "wall") if layers else 0
         try:
             self._plan_object(obj, layers, mesh, named, eff, st, get)
         except Refused as exc:  # nothing was changed yet: print this object flat and say so
@@ -524,6 +528,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         which = str(hl.get("walls", "outer")).lower()
         which = which if which in ("outer", "all") else "outer"  # Helical is the switch: an older "off" is outer
         if st.mode == "helical" and st.layer_field is None:
+            wall = feature_getter(get, main_region(layers), "wall")
             lh = _num(get, "layer_height", 0.2)
             z_lo = float(layers[0].print_z) - st.raft
             top = st.top if st.top > 0 else float(layers[-1].print_z) - st.raft
@@ -538,7 +543,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                     st.warnings.append("single wall (as Orca's Spiral vase): the part is no taller than its bottom "
                                        "shells; printed as Orca slices it")
                 st.vase_width = max(0.0, float(hl.get("vase_width", 0.0) or 0.0))
-                nz = _num(get, "nozzle_diameter", 0.4)
+                nz = wall.nozzle
                 if st.vase is not None and st.vase_width > 2.0 * nz + 1e-9:
                     st.warnings.append(f"single wall: width {st.vase_width:.2f} mm is more than twice the nozzle "
                                        f"({nz:.2f} mm); a bead that wide may come out uneven")
@@ -559,7 +564,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                        "them, right after the innermost wall")
             if stop - start > 2 * lh:
                 ctc = eff.get("contouring") or {}
-                tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * _num(get, "nozzle_diameter", 0.4)
+                tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * wall.nozzle
                 st.helical = (start, stop, max(1, int(hl.get("transition_layers", 2) or 1)),
                               float(hl.get("max_seam_jump", 2.0)), which, 0.5 * min(max(tip_d, 0.2), 5.0))
                 what = "helical outer wall" if which == "outer" else "helical walls (all)"
@@ -615,7 +620,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             st.warnings.append(f"Overhangs: Support is on, so Orca's support holds the overhangs and none are printed "
                                f"as {name}. Turn Support off (Support tab) to print them as {name}")
             return
-        nozzle = _num(get, "nozzle_diameter", 0.4)
+        get = feature_getter(get, main_region(layers), "wall")  # (the arcs and waves print with the wall's filament)
+        nozzle = get.nozzle
         w = float(oc.get("line_width", 0.0) or 0.0) or _num(get, "outer_wall_line_width", 0.0, nozzle) \
             or _num(get, "line_width", 0.0, nozzle) or nozzle
         params = OverhangParams(style=style, line_width=w, thickness=_num(get, "layer_height", 0.2),
@@ -648,6 +654,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                f"(and at least {params.min_area:g} mm2): this prints like Off")
             return
         st.overhang_plan = plan
+        toolplan.shell_filaments(plan.shells, layers, _region_snapshot(layers), get)
         fan_now = _set_fan(plan, oc)
         _apply_cuts(layers, plan.cuts)
         plan.above_speed = min(max(float(oc.get("above_speed", 60.0) or 100.0), 5.0), 100.0) / 100.0
@@ -742,6 +749,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                    "flat layers print) are only a few stray cells: this prints like Off")
             return
         st.overhang_plan = plan
+        toolplan.shell_filaments(plan.shells, layers, _region_snapshot(layers), get)
         fan_now = _set_fan(plan, oc)
         st.warnings.append(f"Overhangs: {plan.areas} shallow overhang(s) printed in curved layers: their bottom "
                            f"{params.skin_mm:.2f} mm leans down towards the free edge (up to {plan.bend:.0f} deg), so "
@@ -750,8 +758,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                            f"They cool in the air {_fan_words(fan_now)}")
 
     # -------------------------------------------------------- curved tops
-    def _curved_tops_params(self, c, eff, st, get, collision_check=None) -> CurvedTopsParams:
-        nozzle, lh = _num(get, "nozzle_diameter", 0.4), _num(get, "layer_height", 0.2)
+    def _curved_tops_params(self, c, eff, st, get, layers, collision_check=None) -> CurvedTopsParams:
+        get = feature_getter(get, main_region(layers), "top")
+        nozzle, lh = get.nozzle, _num(get, "layer_height", 0.2)
         return CurvedTopsParams(
             shells=int(c["shells"]), thickness=lh, max_angle=float(c["max_angle"]), min_angle=float(c["min_angle"]),
             min_area=float(c["min_area"]), resolution=float(c["resolution"]),
@@ -766,7 +775,17 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             continuous=bool(c.get("continuous", False)),
             wave_dz=st.wave.top_dz(lh) if (st.wave is not None and st.wave_mode == "top") else None)
 
-    def _conformal_top_shells(self, layers, mesh_phi, fld, named, eff, st, get, mesh=None):
+    @staticmethod
+    def _top_filaments(plan, layers, tops, st, get, snap=None, z_real=None) -> None:
+        """The shells in the top surface's filament (each colour of a part in several), and Orca made to load it."""
+        if snap is None:
+            snap = _region_snapshot(layers)
+        st.carriers, n = toolplan.top_filaments(plan, layers, tops, snap, get, z_real)
+        if n > 1:
+            st.warnings.append(f"curved tops in {n} filaments: each colour keeps its place on the top (to about 0.3 mm), "
+                               "with a filament change per shell and colour")
+
+    def _conformal_top_shells(self, layers, mesh_phi, fld, named, eff, st, get, mesh=None, snap=None):
         """Conformal layers finished with curved top shells. In layer space the conformal layers are flat,
         so the curved tops planner runs there unchanged on the part as the layers see it: its cuts trim the
         conformal layers under the shells, and its shells go back to real heights through the field (their
@@ -779,7 +798,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         c["shells"] = int(p["top_shells"])
         if float(p.get("top_max_angle") or 0) > 0:
             c["max_angle"] = float(p["top_max_angle"])
-        params = self._curved_tops_params(c, eff, st, get, collision_check=False)
+        params = self._curved_tops_params(c, eff, st, get, layers, collision_check=False)
         if mesh is not None:  # the shells lie a full thickness apart on the real top, not the eased one
             from dataclasses import replace as _replace
 
@@ -794,6 +813,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             st.warnings.extend(held)
             st.warnings.append("conformal: no top found to finish with curved shells")
             return
+        X, Y = plan.grid.centers()
+        H = np.where(np.isfinite(plan.H), plan.H, 0.0)
+        z_real = np.asarray(fld.z_of(X.ravel(), Y.ravel(), H.ravel()), dtype=float).reshape(H.shape)
+        self._top_filaments(plan, layers, tops, st, get, snap, np.where(np.isfinite(plan.H), z_real, np.nan))
         stepped, foot = masks.get("stepped"), masks.get("foot")
         if held and stepped is not None and stepped.any() and foot is not None and foot.any():
             from .geometry.raster import sample
@@ -836,7 +859,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         st.warnings.append(msg)
 
     def _curved_tops(self, layers, mesh, named, eff, st, get):
-        params = self._curved_tops_params(eff["curved_tops"], eff, st, get)
+        params = self._curved_tops_params(eff["curved_tops"], eff, st, get, layers)
         block = _union_shadows(named, lambda n, v: _is_negative(v) or _kind(n) == "block")  # never over a hole
         enforce = _union_shadows(named, lambda n, v: _kind(n) == "enforce")
         tops = np.array([L.print_z for L in layers]) - st.raft
@@ -855,6 +878,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             if n:
                 st.warnings.append(f"the print head may touch the curved top in {n} small areas ({head.name}); "
                                    "printed as asked. Set the head check to avoid to keep those areas flat")
+        self._top_filaments(plan, layers, tops, st, get)
         _apply_cuts(layers, plan.layer_cuts)
         if plan.empty:
             st.warnings.append("no curved top found")
@@ -874,12 +898,15 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         else:
             if not supports:
                 st.warnings.append("curved bottoms without supports: the shells hang in the air under overhangs")
-        nozzle = _num(get, "nozzle_diameter", 0.4)
+        region, ask = main_region(layers), get
+        ifil = int(_num(get, "support_interface_filament", 0))
+        ig = feature_getter(get, region, "wall", ifil if ifil > 0 else None)  # (Default: the filament loaded)
+        get, wall = feature_getter(get, region, "bottom"), feature_getter(get, region, "wall")
+        nozzle = get.nozzle
         lw = _num(get, "bottom_surface_line_width", 0.0, nozzle) or _num(get, "top_surface_line_width", 0.0, nozzle) or nozzle * 1.05
         lh = _num(get, "layer_height", 0.2)
         interface = supports and str(bcfg.get("curved_interface", "auto")).lower() != "off"
-        iw = _num(get, "support_line_width", 0.0, nozzle) or nozzle * 1.05
-        ifil = int(_num(get, "support_interface_filament", 0))
+        iw = _num(ig, "support_line_width", 0.0, ig.nozzle) or ig.nozzle * 1.05
         params = BottomParams(shells=nb, thickness=lh, max_angle=max_angle,
                               min_area=float(bcfg.get("min_area", 10.0)), line_width=lw,
                               collision_check=eff["head_check"] == "avoid",
@@ -887,9 +914,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                               interface=interface, gap=_interface_gap(bcfg, get), interface_thickness=lh,
                               interface_pitch=iw + max(_num(get, "support_interface_spacing", 0.5), 0.0),
                               interface_width=iw, interface_tool=ifil - 1 if ifil > 0 else None,
-                              interface_speed=_num(get, "support_interface_speed", 0.0) or None,
+                              interface_speed=_num(ig, "support_interface_speed", 0.0) or None,
                               fill_speed=_num(get, "internal_solid_infill_speed", 0.0) or None,
-                              wall_speed=_num(get, "outer_wall_speed", 0.0) or None)
+                              wall_speed=_num(wall, "outer_wall_speed", 0.0) or None)
         tops = np.array([L.print_z for L in layers]) - st.raft
         plan = plan_curved_bottoms(mesh, tops, np.array([L.height for L in layers]), params,
                                    head=head_for(eff) if eff["head_check"] != "off" else None,
@@ -897,6 +924,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         st.warnings.extend(plan.warnings)
         if not plan.empty:
             st.bottom_plan = plan
+            toolplan.shell_filaments(plan.shells, layers, _region_snapshot(layers), ask, lambda s: s.insert_after_layer + 1,
+                                     in_order=True)
             st.warnings.append(_pieces_note(plan, params.whole_pieces))
             st.curved_interface = _interface_surface(plan, bcfg, get, supports)
             if st.curved_interface is not None:
@@ -918,11 +947,12 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         if fld is None:
             return
         st.warnings.extend(notes.max_tilt_warnings(eff, st.mode, fld))
-        st.warnings.extend(notes.tip_rub_warnings(eff, st.mode, fld, _num(get, "nozzle_diameter", 0.4)))
+        thin, wide = nozzle_range(get, layers)
+        st.warnings.extend(notes.tip_rub_warnings(eff, st.mode, fld, wide))
         late = notes.ramp_note(eff, st.mode, fld, mesh)
         if late:
             st.warnings.append(late)
-        notes.check_thickest_layer(fld, mesh, [float(L.height) for L in layers], _num(get, "nozzle_diameter", 0.4), st)
+        notes.check_thickest_layer(fld, mesh, [float(L.height) for L in layers], thin, st)
         if eff["head_check"] != "off":
             try:
                 head = head_for(eff)
@@ -1014,7 +1044,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             H, nz = rasterize(mesh, grid, "top")
             slope = np.where(np.isfinite(H), np.degrees(np.arccos(np.clip(nz, 0.0, 1.0))), np.nan)
             tip_mode = str(ctc.get("tip_check", "fix")).lower()
-            tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * _num(get, "nozzle_diameter", 0.4)
+            tip_d = float(ctc.get("tip_diameter") or 0.0) or 2.5 * wide
             st.contouring = (grid, H, min(max(float(ctc.get("max_shift", 0.5)), 0.0), 0.5),
                              min(max(float(ctc.get("min_layer", 0.5)), 0.1), 1.0),
                              tip_mode if tip_mode in ("fix", "report", "off") else "fix", min(max(tip_d, 0.2), 5.0),
@@ -1027,7 +1057,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                "plugin's own Z contouring (Layers tab)")
         if st.mode == "conformal" and int((eff.get("conformal") or {}).get("top_shells", 0) or 0) > 0 \
                 and getattr(slicer, "mesh_phi", None) is not None:
-            self._conformal_top_shells(layers, slicer.mesh_phi, fld, named, eff, st, get, mesh)
+            self._conformal_top_shells(layers, slicer.mesh_phi, fld, named, eff, st, get, mesh, snap)
         if st.conformal_steps is not None:  # no top shells planned after all
             st.warnings.extend(st.conformal_steps[0])
             st.conformal_steps = None
@@ -1363,6 +1393,16 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         st = _state_for(obj) if obj is not None else None
         if st is None or st.plan is None or st.plan.empty or not st.plan.layer_cuts:
             return orca.ExecutionResult.success()
+        try:
+            return self._skin(ctx, obj, st)
+        finally:
+            layers = obj.layers()
+            for c in st.carriers:  # (toolplan.py) a filament the shells need, loaded by Orca itself
+                layers[c.layer].regions()[c.region].fill_surfaces.append(shapely_to_expolygons(c.area),
+                                                                         orca.host.SurfaceType.stTop)
+
+    @staticmethod
+    def _skin(ctx, obj, st):
         get = getter(ctx, obj)
         lh = _num(get, "layer_height", 0.2)
         k = int(_num(get, "top_shell_layers", 4))
@@ -1444,6 +1484,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         sp = float(cfg["curved_tops"].get("speed") or 0)
         if sp > 0:
             settings.top_speed = sp
+            settings.per_tool.pop("top_speed", None)
         transforms = [object_transform(s, settings.z_offset) for s in states]
         vases = _vase_params(states, transforms, text, get, settings)
         weaves = _weave_params(states, transforms, text, settings)
@@ -1515,8 +1556,10 @@ def _vase_params(states, transforms, text, get, settings) -> list:
         ("fan_cooling_layer_time", 60.0), ("close_fan_the_first_x_layers", 1), ("full_fan_speed_layer", 0),
         ("reduce_fan_stop_start_freq", 0), ("slow_down_min_speed", 20.0), ("slow_down_for_layer_cooling", 1),
         ("dont_slow_down_outer_wall", 0), ("filament_max_volumetric_speed", 0.0))}
-    nozzle = _num(get, "nozzle_diameter", 0.4)
+    nozzles = Nozzles(get, exported=True)
     for s, t in want:
+        tool = max(s.filament - 1, 0)
+        nozzle, settings = nozzles.diameter(tool), settings.of_tool(tool)
         z_first = s.vase + t.z_shift
         why = vase.blocked(text, s.name, z_first, settings.relative_e)
         if why:
@@ -1533,7 +1576,7 @@ def _vase_params(states, transforms, text, get, settings) -> list:
             smooth_reach=_num(get, "spiral_mode_max_xy_smoothing", 2.0 * nozzle, nozzle),
             min_segment=max(1e-6, 2.0 * _num(get, "resolution", 0.012)),
             clockwise=str(get("wall_direction") or "ccw").strip().lower() in ("cw", "clockwise"),
-            outer_speed=_num(get, "outer_wall_speed", 200.0) or 200.0,
+            outer_speed=nozzles.value("outer_wall_speed", tool, 200.0) or 200.0,
             filament_area=settings.filament_area, travel_feed=settings.travel_speed * 60.0,
             z_feed=settings.travel_speed_z * 60.0, retract=settings.retract_length,
             retract_feed=settings.retract_speed * 60.0, deretract_feed=settings.deretract_speed * 60.0,
@@ -1559,6 +1602,7 @@ def _weave_params(states, transforms, text, settings) -> list:
                               "Orca's seam position Aligned)")
             continue
         t.helical = None
+        settings = settings.of_tool(max(s.filament - 1, 0))
         out.append(weave.WeaveParams(
             name=s.name, z_from=z_from, z_to=z_to, change=s.weave[2], scarf=bool(s.weave[3]) if len(s.weave) > 3 else True,
             travel_feed=settings.travel_speed * 60.0, z_feed=settings.travel_speed_z * 60.0,
@@ -1606,12 +1650,15 @@ _SUMMARY = (("vase_layers", "{} layers printed as one spiralling wall, as Orca's
                                               "(macros, pauses: the plugin can't see where they move the nozzle)"),
             ("tower_layers_added", "{} prime tower layers added on top of Orca's for those changes (Orca's own purge "
                                    "and priming there)"),
+            ("tower_wipes", "{} thin wipes on the prime tower after those changes"),
             ("filament_purged_mm", "those changes purge {} mm of filament more into the chute than Orca's (Orca "
                                    "purges that on its prime tower; the plugin's changes have none)"),
             ("travels_retracted", "{} travels retracted that Orca didn't retract for (lifted off the layer or after "
                                   "left-out support, they'd string)"),
             ("support_pieces_other_filament", "{} support pieces printed with the filament loaded then: no filament "
                                               "change of Orca's to copy"),
+            ("shells_other_filament", "{} of the plugin's own layers printed with the filament loaded then: Orca loads no "
+                                      "other for them there"),
             ("support_pieces_other_filament_two_nozzles", "{} support pieces printed with the filament loaded then: Orca "
                                                           "has no section of their filament in time, and the plugin adds "
                                                           "no filament changes on a printer with two nozzles (H2D)"),
@@ -1743,6 +1790,9 @@ def object_transform(st: ObjectState, z_offset: float) -> ObjectTransform:
             key = round(st.layer_print_z[L], 3)
             t.clip_by_z[key] = geom if key not in t.clip_by_z else shapely.union_all([t.clip_by_z[key], geom])
     if st.plan is not None and not st.plan.empty:
+        for c in st.carriers:  # Orca's patches that loaded a filament: left out, the shells print there
+            key, area = round(st.layer_print_z[c.layer], 3), c.area.buffer(0.3)
+            t.clip_by_z[key] = area if key not in t.clip_by_z else shapely.union_all([t.clip_by_z[key], area])
         for s in st.plan.shells:
             t.shells_after_z.setdefault(round(st.layer_print_z[s.insert_after_layer], 3), []).append(s)
     for v in t.shells_after_z.values():
@@ -2051,7 +2101,12 @@ def _support_checks(st: ObjectState, get, force: bool = False) -> None:
         # automatic supports: Orca decided in layer space what needs support; keep only what holds
         # up a surface that needs it with the real layers (a manual type keeps every enforcer)
         try:
-            nozzle = _num(get, "nozzle_diameter", 0.4)
+            try:
+                own = int(_num(get, "support_filament", 0))
+            except (TypeError, ValueError):
+                own = 0
+            get = feature_getter(get, None, "wall", own or st.filament or None)
+            nozzle = get.nozzle
             thr = _num(get, "support_threshold_angle", 30.0)
             if thr <= 0:
                 lw = _num(get, "support_line_width", 0.0, nozzle) or _num(get, "line_width", 0.0, nozzle) or 1.05 * nozzle
@@ -6011,6 +6066,61 @@ def temp_layers(rw) -> dict[float, float]:
             for z in o.temp_z:
                 out[z] = max(out.get(z, 0.0), float(o.cool_temp))
     return out
+
+
+class NozzleTemps:
+    """Orca's nozzle temperatures and how much cooler each nozzle is held over an overhang (R115), every nozzle of
+    a toolchanger on its own (R120)."""
+
+    _SET = re.compile(r"M10[49]\b(.*)$", re.I)
+
+    def __init__(self, per_tool: bool):
+        self.per_tool = per_tool
+        self.temp: dict[int, float] = {}  # nozzle -> Orca's temperature for printing with it
+        self.held: dict[int, float] = {}  # nozzle -> how much under that it is set now
+
+    def _nozzle(self, tool: int) -> int:
+        return int(tool) if self.per_tool else 0
+
+    def hold(self, tool: int, drop: float) -> list[str]:
+        """The nozzle in use ``drop`` degrees under Orca's temperature (0: at it), if it isn't yet."""
+        n = self._nozzle(tool)
+        if self.temp.get(n, 0.0) <= 0 or self.held.get(n, 0.0) == drop:
+            return []  # (not heated yet, or parked: Orca heats it before it prints)
+        self.held[n] = drop
+        return [f"M104 S{self.temp[n] - drop:.0f} ; non-planar: "
+                + (f"nozzle {drop:g} C cooler over the overhang's arcs or waves" if drop else
+                   "Orca's nozzle temperature again")]
+
+    def line(self, raw: str, tool: int, drop: float) -> str | None:
+        """Follow a line of Orca's; the line in its place when it sets a temperature to be held cooler."""
+        code, _, com = raw.partition(";")
+        code = code.strip()
+        m = self._SET.match(code)
+        s = re.search(r"\bS\s*(\d+\.?\d*)", m.group(1), re.I) if m else None
+        if s is None:
+            return None
+        a, b = (m.start(1) + k for k in s.span(1))
+        if not self.per_tool and re.search(r"\bN\s*\d", m.group(1), re.I):
+            # Bambu's two nozzles (M104 T1 S220 N0): a nozzle warmed or cooled ahead of a change, not the print's
+            most = self.temp.get(0, 0.0) - drop
+            if drop and 0 < most < float(s.group(1)):
+                return f"{code[:a]}{most:.0f}{code[b:]} ; non-planar: cooler over the overhang"
+            return None
+        t = re.search(r"\bT\s*(\d+)", m.group(1), re.I)
+        if t is not None and not self.per_tool and int(t.group(1)):
+            return None
+        n = self._nozzle(int(t.group(1)) if t else tool)
+        temp = float(s.group(1))
+        if temp <= 0 or self.per_tool and "cooldown" in com:  # off, or parked (Orca's mark for a standby temperature)
+            if self.per_tool:
+                self.temp.pop(n, None)
+                self.held.pop(n, None)
+            return None
+        self.temp[n], self.held[n] = temp, drop
+        if not drop:
+            return None
+        return f"{code[:a]}{temp - drop:.0f}{code[b:]} ; non-planar: cooler over the overhang"
 '''[1:]
 
 
@@ -6999,6 +7109,7 @@ def guard(lines: list[str], travel_lift: float, z_feed: str, start_at: int = 0) 
             if pending_z is not None:
                 out.append(f"G1 Z{_fmt(pending_z)} {z_feed} ; non-planar: check: step down")
                 z = pending_z
+                nz = w.get("Z", z)  # (the line prints at that height)
                 pending_z = None
             out.append(ln)
             hm.add(x, y, z, nx, ny, nz)
@@ -7746,6 +7857,7 @@ from .motion import RaisedMap, State, bead_ratio, drop_idle_primes, hold, simpli
 from .scan import (Ann, NUM, annotate, cumlen, fmt, is_stop, move_points, moves_points, parse_words, per_point,
                    rebuild, scan_moves, strip_z)
 from .settings import MachineSettings, ObjectTransform
+from .toolchanger import ToolChanges
 
 #: the first line of every file we wrote (Orca can post-process a Bambu file twice)
 PROCESSED_MARKER = "; non-planar post-processed by nonplanar-orca-plugin"
@@ -7797,7 +7909,7 @@ class GcodeRewriter:
         self.worst_dip = 0.0
         self.fan_over: dict[float, int] = {}  # layer z -> part fan %, over printed arcs or waves
         self.temp_over: dict[float, float] = {}  # layer z -> degrees cooler, over printed arcs or waves
-        self._nozzle_temp = 0.0  # Orca's last nozzle temperature (M104/M109 S), deg C
+        self.temps = above.NozzleTemps(settings.tool_heaters)
 
     def bump(self, key: str, n: float = 1) -> None:
         self.stats[key] = self.stats.get(key, 0) + n
@@ -7864,6 +7976,11 @@ class GcodeRewriter:
         loaded (with the lifts raised over what is printed by then)."""
         self._changes: dict = {}
         self._tower_src: dict = {}  # (from, to) -> Orca's prime tower lines after that change, or None
+        self.toolch = None
+        if self.s.tool_heaters:  # a tool per filament: its changes are the printer's own (R122)
+            if not self.s.change_moves_after:
+                self.toolch = ToolChanges(self)
+            return
         for a, b, n, _own in self._change_spans(self.lines, 600, True):
             key = (self._tool_line[a - 1] if a > 0 else 0, n)
             if key not in self._changes:
@@ -8346,12 +8463,16 @@ class GcodeRewriter:
     def _emit_all(self) -> list[str]:
         lines, ann, mv = self.lines, self.ann, self.mv
         last_stop: dict = {}
+        tool_stop: dict = {}
         all_stops: set = set()
         for li, a in enumerate(ann):
             if a.obj is not None and is_stop(lines[li]):
-                last_stop[(a.obj, a.layer, round(a.layer_z, 3))] = li
+                key = (a.obj, a.layer, round(a.layer_z, 3))
+                last_stop[key] = li
+                tool_stop[(*key, self._tool_line[li])] = li
                 all_stops.add(li)
         last_stop = set(last_stop.values())
+        self._tool_stops = set(tool_stop.values())  # an object's last section in a layer in each filament
         self._emitted_shells: set = set()
         out = [PROCESSED_MARKER]
         self.st = st = State(relative_e=self.s.relative_e)
@@ -8412,23 +8533,16 @@ class GcodeRewriter:
                     fan_on = False
             if self.temp_over and self.started and li <= end_li and round(a.layer_z, 3) != temp_layer:
                 temp_layer = round(a.layer_z, 3)
-                d = self.temp_over.get(temp_layer, 0.0) if self._nozzle_temp > 0 else 0.0
-                if d != temp_drop:  # the overhang's layers and those over it: a cooler nozzle (R115)
-                    out.append(f"M104 S{self._nozzle_temp - d:.0f} ; non-planar: "
-                               + (f"nozzle {d:g} C cooler over the overhang's arcs or waves" if d else
-                                  "Orca's nozzle temperature again"))
-                    temp_drop = d
+                # the overhang's layers and those over it: a cooler nozzle (R115)
+                temp_drop = self.temp_over.get(temp_layer, 0.0)
+                out += self.temps.hold(self._tool_line[li], temp_drop)
             k = self.k_of_line.get(li)
             if k is None:
-                if temp_drop or self.temp_over:
-                    tc = raw.split(";", 1)[0].strip()
-                    tm = re.match(r"M10[49]\b(?!.*\bT[1-9])(.*?)\bS\s*(\d+\.?\d*)", tc, re.I) if tc[:3].upper() == "M10" else None
-                    if tm is not None and float(tm.group(2)) > 0:
-                        self._nozzle_temp = float(tm.group(2))
-                        if temp_drop:  # Orca sets its temperature in a cooled layer: keep it that much cooler
-                            out.append(f"{tc[:tm.start(2)]}{self._nozzle_temp - temp_drop:.0f}{tc[tm.end(2):]}"
-                                       " ; non-planar: cooler over the overhang")
-                            continue
+                if self.temp_over and raw[:3].upper() == "M10":
+                    cooler = self.temps.line(raw, self._tool_line[li], temp_drop)
+                    if cooler is not None:  # Orca sets its temperature in a cooled layer: keep it that much cooler
+                        out.append(cooler)
+                        continue
                 if li in all_stops:  # a section of an object ends: what goes in it (its filament), or all that's left
                     self._insert_after(out, a, last=li in last_stop, tool=self._tool_line[li])
                     out.append(raw)
@@ -8468,9 +8582,13 @@ class GcodeRewriter:
                         self.z_floor = z_was if self.started and "." in head else None
                         st.real_z, st.cmd_z = None, 0.0
                         self.z_unknown = True
-                    if self.started and not self.s.bbl_tags and self._moves_head(head):
+                    switched = len(head) > 1 and head[0] == "T" and head[1:].isdigit()
+                    changes = switched and int(head[1:]) != (self._tool_line[li - 1] if li else 0)
+                    if self.started and (changes and self._TWO_NOZZLES.match(code) if self.s.bbl_tags else
+                                         changes or self._moves_head(head)):
                         # a macro or pause the printer runs itself (Klipper's timelapse park, M600...): the plugin
-                        # can't see where it moves the nozzle, so it starts over everything printed
+                        # can't see where it moves the nozzle, so it starts over everything printed; a tool change
+                        # too: a toolchanger drives to its dock at the height it is at (Snapmaker U1, H2D; R119)
                         self._emit(out, self._over_everything(f"over everything printed, for the printer's own {head}"),
                                    fix=False)
                     if head in ("G90", "G91", "M82", "M83", "G92"):
@@ -8478,8 +8596,12 @@ class GcodeRewriter:
                     elif head in ("G10", "G11") and not re.search(r"\b[PRSLXYZ][-+]?\d", code[len(head):], re.I):
                         # firmware retraction (RepRapFirmware's G10 P.. S.. R.. sets temperatures and offsets)
                         st.retracted = head == "G10"
-                    elif len(head) > 1 and head[0] == "T" and head[1:].isdigit():
+                    elif switched:
                         self.s.use_tool(int(head[1:]))  # per-filament values for what we insert
+                        if self.temp_over and self.started and li <= end_li:  # this nozzle as cool as the layer asks (R120)
+                            out.append(raw)
+                            out += self.temps.hold(int(head[1:]), temp_drop)
+                            continue
                 out.append(raw)
                 continue
             self.k = k
@@ -8560,6 +8682,8 @@ class GcodeRewriter:
             out.append(f"G1 Z{fmt(max(st.real_z, st.cmd_z))} ; non-planar: final height")
         self._drop_idle_changes(out)
         self._push_back(out)
+        if self.toolch is not None:
+            self.toolch.settle(out)
         self._merge_empty_layers(out)
         # the last check: no move without plastic goes into what is printed
         start = next((i for i, ln in enumerate(out) if ln.startswith("; printing object")), len(out))
@@ -9157,6 +9281,8 @@ class GcodeRewriter:
                 key = "support_moves_resliced"  # above a cut plane: printed again in the tilted layers
             if drop is not None and drop.all():  # left out whole: the nozzle doesn't go along it
                 return self._skip(k, de, key)
+        if m.ins is None and o.clip_by_z and extras.clip_state(self, k, o, a) == "whole":
+            return self._skip(k, de, "moves_clipped")  # Orca's patch that loads a filament for the shells (toolplan)
         feat = a.feature.lower()
         walls = feat in ("outer wall", "inner wall") and o.contour is not None and len(o.contour) > 7
         if o.contour is not None and m.ins is None and (feat == "top surface" or walls) and len(z) > 1:
@@ -9325,8 +9451,9 @@ class GcodeRewriter:
 
     # ============================================================ insertions
     def _insert_after(self, out: list[str], a: Ann, last: bool = True, tool: int | None = None) -> None:
-        """At the end of an object's section in a layer: the insertions for that section's filament; at
-        its last section, all that's left (curved shells, support of a filament with no section here)."""
+        """At the end of an object's section in a layer: the insertions for that section's filament (the plugin's own
+        layers after the last one in it); at its last section, all that's left (curved shells, support of a filament
+        with no section here)."""
         o = self.tf(a.obj)
         if o is None:
             return
@@ -9339,7 +9466,8 @@ class GcodeRewriter:
         if shells:
             mark = (a.obj, key)
             shells = [sh for sh in shells if (mark, id(sh)) not in self._emitted_shells
-                      and (last or (sh.tool is not None and sh.tool == tool))]
+                      and (last or (sh.tool is not None and sh.tool == tool and not sh.in_order
+                                    and (sh.is_support or self.li in self._tool_stops)))]
             for sh in shells:
                 self._emitted_shells.add((mark, id(sh)))
         if shells:
@@ -9360,19 +9488,30 @@ class GcodeRewriter:
         runs: list = []
         for sh in shells:
             t = sh.tool if sh.tool is not None and tool is not None and sh.tool != tool else None
+            if t is not None and not sh.is_support and not sh.in_order:
+                # Orca has no section in its filament here (a filament change set by layer: all of it prints in that)
+                self.bump("shells_other_filament")
+                t = None
             if runs and runs[-1][0] == t:
                 runs[-1][1].append(sh)
             else:
                 runs.append((t, [sh]))
         pulled = 0.0  # the filament is pulled back this far by a copied change (its own retraction)
+        away = False  # a tool was changed: the nozzle is where the printer or the tower left it
         for t, group in runs:
             to = back = None
+            if t is not None and group[0].is_support and self.toolch is not None \
+                    and self.toolch.run(out, group, t, tool, off, lz, z_shift, layer):
+                away, pulled = True, 0.0
+                continue
             if t is not None:
                 tz = self._tower_heights(t, tool) if self._change(t, tool) is not None else None
                 to = self._change(t, tool, tower_z=tz[0] if tz else None)
                 back = self._change(tool, t, tower_z=tz[1] if tz else None)
             if to is None or back is None:
-                if t is not None:  # no change of Orca's to copy: the filament loaded
+                if t is not None and not group[0].is_support:
+                    self.bump("shells_other_filament", len(group))
+                elif t is not None:  # no change of Orca's to copy: the filament loaded
                     self.bump("support_pieces_other_filament_two_nozzles" if getattr(self, "two_nozzles", False)
                               else "support_pieces_other_filament", len(group))
                 self._emit(out, self._shells(group, off, lz, z_shift, layer, pulled=pulled), fix=False)
@@ -9397,7 +9536,7 @@ class GcodeRewriter:
             if self._fan is not None:
                 out.append(self._fan + " ; non-planar: the fan as before the change")
                 self._fan_now = self._fan
-        if pulled > 0 or runs and runs[-1][0] is not None and self._change(runs[-1][0], tool) is not None:
+        if pulled > 0 or away or runs and runs[-1][0] is not None and self._change(runs[-1][0], tool) is not None:
             # after a change: over everything to where Orca's next move starts, the filament as Orca left it
             ex, ey = expected
             safe = self._safe_to(ex, ey, st.z)
@@ -9434,10 +9573,11 @@ class GcodeRewriter:
         return safe
 
     def _shells(self, shells, off, layer_z: float, z_shift: float, layer: int, back: bool = True,
-                pulled: float = 0.0) -> list[str]:
+                pulled: float = 0.0, loaded: bool = True) -> list[str]:
         """Print ``shells`` (curved top shells or support the plugin prints itself) from the nozzle's
         place; back there at the end (``back``). ``pulled``: the filament starts pulled back this far
-        (a filament change's own retraction), pushed back at the first path."""
+        (a filament change's own retraction), pushed back at the first path. Not ``loaded``: just taken from its dock,
+        pulled back by as much as it was left there (``ToolChanges.settle``)."""
         st, s = self.st, self.s
         sup_only = all(sh.is_support for sh in shells)
         oh_only = all(sh.is_overhang for sh in shells)
@@ -9505,12 +9645,13 @@ class GcodeRewriter:
                     out.append(f"G1 X{fmt(p[0, 0])} Y{fmt(p[0, 1])} {txy}")
                 elif moved:  # over what is between here and the path's start, not the whole shell's top
                     safe = self._safe_to(float(p[0, 0]), float(p[0, 1]), max(cur_z, float(p[0, 2])) + s.travel_lift)
-                    retract = d > 1.0 and can_retract and pulled <= 0
+                    retract = d > 1.0 and can_retract and pulled <= 0 and loaded
                     if retract:
                         out.append(self._retract())
                     out += [self._zmove(safe), f"G1 X{fmt(p[0, 0])} Y{fmt(p[0, 1])} {txy}", self._zmove(float(p[0, 2]))]
                     if retract:
                         out.append(self._unretract())
+                loaded = True
                 if pulled > 0:  # after a filament change: its retraction undone here, as Orca does at its tower
                     out.append(f"G1 {st.emit_e(pulled, 0.0)} F{fmt(s.deretract_speed * 60, 0)}")
                     pulled = 0.0
@@ -9844,8 +9985,11 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable
+
+from ..nozzles import Nozzles
+from .toolchanger import moves_after_tool
 
 
 @dataclass
@@ -9881,6 +10025,8 @@ class MachineSettings:
     top_speed: float = 60.0  # mm/s for inserted shells
     iron_speed: float = 20.0
     bbl_tags: bool = False  # write "; FEATURE:" instead of ";TYPE:"
+    tool_heaters: bool = False  # each T<n> is a nozzle with its own heater (a toolchanger, IDEX...)
+    change_moves_after: bool = False  # its change G-code moves sideways after the tool command (no copies then)
     z_offset: float = 0.0  # G-code Z = print_z + z_offset
     max_print_height: float = 0.0  # refuse output above this (0: Orca's printable height)
     printable_height: float = 0.0
@@ -9893,13 +10039,19 @@ class MachineSettings:
     #: Orca's support and support interface filaments (1 on; 0: Default, the one loaded; None: not known)
     support_filament: int | None = None
     support_interface_filament: int | None = None
-    #: per-filament values from Orca's lists (index = tool); ``use_tool`` copies them in
+    #: values that differ between filaments or their nozzles (index = tool); ``use_tool`` copies them in
     per_tool: dict = field(default_factory=dict)
 
     def use_tool(self, tool: int) -> None:
         for key, values in self.per_tool.items():
             if values:
                 setattr(self, key, values[min(max(int(tool), 0), len(values) - 1)])
+
+    def of_tool(self, tool: int) -> "MachineSettings":
+        """A copy with ``tool``'s values."""
+        s = replace(self, per_tool=dict(self.per_tool))
+        s.use_tool(tool)
+        return s
 
     @property
     def filament_area(self) -> float:
@@ -10019,36 +10171,58 @@ def settings_from_config(get: Callable[[str], str | None]) -> MachineSettings:
         return None if v is None or str(v).strip() == "" else str(v).strip().lower() in ("1", "true")
 
     s = MachineSettings()
-    s.filament_diameter = num("filament_diameter", s.filament_diameter)
-    s.flow_ratio = num("filament_flow_ratio", num("extrusion_multiplier", s.flow_ratio))
-    s.retract_length = num("retraction_length", s.retract_length)
-    s.retract_speed = num("retraction_speed", s.retract_speed)
-    s.retract_min_travel = num("retraction_minimum_travel", s.retract_min_travel)
-    s.deretract_speed = num("deretraction_speed", 0.0) or s.retract_speed
-    s.travel_speed = num("travel_speed", s.travel_speed)
-    # Orca's travel_speed_z 0 means as fast as the machine allows (A1: 30 mm/s)
-    s.travel_speed_z = num("travel_speed_z", 0.0) or min(s.travel_speed, num("machine_max_speed_z", 12.0))
-    s.travel_lift = max([s.travel_lift] + values("z_hop"))
-    s.top_speed = num("top_surface_speed", s.top_speed)
-    s.iron_speed = num("ironing_speed", s.iron_speed)
-    s.z_offset = num("z_offset", 0.0)
-    s.printable_height = num("printable_height", 0.0)
-    s.firmware_retract = bool(flag("use_firmware_retraction"))
-    s.max_volumetric = num("filament_max_volumetric_speed", 0.0)
+    nozzles = Nozzles(get, exported=True)
     for key in ("support_filament", "support_interface_filament"):
         v = values(key)
         if v:
             setattr(s, key, int(v[0]))
-    flow = values("filament_flow_ratio") or values("extrusion_multiplier")
-    deret = [d or r for d, r in zip(values("deretraction_speed"), values("retraction_speed"))]
-    for key, vals in (("filament_diameter", values("filament_diameter")), ("flow_ratio", flow),
-                      ("retract_length", values("retraction_length")), ("retract_speed", values("retraction_speed")),
-                      ("retract_min_travel", values("retraction_minimum_travel")),
-                      ("deretract_speed", deret), ("max_volumetric", values("filament_max_volumetric_speed"))):
-        if len(vals) > 1:
+    s.z_offset = num("z_offset", 0.0)
+    s.printable_height = num("printable_height", 0.0)
+    s.firmware_retract = bool(flag("use_firmware_retraction"))
+    zmax = num("machine_max_speed_z", 12.0)
+    flow = "filament_flow_ratio" if values("filament_flow_ratio") else "extrusion_multiplier"
+
+    def of_filament(key, default):
+        vals = values(key)
+        return lambda t: vals[t if t < len(vals) else -1] if vals else default
+
+    def of_nozzle(key, default, override=False):  # the nozzle's, or the filament's own (Orca's filament overrides)
+        return lambda t: nozzles.value(key, t, default, override)
+
+    r_speed = of_nozzle("retraction_speed", s.retract_speed, True)
+    de_speed = of_nozzle("deretraction_speed", 0.0, True)
+    travel = of_nozzle("travel_speed", s.travel_speed)
+    travel_z = of_nozzle("travel_speed_z", 0.0)
+    lift = s.travel_lift
+    per = {
+        "filament_diameter": of_filament("filament_diameter", s.filament_diameter),
+        "flow_ratio": of_filament(flow, s.flow_ratio),
+        "max_volumetric": of_filament("filament_max_volumetric_speed", 0.0),
+        "retract_length": of_nozzle("retraction_length", s.retract_length, True),
+        "retract_speed": r_speed,
+        "deretract_speed": lambda t: de_speed(t) or r_speed(t),
+        "retract_min_travel": of_nozzle("retraction_minimum_travel", s.retract_min_travel, True),
+        "travel_speed": travel,
+        # Orca's travel_speed_z 0 means as fast as the machine allows (A1: 30 mm/s)
+        "travel_speed_z": lambda t: travel_z(t) or min(travel(t), zmax),
+        "travel_lift": lambda t: max(lift, of_nozzle("z_hop", 0.0, True)(t)),
+        "top_speed": of_nozzle("top_surface_speed", s.top_speed),
+        "iron_speed": of_nozzle("ironing_speed", s.iron_speed),
+    }
+    n = max(len(values("filament_diameter")), len(values(flow)), len(values("filament_max_volumetric_speed")),
+            nozzles.count if nozzles.toolchanger else 0, 0 if nozzles.known else len(values("retraction_length")), 1)
+    for key, of in per.items():
+        vals = [of(t) for t in range(n)]
+        setattr(s, key, vals[0])
+        if any(v != vals[0] for v in vals):
             s.per_tool[key] = vals
+    s.travel_lift = max(per["travel_lift"](t) for t in range(n))  # the highest: lifts cross every filament's paths
+    s.per_tool.pop("travel_lift", None)
     printer = f"{get('printer_model') or ''} {get('printer_settings_id') or ''}".lower()
     s.bbl_tags = "bambu" in printer or str(get("gcode_flavor") or "").lower() == "bbl"
+    # (Bambu's two nozzles: T<n> is the filament there, not the nozzle)
+    s.tool_heaters = not s.bbl_tags and nozzles.toolchanger
+    s.change_moves_after = s.tool_heaters and moves_after_tool(get("change_filament_gcode"))
     rel = flag("use_relative_e_distances")
     if rel is not None:
         s.relative_e = rel
@@ -11208,6 +11382,329 @@ def limit(z0, dz, floor, up) -> tuple[np.ndarray, np.ndarray]:
     over = np.maximum(floor - (z0 + dz), 0.0)
     raised = np.minimum(z0 + dz + over, np.maximum(z0 + up, z0 + dz))  # never past the largest shift
     return raised - z0, over
+'''[1:]
+
+
+# ===== nonplanar_orca/gcode/toolchanger.py ==========================================================
+_SOURCES['nonplanar_orca.gcode.toolchanger'] = r'''
+"""Tool changes the plugin adds on printers with a tool per filament (Snapmaker U1, Prusa XL, IDEX).
+
+Support printed in another filament than the one loaded, in a layer where Orca has no section in it (an interface
+against tilted layers or a curved bottom), needs a change there and back. Orca's own change to that tool is copied:
+its lines from the retraction before ``T<n>`` to its next move, lifted over everything printed.
+
+A docked tool keeps its filament pulled back (Orca's toolchange retraction) and Orca pushes it back when it thinks it
+is due. The plugin's use of a tool in between is settled at the end (``settle``), from the E moves really written.
+The tool's first plastic goes on the prime tower where there is one: Orca's lines for that change, a layer over the
+tower, or only a thin wipe on its top where Orca still prints there."""
+
+from __future__ import annotations
+
+import math
+import re
+
+import numpy as np
+
+from .scan import fmt
+
+_E = re.compile(r"\bE\s*([-+]?\d*\.?\d+)")
+_AXES = re.compile(r"([XYZ])\s*([-+]?\d*\.?\d+)")
+_HEAT = re.compile(r"^M10[49]\b(.*)$", re.I)
+_MOVES = ("G0", "G1", "G2", "G3")
+#: where Orca's change ends if no move does: its next object, feature or tower part
+_NEXT = ("; printing object", "; CP TOOLCHANGE WIPE", "; CP_TOOLCHANGE_WIPE", "; WIPE_TOWER", ";TYPE:", "; FEATURE:")
+#: lines of a change that belong to its place in Orca's file
+_ONCE = ("M73", "SET_PRINT_STATS_INFO", "EXCLUDE_OBJECT", "TIMELAPSE", "M486", "M624", "M625")
+
+
+def moves_after_tool(template: str | None) -> bool:
+    """The printer's change G-code moves the nozzle sideways after its tool command (docking written out as G-code): the
+    end of a change can't be told from Orca's next move then."""
+    t = str(template or "").replace("\\n", "\n")
+    tools = [m.end() for m in re.finditer(r"(?m)^\W*T\s*(?:\d|\[|\{|\"\s*\+)", t)]
+    return bool(tools) and re.search(r"(?m)^\W*G[0-3]\b[^;\n]*[XY]", t[tools[-1]:]) is not None
+
+
+def _axes(code: str) -> dict:
+    return {k: float(v) for k, v in _AXES.findall(code)}
+
+
+class ToolChanges:
+    IN, OUT = "; non-planar: [own tool change", "; non-planar: own tool change]"  # (taken out by ``settle``)
+    LEAVE = "; non-planar: pulled back for the change: "
+    WIPE_MM3 = 10.0  # plastic of a wipe on the tower's top
+    WIPE_GAP = 0.05  # mm over it
+    WIPES = 2  # per tool and tower layer (Orca prints its next one over them)
+
+    def __init__(self, rw):
+        self.rw, lines = rw, rw.lines
+        self.first = next((i for i, ln in enumerate(lines) if ln.startswith("; printing object")), len(lines))
+        self.start_tool = rw._tool_line[self.first] if self.first < len(lines) else 0
+        self.blocks: dict = {}  # (from, to) -> (how good a copy, lines)
+        self.length: dict[int, float] = {}  # tool -> how far Orca pulls its filament back before it is docked
+        self.heats: list = []  # (line, tool, temperature) as Orca sets them
+        self.wipes: dict = {}
+        self._read()
+
+    # ------------------------------------------------------------------ Orca's file
+    def _read(self) -> None:
+        rw, lines, tools = self.rw, self.rw.lines, self.rw._tool_line
+        debt: dict[int, float] = {}
+        early = rw.ann[self.first].layer + 1 if self.first < len(lines) else 0  # (the first two layers')
+        for i, raw in enumerate(lines):
+            code = raw.split(";", 1)[0].strip()
+            if not code:
+                continue
+            h = _HEAT.match(code)
+            if h:
+                sv, tv = (re.search(rf"\b{c}\s*(\d+\.?\d*)", h.group(1), re.I) for c in "ST")
+                if sv:
+                    self.heats.append((i, int(float(tv.group(1))) if tv else tools[i], float(sv.group(1))))
+                continue
+            if i <= self.first:
+                continue
+            if code[:2] in _MOVES:
+                e = _E.search(code)
+                if e:
+                    t, v = tools[i], float(e.group(1))
+                    debt[t] = max(debt.get(t, 0.0) - v, 0.0)
+            elif tools[i] != tools[i - 1]:
+                frm, to = tools[i - 1], tools[i]
+                self.length[frm] = max(self.length.get(frm, 0.0), debt.get(frm, 0.0))
+                b, body = self._block(i, to)
+                rank = (rw.ann[i].layer <= early, len(body), -i)
+                if (frm, to) not in self.blocks or rank < self.blocks[(frm, to)][0]:
+                    self.blocks[(frm, to)] = (rank, body)
+                    rw._tower_src[(frm, to)] = rw._tower_section(i, b + 1)
+
+    def _block(self, at: int, to: int) -> tuple[int, list[str]]:
+        """Orca's change with its tool command at line ``at``: (its last line, what a copy needs of it)."""
+        lines = self.rw.lines
+        a = at
+        while a - 1 > max(self.first, at - 150):
+            s = lines[a - 1].strip()
+            if s.startswith(_NEXT) or s[:2] in _MOVES and _E.search(s.split(";", 1)[0]):
+                break  # (Orca's retraction, or what it printed last)
+            a -= 1
+        body, relative, b = [], False, at
+        for i in range(a, min(at + 80, len(lines))):
+            s = lines[i].strip()
+            code = s.split(";", 1)[0].strip()
+            head = code.split(None, 1)[0].upper() if code else ""
+            w = _axes(code) if head in _MOVES else {}
+            if i > at and (s.startswith(_NEXT) or not relative and ("X" in w or "Y" in w)):
+                break
+            b = i
+            if not code or head.startswith(_ONCE):
+                continue
+            if head in ("G90", "G91"):
+                relative = head == "G91"
+            if not relative and "Z" in w and ("X" in w or "Y" in w):
+                continue  # Orca's spiral lift, around where it was
+            h = _HEAT.match(code)
+            if h:
+                t = re.search(r"\bT\s*(\d+)", h.group(1), re.I)
+                if (int(t.group(1)) if t else to if i > at else -1) != to:
+                    continue  # the other tool's standby: it is back in a moment
+            body.append(code)
+        return b, body
+
+    def _copy(self, frm: int, to: int) -> list[str] | None:
+        got = self.blocks.get((frm, to)) or min((v for (_f, t), v in self.blocks.items() if t == to),
+                                                key=lambda v: v[0], default=None)
+        return got[1] if got else None
+
+    def _heat(self, tool: int) -> tuple[float | None, float]:
+        """(the temperature Orca has ``tool`` at by now, None: not set yet; the one it prints with)."""
+        now, prints = None, 0.0
+        for li, t, s in self.heats:
+            if t == tool:
+                if li < self.rw.li:
+                    now = s
+                elif prints > 0:
+                    break
+                if s >= 150:
+                    prints = s
+        return now, prints
+
+    # ------------------------------------------------------------------ the plugin's changes
+    def run(self, out: list[str], group, t: int, tool: int, off, lz: float, z_shift: float, layer: int) -> bool:
+        """Print ``group`` with tool ``t`` and go back to ``tool``; False when Orca's file has no change to copy."""
+        rw = self.rw
+        st, s = rw.st, rw.s
+        if self._copy(tool, t) is None or self._copy(t, tool) is None or not st.relative_e or s.firmware_retract:
+            return False
+        tz = rw._tower_heights(t, tool)
+        held = rw.temps.held.get(tool, 0.0)
+        was, _prints = self._heat(t)
+        out.append(self.IN)
+        self._change(out, tool, t, tz[0] if tz else None)
+        s.use_tool(t)
+        rw._emit(out, rw._shells(group, off, lz, z_shift, layer, back=False, loaded=False), fix=False)
+        self._change(out, t, tool, tz[1] if tz else None)
+        s.use_tool(tool)
+        out.append(self.OUT)
+        if was is not None:
+            out.append(f"M104 S{was:.0f} T{t} ; non-planar: that tool as Orca had it")
+        if held:  # over an overhang: this nozzle as cool as before the change
+            rw.temps.held[tool] = 0.0
+            out += rw.temps.hold(tool, held)
+        rw.bump("filament_changes_added", 2)
+        if tz:
+            rw.tower_top = max(rw.tower_top, *tz)
+            rw.bump("tower_layers_added", 1 if tz[0] == tz[1] else 2)
+        fan = rw._fan_now or rw._fan
+        if fan is not None:
+            out.append(fan + " ; non-planar: the fan as before the change")
+        return True
+
+    def _change(self, out: list[str], frm: int, to: int, tower_z: float | None) -> None:
+        rw = self.rw
+        st, s = rw.st, rw.s
+        rw.raised._flush()
+        top = max(float(np.max(rw.raised.h)) if rw.raised.h is not None else 0.0, st.z)
+        high = top + max(s.travel_lift, 2.0)
+        if s.printable_height > 0:
+            high = max(min(high, s.printable_height), top + 0.2)
+        body = self._copy(frm, to)
+        out += [f"; non-planar: filament change to T{to}, copied from Orca's, for support in that filament",
+                f"{self.LEAVE}{fmt(self.length.get(frm) or s.retract_length, 5)}"]
+        lines, relative = [rw._zmove(high, "over everything printed, for the tool change")], False
+        for code in body:
+            head = code.split(None, 1)[0].upper()
+            if head in ("G90", "G91"):
+                relative = head == "G91"
+            w = _axes(code) if head in _MOVES and not relative else {}
+            if "Z" in w and w["Z"] < high:
+                code = re.sub(r"(Z\s*)[-+]?\d*\.?\d+", lambda q: q.group(1) + fmt(high), code, count=1)
+            lines.append(code)
+        now, prints = self._heat(to)
+        if prints > 0 and not any(c.upper().startswith("M109") for c in body) and (now is None or now < prints - 5):
+            lines.append(f"M109 S{prints:.0f} T{to} ; non-planar: heated for printing")  # (Orca had it parked)
+        # the printer has moved the nozzle to its dock and back: the plugin says where it is
+        lines += ["G90", rw._zmove(high)]
+        rw._emit(out, lines, fix=False)
+        st.real_z = high
+        if not self._on_tower(out, frm, to, tower_z, high):
+            rw._emit(out, [f"G1 X{fmt(st.x)} Y{fmt(st.y)} F{fmt(s.travel_speed * 60, 0)}"], fix=False)
+        out.append(f"; non-planar: end of filament change to T{to}")
+
+    def _on_tower(self, out: list[str], frm: int, to: int, tower_z: float | None, high: float) -> bool:
+        """The tool's first plastic, on the prime tower; False without a tower the head can reach."""
+        rw = self.rw
+        st, s = rw.st, rw.s
+        src = rw._tower_src.get((frm, to)) or next((v for (_f, t), v in rw._tower_src.items() if t == to and v), None)
+        if src is None or not s.tower_prime or not math.isfinite(rw.tower_top):
+            return False
+        sec, z0, box, width = src
+        share, h = 1.0, rw._tower_layer()
+        if tower_z is None:  # Orca prints there later: a thin wipe only, on the tower's top
+            key = (to, round(rw.tower_top, 3))
+            z = rw.tower_top + self.WIPE_GAP
+            if self.wipes.get(key, 0) >= self.WIPES or not rw._head_clear(box, z):
+                return False
+            total = sum(float(e.group(1)) for ln in sec for e in [_E.search(ln.split(";", 1)[0])]
+                        if e and re.search(r"[XY]", ln.split(";", 1)[0]) and float(e.group(1)) > 0) * s.filament_area
+            if total <= 0:
+                return False
+            self.wipes[key] = self.wipes.get(key, 0) + 1
+            share, tower_z, h = min(self.WIPE_MM3 / total, 1.0), z, self.WIPE_GAP
+            rw.bump("tower_wipes")
+        lines = [f"; non-planar: Orca's prime tower lines for this change, {'a layer over' if share == 1.0 else 'a thin wipe on'}"
+                 f" the tower ({fmt(tower_z)})",
+                 *(["; FEATURE: Prime tower", f"; LINE_WIDTH: {fmt(width)}", f"; LAYER_HEIGHT: {fmt(h)}"] if s.bbl_tags else
+                   [";TYPE:Prime tower", f";WIDTH:{fmt(width)}", f";HEIGHT:{fmt(h)}"])]
+        x = y = None
+        cur = high
+        for ln in sec:
+            code = ln.split(";", 1)[0].strip()
+            head = code.split(None, 1)[0].upper() if code else ""
+            if head not in _MOVES:
+                if code and not head.startswith(_ONCE) and head != "M220":
+                    lines.append(code)
+                continue
+            w, e = _axes(code), _E.search(code)
+            goal = cur
+            if "Z" in w:  # the tower's layer and the hops over it go up with it; a higher lift goes over the print
+                goal = w["Z"] - z0 + tower_z if w["Z"] <= z0 + 0.6 else max(w["Z"] - z0 + tower_z, high)
+                code = re.sub(r"\s*Z\s*[-+]?\d*\.?\d+", "", code, count=1).strip()
+            moves = "X" in w or "Y" in w
+            if e and not moves and x is None:
+                continue  # Orca's push back: ``settle`` knows how much is due
+            if moves:
+                if e and float(e.group(1)) > 0 and cur > tower_z + 0.6:
+                    lines.append(rw._zmove(tower_z))
+                    cur = goal = tower_z
+                if e and float(e.group(1)) > 0 and share < 1.0:
+                    code = f"{code[:e.start(1)]}{fmt(float(e.group(1)) * share, 5)}{code[e.end(1):]}"
+                x, y = w.get("X", x), w.get("Y", y)
+            if len(code) > 2:
+                lines.append(code)
+            if abs(goal - cur) > 1e-6 and x is not None:  # (down only once it is over the tower)
+                lines.append(rw._zmove(goal))
+                cur = goal
+        rw._emit(out, lines, fix=False)
+        st.x, st.y, st.real_z = x if x is not None else st.x, y if y is not None else st.y, cur
+        return True
+
+    # ------------------------------------------------------------------ each tool's filament
+    def settle(self, out: list[str]) -> None:
+        """Write the plugin's retractions before its changes, and push a tool's filament back at its next line that
+        prints, by as much as it is pulled back more than Orca thinks (or by all of it, in the plugin's own part).
+        Orca's own push after a change waits for that line too where the travel before it was left out (it dripped
+        wherever the printer had left the tool)."""
+        rw = self.rw
+        if not rw.st.relative_e or rw.s.firmware_retract:
+            return
+        res, seen, owed, inside, cur, on, docked = [], {}, {}, False, self.start_tool, False, False
+        back = f"F{fmt(rw.s.deretract_speed * 60, 0)}"
+        for ln in out:
+            if ln == self.IN or ln == self.OUT:
+                inside = ln == self.IN
+                continue
+            if ln.startswith(self.LEAVE):
+                want = float(ln[len(self.LEAVE):])
+                due = want - seen.get(cur, 0.0) - owed.get(cur, 0.0)
+                if due > 1e-4:
+                    res.append(f"G1 E-{fmt(due, 5)} F{fmt(rw.s.retract_speed * 60, 0)} ; non-planar: pulled back for the change")
+                    owed[cur] = owed.get(cur, 0.0) + due
+                continue
+            on = on or ln.startswith("; printing object")
+            code = ln.split(";", 1)[0].strip()
+            if on and code[:2] in _MOVES:
+                e = _E.search(code)
+                if docked and re.search(r"[XY]", code):
+                    docked = False
+                if docked and not inside and e and float(e.group(1)) > 0:
+                    v = min(float(e.group(1)), seen.get(cur, 0.0))
+                    seen[cur], owed[cur] = seen.get(cur, 0.0) - v, owed.get(cur, 0.0) + v
+                    continue
+                if e:
+                    v, was, more = float(e.group(1)), seen.get(cur, 0.0), owed.get(cur, 0.0)
+                    xy = re.search(r"[XY]", code)
+                    if v > 0 and xy:
+                        due = was + more if inside else more
+                        if due > 1e-4:
+                            res.append(f"G1 E{fmt(due, 5)} {back} ; non-planar: back after the filament change")
+                            more -= due
+                    elif v < 0 and not xy and not inside and more > 1e-4:  # Orca pulls it back: it is already
+                        done = min(-v, more)
+                        seen[cur], owed[cur] = was - v, more - done
+                        if -v - done > 1e-4:
+                            res.append(f"{ln[:e.start(1)]}{fmt(v + done, 5)}{ln[e.end(1):]}")
+                        continue
+                    if inside:
+                        more = max(was + more - v, 0.0) - was
+                    else:
+                        was = max(was - v, 0.0)
+                    seen[cur], owed[cur] = was, more
+            elif code[:1] == "T":
+                m = rw._TOOL.match(code)
+                if m:
+                    docked = docked or on and int(m.group(1)) != cur
+                    cur = int(m.group(1))
+            res.append(ln)
+        out[:] = res
 '''[1:]
 
 
@@ -14444,6 +14941,201 @@ def page_message(data) -> dict | None:
 '''[1:]
 
 
+# ===== nonplanar_orca/nozzles.py ====================================================================
+_SOURCES['nonplanar_orca.nozzles'] = r'''
+"""Filaments, the nozzles that print them, and each one's own values in Orca's settings lists.
+
+Orca keeps printer and process settings (retraction, speeds, nozzle size) as one value per nozzle, and filament
+settings as one per filament. On a toolchanger filament n prints with nozzle n; on a printer whose nozzles share
+filaments (H2D) ``filament_map`` says which, but only once Orca has sliced: while slicing it still reads all 1, and
+Orca sizes its own lines by the filament's number then, as here."""
+
+from __future__ import annotations
+
+import re
+
+#: a region's filament per feature, as Orca 2.5.3 names it on the region, then older names
+FEATURE_KEYS = {
+    "wall": ("outer_wall_filament_id", "wall_filament", "extruder"),
+    "top": ("top_surface_filament_id", "solid_infill_filament_id", "solid_infill_filament"),
+    "bottom": ("bottom_surface_filament_id", "solid_infill_filament_id", "solid_infill_filament"),
+    "solid": ("internal_solid_filament_id", "solid_infill_filament_id", "solid_infill_filament"),
+    "sparse": ("sparse_infill_filament_id", "sparse_infill_filament"),
+}
+
+
+def numbers(value) -> list[float | None]:
+    """An Orca list as numbers ("0.4,nil,0.6" -> [0.4, None, 0.6]); [] when it isn't one."""
+    if value is None or str(value).strip() == "":
+        return []
+    out: list[float | None] = []
+    for p in re.split(r"[,;]", str(value)):
+        p = p.strip().strip('"').rstrip("%")
+        if not p:
+            continue
+        if p.lower() == "nil":
+            out.append(None)
+            continue
+        try:
+            out.append(float(p))
+        except ValueError:
+            return []
+    return out
+
+
+def as_filament(v) -> int:
+    """A filament number (1-based) from a setting; 0 when it can't be read or is Default."""
+    if isinstance(v, (list, tuple)):
+        v = v[0] if v else None
+    try:
+        f = int(str(v).strip().strip("'\""))
+    except (TypeError, ValueError):
+        return 0
+    return f if f >= 1 else 0
+
+
+def _flag(v) -> bool:
+    return str(v or "0").strip().lower() in ("1", "true")
+
+
+class Nozzles:
+    """The printer's nozzles. ``exported``: Orca has sliced, so its ``filament_map`` can be trusted."""
+
+    def __init__(self, get, exported: bool = False):
+        self.get = get
+        self.diameters = [d for d in numbers(get("nozzle_diameter")) if d]
+        self.known = bool(self.diameters)  # not: a config without the nozzles, its lists taken per filament
+        self.diameters = self.diameters or [0.4]
+        self.count = len(self.diameters)
+        #: every filament has its own nozzle and heater (Snapmaker U1, Prusa XL, IDEX)
+        self.toolchanger = self.count > 1 and not _flag(get("single_extruder_multi_material"))
+        m = numbers(get("filament_map")) if exported and not self.toolchanger else []
+        self.map = [int(v) - 1 if v and 1 <= v <= self.count else 0 for v in m]
+
+    def of(self, filament: int) -> int:
+        """The nozzle (0-based) that prints ``filament`` (0-based, the G-code's T number)."""
+        f = max(int(filament or 0), 0)
+        if self.count < 2:
+            return 0
+        if f < len(self.map):
+            return self.map[f]
+        return f if f < self.count else 0  # as Orca reads past the end of a list: the first
+
+    def diameter(self, filament: int) -> float:
+        return self.diameters[self.of(filament)]
+
+    def value(self, key: str, filament: int, default: float = 0.0, override: bool = False) -> float:
+        """A printer or process setting for the nozzle that prints ``filament``; with ``override``, the filament's own
+        (``filament_<key>``) where it has one, as Orca retracts."""
+        if override:
+            own = numbers(self.get("filament_" + key))
+            f = max(int(filament or 0), 0)
+            if own and own[f if f < len(own) else 0] is not None:
+                return own[f if f < len(own) else 0]
+        vals = [v for v in numbers(self.get(key)) if v is not None]
+        if not vals:
+            return default
+        if not self.known:
+            return vals[min(max(int(filament or 0), 0), len(vals) - 1)]
+        n = self.of(filament)
+        return vals[n if n < len(vals) else 0]
+
+
+# ------------------------------------------------------------------ while slicing: an object's own regions
+def region_filament(region, feature: str = "wall") -> int:
+    """The filament (1-based) a layer region prints ``feature`` in, 0 when it can't be read."""
+    getters = []
+    try:
+        getters.append(region.region().config_value)
+    except Exception:
+        pass
+    getters.append(getattr(region, "config_value", None))
+    keys = FEATURE_KEYS.get(feature, ()) + (FEATURE_KEYS["wall"] if feature != "wall" else ())
+    for get in getters:
+        if get is None:
+            continue
+        for key in keys:
+            try:
+                f = as_filament(get(key))
+            except Exception:
+                f = 0
+            if f:
+                return f
+    return 0
+
+
+def main_region(layers):
+    """The object's region with the most material (Orca keeps every region on every layer), or None."""
+    if not layers:
+        return None
+    first = layers[0].regions()
+    if len(first) < 2:
+        return first[0] if first else None
+    step = max(1, len(layers) // 24)
+    area = [0.0] * len(first)
+    for layer in layers[::step]:
+        for k, r in enumerate(layer.regions()):
+            if k < len(area):
+                area[k] += sum(abs(float(s.area())) for s in r.slices.surfaces)
+    return first[max(range(len(area)), key=lambda k: area[k])]
+
+
+def object_filaments(layers) -> set[int]:
+    """Every filament (1-based) the object's regions in use print any feature with."""
+    used = set()
+    if not layers:
+        return used
+    n = len(layers[0].regions())
+    for k in range(n):
+        if n > 1 and all(L.regions()[k].slices.empty() for L in layers):
+            continue
+        used |= {region_filament(layers[0].regions()[k], f) for f in FEATURE_KEYS}
+    used.discard(0)
+    return used
+
+
+def feature_getter(get, region, feature: str = "wall", filament: int | None = None):
+    """``get`` answering for what prints ``feature`` in ``region``: the region's own settings first (line widths set on
+    a part or a modifier), and of a list per nozzle the value of the nozzle that prints it. ``filament`` (1-based):
+    that filament instead of the feature's (support)."""
+    nozzles = Nozzles(get)
+    f = filament if filament else (region_filament(region, feature) if region is not None else 0)
+    try:
+        own = region.region().config_value if region is not None else None
+    except Exception:
+        own = None
+
+    def ask(key):
+        v = None
+        if own is not None:
+            try:
+                v = own(key)
+            except Exception:
+                v = None
+        if v is None or str(v).strip() == "":
+            v = get(key)
+        if nozzles.count < 2:
+            return v
+        if key == "nozzle_diameter":
+            return str(nozzles.diameter(max(f - 1, 0)))
+        parts = str(v).split(",") if v is not None else []
+        if len(parts) == nozzles.count and not key.startswith("filament_"):
+            return parts[nozzles.of(max(f - 1, 0))]
+        return v
+
+    ask.filament = f
+    ask.nozzle = nozzles.diameter(max(f - 1, 0))
+    return ask
+
+
+def nozzle_range(get, layers) -> tuple[float, float]:
+    """The smallest and the largest nozzle the object prints with."""
+    nozzles = Nozzles(get)
+    d = [nozzles.diameter(f - 1) for f in object_filaments(layers)] or [nozzles.diameters[0]]
+    return min(d), max(d)
+'''[1:]
+
+
 # ===== nonplanar_orca/overhangs.py ==================================================================
 _SOURCES['nonplanar_orca.overhangs'] = r'''
 """Overhangs: print overhangs too wide for flat layers as arcs or waves (the Overhangs mode).
@@ -16055,6 +16747,7 @@ import shapely
 from .geometry.mesh import as_multipolygon
 from .geometry.paths import mask_to_polygons
 from .geometry.raster import Grid
+from .nozzles import region_filament
 
 
 def split_by_regions(geom, phi: float, fld, snap: list, tops, nreg: int, res: float = 0.3) -> list:
@@ -16153,42 +16846,6 @@ def split_by_regions(geom, phi: float, fld, snap: list, tops, nreg: int, res: fl
 
 
 # ------------------------------------------------------------ a filament per cut part
-#: a region's filament as Orca 2.5.3 names it on the region (strings: '2'); older names after it
-_FILAMENT_KEYS = ("outer_wall_filament_id", "wall_filament", "extruder")
-
-
-def _as_filament(v) -> int:
-    if isinstance(v, (list, tuple)):
-        v = v[0] if v else None
-    try:
-        f = int(str(v).strip().strip("'\""))
-    except (TypeError, ValueError):
-        return 0
-    return f if f >= 1 else 0
-
-
-def region_filament(region) -> int:
-    """The filament (1-based) a layer region prints in, 0 when it can't be read."""
-    getters = []
-    try:
-        pr = region.region()
-        getters.append(pr.config_value)
-    except Exception:
-        pass
-    getters.append(getattr(region, "config_value", None))
-    for get in getters:
-        if get is None:
-            continue
-        for key in _FILAMENT_KEYS:
-            try:
-                f = _as_filament(get(key))
-            except Exception:
-                f = 0
-            if f:
-                return f
-    return 0
-
-
 def filament_regions(layer) -> dict[int, int]:
     """filament -> the first of the layer's regions printing in it (Orca keeps every region on every layer)."""
     out: dict[int, int] = {}
@@ -17681,6 +18338,7 @@ class Shell:
     speed: float | None = None  # mm/s; None: the role's default
     kind: str = ""  # what it is, written as a comment
     tool: int | None = None  # the filament Orca printed it with (None: whatever is loaded at the end of the layer)
+    in_order: bool = False  # printed only after what comes before it (a curved bottom on its interface)
     inside: bool = False  # inside the part, nothing to mark: line to line straight across, as Orca does in a layer
     fan: int = -1  # the part fan (%) while it prints (-1: as Orca has it)
     travel_speed: float = 0.0  # mm/s of the travels between its paths (0: Orca's travel speed)
@@ -17702,6 +18360,236 @@ class Shell:
     @property
     def is_curved_overhang(self) -> bool:
         return self.kind.startswith("curved overhang")
+'''[1:]
+
+
+# ===== nonplanar_orca/toolplan.py ===================================================================
+_SOURCES['nonplanar_orca.toolplan'] = r'''
+"""Which filament prints each toolpath the plugin adds, and how Orca is made to load it there.
+
+Orca changes filament (tool, nozzle) in a layer only when something of the object prints in it there. The layers
+beside the curved top shells are cut away, so a top surface in its own filament, or a top in two colours, had no
+change to go with. The plugin leaves Orca a small patch of top surface in each filament the shells need
+(``Carrier``), in the area cut away: Orca plans the change itself, with its prime tower, purge, heating and ooze
+handling, on any printer. The rewrite leaves the patch out and prints the shells there."""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, replace
+
+import numpy as np
+import shapely
+
+from .nozzles import object_filaments, region_filament
+
+PATCH = 3.0  # mm: a carrier's side
+PATCH_MIN = 1.2  # narrower and Orca may print nothing in it
+SHORT_RUN = 1.0  # mm of a line in another filament than both sides: not worth a colour
+
+
+@dataclass
+class Carrier:
+    layer: int
+    region: int
+    tool: int  # 0-based
+    area: object  # shapely, object frame
+
+
+def filaments_in_print(layers, get) -> set[int]:
+    """Every filament (1-based) the object prints with, its supports too."""
+    used = object_filaments(layers)
+    if str(get("enable_support") or "0").strip().lower() in ("1", "true"):
+        for key in ("support_filament", "support_interface_filament"):
+            try:
+                f = int(float(str(get(key) or 0)))
+            except ValueError:
+                f = 0
+            if f > 0:
+                used.add(f)
+    return used
+
+
+def _regions_in_use(layers) -> list[int]:
+    n = len(layers[0].regions())
+    return [k for k in range(n) if n == 1 or any(not L.regions()[k].slices.empty() for L in layers)]
+
+
+def _label_cells(grid, mask, Z, snap, tops, nreg: int) -> np.ndarray:
+    """The region (index) that holds each cell of ``mask`` in Orca's flat slices at height ``Z`` there; cells no
+    region holds (the slices' edge) take their neighbour's. -1 outside the mask."""
+    lab = np.full(grid.shape, -2, dtype=np.int64)
+    lab[mask] = -1
+    X, Y = grid.centers()
+    xs, ys, zs = X[mask], Y[mask], Z[mask]
+    layer = np.clip(np.searchsorted(tops, zs, side="left"), 0, len(tops) - 1)
+    got = np.full(len(xs), -1, dtype=np.int64)
+    for li in np.unique(layer):
+        sel = np.nonzero(layer == li)[0]
+        for r, g in enumerate(snap[li][:nreg]):
+            if g is None or not len(sel):
+                continue
+            hit = shapely.contains_xy(g, xs[sel], ys[sel])
+            got[sel[hit]] = r
+            sel = sel[~hit]
+    lab[mask] = got
+    for _ in range(max(grid.shape)):
+        todo = lab == -1
+        if not todo.any() or not (lab >= 0).any():
+            break
+        P = np.pad(lab, 1, constant_values=-2)
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            nb = P[1 + dy:1 + dy + lab.shape[0], 1 + dx:1 + dx + lab.shape[1]]
+            fill = todo & (nb >= 0)
+            lab = np.where(fill, nb, lab)
+            todo &= ~fill
+    # the paths' ends lie a little past the cells
+    for _ in range(4):
+        out = lab == -2
+        P = np.pad(lab, 1, constant_values=-2)
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            nb = P[1 + dy:1 + dy + lab.shape[0], 1 + dx:1 + dx + lab.shape[1]]
+            fill = out & (nb >= 0)
+            lab = np.where(fill, nb, lab)
+            out &= ~fill
+    return np.maximum(lab, -1)
+
+
+def _runs(tool: np.ndarray, seg: np.ndarray) -> list[tuple[int, int, int]]:
+    """(first segment, one past the last, tool) of a path whose segments print in ``tool``; a run shorter than
+    SHORT_RUN goes with the one before it (the first with the one after)."""
+    cut = np.nonzero(np.diff(tool))[0] + 1
+    b = [0, *cut.tolist(), len(tool)]
+    runs = [[i, j, int(tool[i])] for i, j in zip(b[:-1], b[1:])]
+    k = 0
+    while len(runs) > 1 and k < len(runs):
+        i, j, _t = runs[k]
+        if float(seg[i:j].sum()) >= SHORT_RUN:
+            k += 1
+            continue
+        if k:
+            runs[k - 1][1] = j
+        else:
+            runs[1][0] = i
+        del runs[k]
+        k = max(k - 1, 0)
+        while k + 1 < len(runs) and runs[k][2] == runs[k + 1][2]:
+            runs[k][1] = runs[k + 1][1]
+            del runs[k + 1]
+    return [tuple(r) for r in runs]
+
+
+def split_shells(shells: list, tool_of) -> list:
+    """Each shell as one shell per filament: its paths cut where ``tool_of`` (x, y -> 0-based filament) changes."""
+    out = []
+    for sh in shells:
+        by_tool: dict[int, list] = {}
+        for path in sh.paths:
+            p = np.asarray(path.points, dtype=float)
+            if len(p) < 2:
+                continue
+            mid = 0.5 * (p[1:, :2] + p[:-1, :2])
+            tool = np.asarray(tool_of(mid[:, 0], mid[:, 1]), dtype=np.int64)
+            runs = _runs(tool, np.hypot(*np.diff(p[:, :2], axis=0).T))
+            if len(runs) == 1:
+                by_tool.setdefault(runs[0][2], []).append(path)
+                continue
+            for i, j, t in runs:
+                by_tool.setdefault(t, []).append(replace(path, points=p[i:j + 1], flow=np.asarray(path.flow)[i:j],
+                                                         closed=False))
+        out += [replace(sh, paths=paths, tool=t) for t, paths in sorted(by_tool.items())]
+    return out
+
+
+def top_filaments(plan, layers, tops, snap, get, z_real=None) -> tuple[list[Carrier], int]:
+    """Give the curved top shells of ``plan`` their filaments (each point the top surface filament of the part, modifier
+    or colour it belongs to) and plan the carriers that make Orca load them. ``layers``: Orca's, before the plugin's
+    cuts; ``snap``: Orca's regions per layer (None: one); ``z_real``: the shells' real top per cell where the plan is
+    in layer space. Returns the carriers and how many filaments the tops print in (0: nothing to do)."""
+    if plan.empty or len(filaments_in_print(layers, get)) < 2:
+        return [], 0
+    regions = layers[0].regions()
+    fil = [region_filament(r, "top") for r in regions]
+    in_use = _regions_in_use(layers)
+    tops_in = sorted({fil[k] for k in in_use if fil[k]})
+    if not tops_in:
+        return [], 0
+    region_of = {}
+    for k in in_use:
+        if fil[k]:
+            region_of.setdefault(fil[k] - 1, k)
+    if len(tops_in) > 1 and snap is not None:
+        t = float(plan.shells[0].thickness)
+        Z = np.asarray(plan.H if z_real is None else z_real, dtype=float) - 0.6 * t
+        lab = _label_cells(plan.grid, plan.region & np.isfinite(Z), Z, snap, tops, len(regions))
+        first = in_use[0]
+        tool = np.array([max(f, fil[first], 1) - 1 if not f else f - 1 for f in fil])[np.where(lab >= 0, lab, first)]
+
+        def tool_of(x, y):
+            i, j = plan.grid.cell_of(x, y)
+            return tool[np.clip(j, 0, tool.shape[0] - 1), np.clip(i, 0, tool.shape[1] - 1)]
+
+        plan.shells[:] = split_shells(plan.shells, tool_of)
+    else:
+        for sh in plan.shells:
+            sh.tool = tops_in[0] - 1
+    need: dict[int, list[int]] = {}
+    for sh in plan.shells:
+        got = need.setdefault(sh.insert_after_layer, [])
+        if sh.tool not in got:
+            got.append(sh.tool)
+    carriers = []
+    for L, tools in sorted(need.items()):
+        for tool, area in zip(tools, patches(plan.layer_cuts.get(L), len(tools))):
+            carriers.append(Carrier(L, region_of[tool], tool, area))
+    return carriers, len({sh.tool for sh in plan.shells})
+
+
+def patches(free, n: int) -> list:
+    """``n`` patches side by side in the widest place of ``free``; [] where they don't fit."""
+    if free is None or free.is_empty or n < 1:
+        return []
+    circle = shapely.maximum_inscribed_circle(free, tolerance=0.1)  # a line: the middle to the nearest edge
+    r = float(circle.length)
+    (cx, cy) = circle.coords[0]
+    r -= 0.3  # clear of what prints around it
+    if r <= 0:
+        return []
+    h = min(PATCH, 2.0 * r / math.sqrt(2.0))
+    w = min(n * PATCH, 2.0 * math.sqrt(max(r * r - 0.25 * h * h, 0.0)))
+    if h < PATCH_MIN or w / n < PATCH_MIN:
+        return []
+    step = w / n
+    return [shapely.box(cx - 0.5 * w + k * step + 0.05, cy - 0.5 * h, cx - 0.5 * w + (k + 1) * step - 0.05, cy + 0.5 * h)
+            for k in range(n)]
+
+
+def shell_filaments(shells: list, layers, snap, get, at_layer=None, in_order: bool = False) -> None:
+    """Overhang lines and curved bottoms: each shell prints with the wall filament of the part, modifier or colour
+    most of it lies in (``at_layer``: shell -> the layer to look in; default the one it follows). ``in_order``: only
+    after the shells before it, whatever filament is loaded."""
+    if not shells or len(filaments_in_print(layers, get)) < 2:
+        return
+    regions = layers[0].regions()
+    in_use = _regions_in_use(layers)
+    fil = [region_filament(r, "wall") for r in regions]
+    for sh in shells:
+        if sh.tool is not None or sh.is_support:
+            continue
+        best = in_use[0] if in_use else 0
+        if snap is not None and len(in_use) > 1:
+            L = at_layer(sh) if at_layer is not None else sh.insert_after_layer
+            P = np.vstack([np.asarray(p.points, dtype=float)[:, :2] for p in sh.paths if len(p.points)] or [np.zeros((1, 2))])
+            P = P[::max(1, len(P) // 400)]
+            for LL in (L, L + 1, L - 1):  # the layer it hangs in, else the ones beside it
+                if not 0 <= LL < len(snap):
+                    continue
+                hits = [int(shapely.contains_xy(g, P[:, 0], P[:, 1]).sum()) if g is not None else 0 for g in snap[LL]]
+                if any(hits):
+                    best = max(range(len(hits)), key=lambda k: hits[k])
+                    break
+        if fil[best]:
+            sh.tool, sh.in_order = fil[best] - 1, in_order
 '''[1:]
 
 
