@@ -2,14 +2,89 @@
 
 Non-planar printing for **stock OrcaSlicer 2.5+**, as a slicing-pipeline plugin: no forked slicer.
 
-- **Curved tops**: top shells follow slopes and domes instead of a staircase.
-- **Tilted layers**: overhangs and leaning parts print in tilted layers; place cut planes with the *Cut planes* tool.
-- **Conical**, **spherical** and **conformal** layers for mushrooms, bells, domes and wavy tops.
-- **Helical**: seamless spiral walls, a single wall (as Orca's Spiral vase) or **woven walls** (every wall spirals).
-- **Overhangs**: wide overhangs without support, as **arcs**, **waves** or **curved layers**.
-- **Flat + extras**: waves, **curved bottoms** (with a curved support interface), **catenary bridges**.
-- **Z contouring** of the plugin's layers; Orca's own Z contouring works in them.
-- Every mode is checked against **your print head's measured clearance**.
+<p align="center">
+<img src="images/printing.gif" width="720" alt="Animation: a print head laying curved top layers on a wavy plate">
+</p>
+
+<p align="center">
+<a href="https://cloud.orcaslicer.com/app/plugins/plugin-hub/303b49b9-6419-4c2e-87d3-ff3f7a895732"><b>Plugin hub</b></a> ·
+<a href="#install"><b>Install</b></a> ·
+<a href="#quick-start"><b>Quick start</b></a> ·
+<a href="A1-GUIDE.txt"><b>A1 guide</b></a> ·
+<a href="test-kit/"><b>Test models</b></a> ·
+<a href="CHANGELOG.md"><b>Changelog</b></a>
+</p>
+
+## Same part, sliced twice
+
+Both pictures are OrcaSlicer's own preview of the same wavy plate.
+
+| Flat layers | Curved tops |
+|:---:|:---:|
+| <img src="images/flat-in-orca.jpg" alt="Orca preview of the flat slice: the top is made of small steps"> | <img src="images/curved-in-orca.jpg" alt="Orca preview with Curved tops: the lines follow the surface"> |
+| Steps on every slope | The last layers follow the surface |
+
+## The modes
+
+Real slices, played back with the layer slider of OrcaSlicer's preview.
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="images/curved-tops.gif" alt="Orca preview: flat layers, then curved shells following the wavy top"><br><b>Curved tops</b><br>The last layers follow slopes and domes instead of leaving steps.</td>
+<td width="50%" valign="top"><img src="images/tilted-layers.gif" alt="Orca preview: an upside-down L growing in tilted layers"><br><b>Tilted layers</b><br>Everything above a cut plane prints in layers that lean with the overhang.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="images/conical.gif" alt="Orca preview: a mushroom growing in cone-shaped layers"><br><b>Conical</b><br>Cone-shaped layers for mushrooms and flared rims.</td>
+<td width="50%" valign="top"><img src="images/spherical.gif" alt="Orca preview: a bell growing in bowl-shaped layers"><br><b>Spherical</b><br>Dome- or bowl-shaped layers for bells and lamp shades.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="images/conformal.gif" alt="Orca preview: 3DBenchy growing in bent layers"><br><b>Conformal</b><br>Layers slowly bend into the shape of the top.</td>
+<td width="50%" valign="top"><img src="images/helical.gif" alt="Orca preview: a vase growing as one spiral"><br><b>Helical</b><br>Walls that spiral up without a seam, single or woven.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="images/overhangs.gif" alt="Orca preview: arcs growing outward from a post into a round cap"><br><b>Overhangs</b><br>Wide overhangs without support, as arcs, waves or curved layers.</td>
+<td width="50%" valign="top"><img src="images/flat-extras.gif" alt="Orca preview: a block growing in wavy layers"><br><b>Flat + extras</b><br>Waves, curved bottoms and catenary bridges in a flat print.</td>
+</tr>
+</table>
+
+The plugin's layers can also be **Z contoured**, and Orca's own Z contouring works in them.
+These parts were sliced for an A1 **without** its part fan, ducts and silicone sock (about 44° of clearance). A stock A1
+clears about 9°: gentle curved tops and the extras. See [Measuring your print head](#measuring-your-print-head).
+
+## What changes in the G-code
+
+A normal slicer moves Z once per layer. Here Z moves along with every line of the curved shells (lines from the two
+files above):
+
+<table>
+<tr><th>Flat layers, all at Z 9.6</th><th>Curved tops</th></tr>
+<tr><td>
+
+```gcode
+G1 X151.007 Y127.608 E.0152
+G1 X152.333 Y127.005 E.04476
+G1 X152.764 Y126.877 E.01379
+G1 X152.783 Y127.392 E.01583
+```
+
+</td><td>
+
+```gcode
+G1 X128.61 Y127.078 Z8.002 E0.00709
+G1 X128.776 Y127.217 Z8.049 E0.00703
+G1 X128.977 Y127.592 Z7.942 E0.01385
+G1 X129.026 Y127.794 Z8.006 E0.00676
+```
+
+</td></tr>
+</table>
+
+The [G-code viewer](viewer/gcode-viewer.html) in this repository shows which moves leave their layer (orange). In the
+flat file none do, in the curved one 19,970:
+
+<img src="images/gcode-viewer.jpg" width="720" alt="The G-code viewer with the curved plate: 19,970 moves leave their layer, 29.9 percent">
+
+## Get it
 
 **Get it on OrcaSlicer's plugin hub: [Non-planar](https://cloud.orcaslicer.com/app/plugins/plugin-hub/303b49b9-6419-4c2e-87d3-ff3f7a895732)**, or install the file from this repository (below).
 
@@ -19,12 +94,6 @@ fan, settings per mode). Twenty-six **[test models](test-kit/)** come with the s
 > [!CAUTION]
 > Non-planar G-code moves the nozzle where a flat slicer never goes. This is experimental software: check
 > the G-code in a viewer (see [Checking the result](#checking-the-result)) and watch the first prints.
-
-Ideas from [PancakeSlicer](https://github.com/ZimengXiong/PancakeSlicer) (curved bottom shells, curved
-bridges, wave overhangs), Steven McCulloch's arc overhangs, Janis A. Andersons' wave overhangs and [Unlayered Slicer](https://github.com/Unlayered3D/Unlayered-Slicer) (tilted layers above cut planes,
-the print head measured as one clearance angle per side), both AGPL-3.0. The code here is our own; a line-by-line
-comparison with both found no copied code. The settings page and the Cut planes tool use OrcaSlicer's own section
-icons and colours (AGPL-3.0), so they look like Orca's panels.
 
 ## Install
 
@@ -76,11 +145,19 @@ go on at step 4. **Or by hand:**
 
 3. **Slice plate**. Warnings show in Orca's notification area: read them, they say what to change.
 
+**Overhangs, compared:** the same cap with tree supports and in the Overhangs mode.
+
+<img src="images/overhang-vs-supports.jpg" width="560" alt="With supports 4.3 g, 1.9 g of it support; Overhangs mode 2.7 g, no support">
+
 **Z contouring** (tilted, conical, spherical, conformal): *Contour these layers* moves top points to the real top
 within their layer; *Nozzle tip check* keeps the flat tip out of the line beside it (set *Nozzle tip diameter*,
 about 1 mm on Bambu nozzles). Orca's own Z contouring works in every mode.
 
 ## Measuring your print head
+
+<img src="images/print-head.gif" width="520" alt="Animation: the clearance cone of a stock A1 head, 9 degrees, and without part fan and ducts, 44 degrees">
+
+A stock A1 head, then the same head without its part fan, ducts and silicone sock.
 
 With the nozzle touching the bed, hold a straight edge against the nozzle tip and, on each side (+X right,
 −X left, +Y back, −Y front), find the steepest line that still clears the heater block, sock, fan duct or
@@ -107,6 +184,12 @@ The head is a four-sided pyramid from the tip, clipped at the envelope radius. I
 1° on each angle; the panel shows what the check uses (about 1.5° under each angle, less on the diagonals).
 
 ## Cut planes tool
+
+| The tool | The sliced part in Orca |
+|:---:|:---:|
+| <img src="images/cut-planes-tool.jpg" width="400" alt="The Cut planes tool with three planes on an upside-down L"> | <img src="images/cut-planes-colors.gif" width="400" alt="Orca preview: the same part growing in four filaments, each section at its own angle"> |
+
+Three planes, four filaments, three filament changes.
 
 Open the **Cut planes** tab of *Non-planar settings*, or press **Space** and run **Cut planes** (same tool, same Save).
 
@@ -157,6 +240,9 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
 
 ### Several filaments and nozzles
 
+<details>
+<summary>Which filament and nozzle each feature prints with</summary>
+
 - **The plugin's own layers print in the filament Orca would use there**: curved top shells in the *Top surface*
   filament, and a top in two colours (a part, a modifier or painted) in both, cut where the colours meet. Curved
   bottoms, bridges, arcs and waves print in their part's own.
@@ -164,7 +250,12 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
   are those of the nozzle that prints the feature.
 - Where Orca loads no such filament in time, the plugin prints with the one loaded and says so.
 
+</details>
+
 ### Support interface in another filament
+
+<details>
+<summary>How the plugin adds filament changes, per printer type</summary>
 
 - Each support piece prints in the filament Orca planned it in (for example a PETG interface under PLA).
 - When Orca's section of that filament comes too late for the tilted layers, the plugin adds **its own
@@ -182,7 +273,12 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
 - **Other printers with one nozzle and several filaments** (Prusa MMU...): pieces go in Orca's own sections of their
   filament; the plugin adds no filament changes there.
 
+</details>
+
 ## Printers
+
+<details>
+<summary>Checked printers, nozzles and what to know on each</summary>
 
 - **Checked in OrcaSlicer 2.5.1** (G-code, on a part with cut planes, supports and an interface in another
   filament): Bambu Lab A1, A1 mini, P1S, X1 Carbon, H2S, P2S, H2D, and a generic Klipper printer. Printed:
@@ -218,6 +314,8 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
 - **Linux:** OrcaSlicer 2.5.3 can close while exporting (seen twice here, before the plugin's step had started): for
   post-processing it writes its settings into environment variables while its window reads them. Export again.
   If it closes on Windows, please open an issue with Orca's log (*Help → Show Configuration Folder*, `log`).
+
+</details>
 
 ## Checking the result
 
@@ -262,6 +360,14 @@ The result is the same file, byte for byte, as `nonplanar_orca_plugin.py` here.
 Open an issue with: the exported G-code, screenshots of the plugin's message and of the Preview, photos of the
 print with light from the side, the plugin's settings (a screenshot of each tab) and Orca's log (*Help → Show
 Configuration Folder → log*, the newest `python_*.log`).
+
+## Credits
+
+Ideas from [PancakeSlicer](https://github.com/ZimengXiong/PancakeSlicer) (curved bottom shells, curved
+bridges, wave overhangs), Steven McCulloch's arc overhangs, Janis A. Andersons' wave overhangs and [Unlayered Slicer](https://github.com/Unlayered3D/Unlayered-Slicer) (tilted layers above cut planes,
+the print head measured as one clearance angle per side), both AGPL-3.0. The code here is our own; a line-by-line
+comparison with both found no copied code. The settings page and the Cut planes tool use OrcaSlicer's own section
+icons and colours (AGPL-3.0), so they look like Orca's panels.
 
 ## Authors
 
