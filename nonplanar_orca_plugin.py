@@ -47,7 +47,7 @@ Licensed under the GNU Affero General Public License v3.0 or later.
 __version__ = "0.1.0"
 __author__ = "AnteDfff5 (co-author: Claude)"
 #: which build this is (the single-file build stamps a short hash of its sources; "dev" when run from the repo)
-BUILD = "7e500c3"
+BUILD = "a81a966"
 #: the installed file's name without .py (set by the single-file build): Orca's key for the plugin
 PLUGIN_KEY = ""
 '''[1:]
@@ -552,7 +552,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                        f"nozzle ({nz:.2f} mm); a bead that thin may not hold on to the one under it")
             if st.vase is None and not hl.get("vase") and hl.get("woven", True) and len(layers) > 2:
                 w_from = float(hl.get("start_height", -1.0))
-                w_from = start if w_from < 0 else w_from  # (owner) right above the bottom shells: the flat part
+                w_from = start if w_from < 0 else w_from  # right above the bottom shells: the flat part
                 w_stop = float(hl.get("stop_below_top", -1.0))
                 w_to = top if w_stop < 0 else top - w_stop
                 if w_to - w_from > lh:
@@ -1110,7 +1110,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             lo, hi = mesh.bounds
             center = p.get("center") or (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
             angle = float(p.get("angle") or 0.0)
-            if angle <= 0:  # (owner) as Spherical: what the head clears on its worst side
+            if angle <= 0:  # as Spherical: what the head clears on its worst side
                 angle = self._head_slope(eff, st, "conical layers", "layer slope")
             angle = min(max(angle, 1.0), 60.0)
             return ConicalField(start=float(p["start_height"]), angle=angle,
@@ -3148,9 +3148,9 @@ DEFAULTS: dict = {
     # Orca's seam Aligned). An older "off" means outer. start/stop -1: above the bottom shells / below the top shells.
     # vase: single wall, as Orca's Spiral vase (its rules, Orca's setting left off): above the bottom shells only the
     # outline's outer wall, one loop rising one layer, no retraction or lift between layers (walls, start, stop and
-    # fade-in then don't apply); on by default (owner, 16 Dec 2026: "make Single wall the main thing").
+    # fade-in then don't apply); on by default.
     # vase_width (mm): the single wall's width, 0: Orca's outer wall width; wider grows inward (outside unchanged).
-    # Single wall off: woven walls (owner's design, gcode/weave.py): every wall spirals, the nozzle steps through
+    # Single wall off: woven walls (gcode/weave.py): every wall spirals, the nozzle steps through
     # them inward on one layer and back out on the next, changing lanes over change_length mm beside the seam;
     # start/stop -1 then mean right above the bottom shells / to the top. woven False (no page row): the older spiralling
     # outer wall (walls, transition_layers, max_seam_jump), also used when the object shares its layers
@@ -3174,8 +3174,7 @@ DEFAULTS: dict = {
     # arc_offset (mm): the start points on the edge move this far into the printed side, so the first arcs leave the
     # edge long and shallow (more time to cool), not as small circles; 0: on the edge. arc_back (mm): the later start
     # points (on the front the first arcs grew to) set back this far into what is printed, for the same reason (the
-    # PrusaSlicer arc port's ArcCenterOffset, 2 mm); 0 (owner: "each arc starts as a point if not specified
-    # differently"): every arc starts as a point.
+    # PrusaSlicer arc port's ArcCenterOffset, 2 mm); 0: every arc starts as a point.
     # taper (mm, waves): round a sharp corner (under 90 deg) the lines go twice as dense (0: off; the wave-overhang
     # authors use 3). flow: "round" a round bead of 1.1 x the nozzle (their absolute flow: 0.15 mm3/mm on a 0.4 mm
     # nozzle, 0.44 mm across, wider than the spacing, so neighbouring lines hold on to each other), "layer" a bead at
@@ -3184,7 +3183,7 @@ DEFAULTS: dict = {
     # above_height (mm): the layers above an arc or wave overhang warp most (it shrinks as it cools): those up to this
     # far over it print, over the overhang, at above_speed % of Orca's speed and at most above_max_speed mm/s (0: no
     # cap), and the part fan is above_fan % (-1: as Orca has it) for those layers (the arc-overhang programs: about
-    # 3 mm, 3-20 mm/s; the PrusaSlicer port's fan 10 % bent the owner's arcs more than Orca's fan on the A1)
+    # 3 mm, 3-20 mm/s; the PrusaSlicer port's fan 10 % bent printed arcs more than Orca's fan on the A1)
     # min_time (s): a hanging line that would print faster than this slows to take it, not under min_speed mm/s (0:
     # off; the PrusaSlicer arc port's 3 s and 0.5 mm/s)
     # fan: the part fan (%) while the plugin prints its hanging lines (arcs, waves, curved layers), Orca's after them
@@ -4892,7 +4891,7 @@ def plane_reaches(mesh: Mesh, planes: list[dict], offset=(0.0, 0.0, 0.0)) -> lis
 
     Two planes meet only where their line crosses both as they are, each already stopped by the others: past the
     line where a plane stops it is gone, and a third plane crossing where it would have gone on is not stopped
-    there (R92: the owner's "ghost planes"). Found by stopping every pair whose shapes meet, then dropping the
+    there (R92: "ghost planes"). Found by stopping every pair whose shapes meet, then dropping the
     meetings that lie where one of the two is gone, until nothing changes."""
     ox, oy, oz = (float(t) for t in offset)
     geo = []
@@ -6916,8 +6915,8 @@ plastic that would go into it:
 * a straight-down move into plastic where the nozzle is waits until the next
   travel has taken the nozzle away, and happens at the travel's end.
 
-The owner's A1 crashed into the part (a step down and a fast travel through
-8 mm of plastic) because of a planning slip; this makes such a slip harmless.
+This pass keeps a planning slip (a step down and a fast travel through
+printed plastic) harmless.
 """
 
 from __future__ import annotations
@@ -8617,7 +8616,7 @@ class GcodeRewriter:
             o = self.tf(a.obj)
             if mv.relative[k] or not self.started:
                 # relative moves (custom G-code blocks) and the printer's start G-code before the first
-                # object: never rewritten (owner's A1: lifts written as absolute heights inside Bambu's
+                # object: never rewritten (an A1 has lifts written as absolute heights inside Bambu's
                 # relative purge-line wipe). Only Orca's E bookkeeping goes on.
                 if st.real_z is not None and "Z" in w:  # where the nozzle really ends up
                     st.real_z = st.real_z + w["Z"] if mv.relative[k] and st.absolute else None
@@ -8698,8 +8697,8 @@ class GcodeRewriter:
 
     def _drop_idle_changes(self, out: list[str]) -> None:
         """Orca's change to a filament and back that has nothing of an object to print in it any more
-        (its support goes in elsewhere, with the plugin's own change) is left out: the owner's A1
-        changed to PETG and back for nothing, before the plugin's change for the interface. Orca's
+        (its support goes in elsewhere, with the plugin's own change) is left out: otherwise an A1
+        changes to PETG and back for nothing, before the plugin's change for the interface. Orca's
         prime tower lines between them print with the filament loaded."""
         blocks = self._change_blocks(out)
         if len(blocks) < 2:
@@ -8884,7 +8883,7 @@ class GcodeRewriter:
         """Orca's Z line after the printer moved the nozzle itself (G39 & co.; the nozzle is already
         where Orca's line says, as far as Orca knows): it runs, but never lower than the nozzle was
         before (Bambu's G39.3 checks the nozzle in place, and Orca's lift after it is its flat layer's
-        height + 0.4, under a tilted part's top: 7 mm into the owner's L)."""
+        height + 0.4, under a tilted part's top: 7 mm into an upside-down L)."""
         st = self.st
         self.z_unknown = False
         st.real_z = None
@@ -10636,7 +10635,7 @@ def _interleave_for(rw, o) -> int:
     for i, r in enumerate(runs):
         by_z.setdefault(r[0], []).append(i)
     # the flat layers (under the planes) and their heights: while they print, support up to the bottom of the
-    # slope goes in with the flat layer at its height even where a plane passes lower (the owner's L: trees
+    # slope goes in with the flat layer at its height even where a plane passes lower (an upside-down L: trees
     # beyond the low end of the plane waited for the tilted layers and then a few layers printed dozens of
     # support heights at once); above it, it waits for the tilted layers, or it would stand taller than the
     # part beside the nozzle when they start
@@ -11714,7 +11713,7 @@ _SOURCES['nonplanar_orca.gcode.vase'] = r'''
 
 Orca's Spiral vase (Others > Special mode) prints every layer above the bottom shells as one loop, the outline's
 outer wall, rising one layer height along its length: no seam, and no retraction, wipe or lift at the layer
-changes. The owner asked for the same without switching Orca's setting (which also changes wall loops, top shells,
+changes. Single wall does the same without switching Orca's setting (which also changes wall loops, top shells,
 infill and the timelapse). This pass does to the G-code what Orca does in vase mode, after OrcaSlicer 2.5.3
 (AGPL-3.0; read, not copied):
 
@@ -12390,10 +12389,9 @@ def _emit_loop(out: _Out, p: VaseParams, lys, i: int, st: dict, tool: int, lines
 _SOURCES['nonplanar_orca.gcode.weave'] = r'''
 """Helical, woven walls (Single wall off): every wall a spiral, the nozzle stepping through them, in and back out.
 
-The owner's design (16 Dec 2026): "first outer layer finishes, instead of breaking it continues slightly inward so
-it's the next inward layer, then the next all the way to the most inward layer, then it prints in a spiral, once it
-finishes that layer it goes outwards the same way it moved in until the outermost layer, then it continues where it
-left off, that outermost layer is also a spiral and repeats the process on a new height".
+The design: when the outer wall's turn ends, the path doesn't break but moves slightly inward to the next wall, then the
+next, all the way to the innermost, each printed as a spiral. From there it goes back outwards the same way it moved in,
+to the outermost wall, which goes on where it left off, also as a spiral, and it all repeats at the new height.
 
 How it is printed (walls numbered from the outside, 0 .. N-1, one turn of a wall rising one layer height):
 
@@ -12619,7 +12617,7 @@ def _lanes_of(loops, reach: float = 1.75):
 
 def _fold_gaps(lanes, gaps, mv):
     """Orca's gap fill between two walls that don't quite touch (a thin line, often a whole ring, where the outline's
-    walls and a hole's leave a gap narrower than a wall: owner's bulb vase): its plastic goes into those two walls,
+    walls and a hole's leave a gap narrower than a wall, as in the bulb vase): its plastic goes into those two walls,
     half each, along the stretch of each that it runs beside. (lanes with the plastic added, the moves taken in)."""
     if not gaps or len(lanes) < 2:
         return lanes, set()
@@ -12682,7 +12680,7 @@ def _layers_of(lines, ann, mv, feeds, key, p: WeaveParams):
             continue
         pairs = [(r, _loop_of(r, ann, mv, feeds, p.max_segment)) for r in _closed_runs(ann, mv, ks)]
         pairs = [(r, lp) for r, lp in pairs if len(lp.pts) >= 3 and abs(_area(lp.pts)) > 1e-6]
-        # walls up to 2.25 widths apart are neighbours when only gap fill (or nothing) lies between them (the owner's
+        # walls up to 2.25 widths apart are neighbours when only gap fill (or nothing) lies between them (the
         # bulb vase: the hole's walls 2.02 widths from the outline's, gap fill between); else within 1.75 widths
         for reach in (2.25, 1.75):
             lanes = _lanes_of([lp for _, lp in pairs], reach)
@@ -14658,8 +14656,8 @@ def layer_thinness_factor(fld, mesh) -> float:
     return float(np.percentile(fac, 1.0)) if len(fac) else 1.0
 
 
-#: a bead thicker than this share of the nozzle diameter does not bond well (the owner's 0.45 mm layers on a 0.4 mm
-#: nozzle were too thick; CurviSlicer's rule of thumb is 0.75, but the owner's 0.32 mm conical layers on a 0.4 mm
+#: a bead thicker than this share of the nozzle diameter does not bond well (0.45 mm layers on a 0.4 mm
+#: nozzle were too thick; CurviSlicer's rule of thumb is 0.75, but 0.32 mm conical layers on a 0.4 mm
 #: nozzle, 80 %, printed fine, so 0.75 would warn on the defaults)
 THICK_OF_NOZZLE = 0.8
 #: a bead thinner than this (mm, or a quarter of the nozzle if that is less) is hard to lay evenly (R99)
@@ -14721,8 +14719,8 @@ TIP_RUB_WARN = 0.15  # mm: 15 deg (0.13 mm with a 0.4 nozzle) is fine, 20 deg (0
 def tip_rub_warnings(eff, mode, fld, nozzle: float) -> list:
     """Sloped layers: the nozzle's flat tip reaches over the bead printed just
     before it, uphill, by about tip radius x tan(lean). Soft plastic is smoothed;
-    with the part fan on it has hardened and the nozzle can catch on it (the
-    owner's mushroom on 20 deg cones)."""
+    with the part fan on it has hardened and the nozzle can catch on it (a
+    mushroom on 20 deg cones)."""
     tip = float(eff.get("curved_tops", {}).get("tip_diameter") or 0.0) or 2.5 * nozzle
     out = []
     for tilt, what in _tilts(eff, mode, fld):
@@ -15792,7 +15790,7 @@ class Segment:
     build: tuple[float, float, float] | None = None
     lift: float = 0.0
     #: the plane a part belongs to, and whether it is kept flat: then its layers wait for that plane's cut parts
-    #: (never above the tilted layer printed with them: the owner's "layers wait for each other")
+    #: (never above the tilted layer printed with them)
     group: str = ""
     waits: bool = False
     #: the filament the part prints in (1-based; 0: as Orca has it): its outline goes to Orca's region of it
@@ -19090,7 +19088,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     el.textContent = "Layers lean " + fmt(t, 1) + "° " + leanWord(num(p.dir, 0)) + (cl != null ? (t > cl + 0.5 ? " — your head clears about " + fmt(cl, 0) + "° that way: it slices, with a warning" : " — your head clears about " + fmt(cl, 0) + "° that way") : "");
     el.className = "ahint" + (cl != null && t > cl + 0.5 ? " warn" : "");
   }
-  // owner: a plane's size and shape under More; "Standard" (no shape) reaches across the whole object as before
+  // a plane's size and shape under More; "Standard" (no shape) reaches across the whole object as before
   var SHAPES = [["", "Standard (whole object)"], ["rect", "Rectangle"], ["circle", "Circle"]];
   function sizeRow(i, key, label, title) {
     return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + label + '</label><div class="ctl">' +
@@ -19136,7 +19134,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     var t = rad(num(p.tilt, 0)), d = rad(num(p.dir, 0)); return [Math.sin(t) * Math.cos(d), Math.sin(t) * Math.sin(d), Math.cos(t)];
   }
   function tiltLimit() { return 80; }  // planes you place aren't held to the head's limits: you get a warning instead
-  // owner: planes don't go through each other. Where two meet, each stops at their line, keeping the side its
+  // planes don't go through each other. Where two meet, each stops at their line, keeping the side its
   // centre is on, in the view and when slicing (cutplanes.plane_reaches); an "Intersectable" plane goes through.
   // Sized planes meet only where their shapes both reach the line, and a plane that stopped meets nothing past it.
   function sideOf(o, n, q) { return n[0] * (q[0] - o[0]) + n[1] * (q[1] - o[1]) + n[2] * (q[2] - o[2]); }
@@ -20074,7 +20072,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
 [data-icon="process"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='1.375 7 0.5 7.5 7.5 11.5 14.5 7.5 13.625 7' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolygon points='14.5 4.5 7.5 8.5 0.5 4.5 7.5 0.5 14.5 4.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='1.375 10 0.5 10.5 7.5 14.5 14.5 10.5 13.625 10' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="layers"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M2.5.5H.5m2,14H.5m1-1V1.5' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cpath d='M.5,16.5h16m0-3h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,13.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,9.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,5.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,1.5Z' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="contour"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cline x1='2.5' y1='14.5' x2='16.5' y2='14.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='2.5' y1='16.5' x2='16.5' y2='16.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='12.5' x2='2.67' y2='12.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='10.5' x2='3.19' y2='10.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='4.11' y1='8.5' x2='16.5' y2='8.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='6.5' x2='5.56' y2='6.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='7.87' y1='4.5' x2='16.5' y2='4.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='12.92' y1='2.5' x2='16.5' y2='2.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cpath d='M.5,16.5v-2C.5,6.77,6.77.5,14.5.5h2' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3C/svg%3E"); }
-/* the owner's picks, drawn in Orca's icon style (18 units, 1 px lines, grey with teal): Cut planes a box cut by a
+/* drawn in Orca's icon style (18 units, 1 px lines, grey with teal): Cut planes a box cut by a
    slanted dashed plane, Curved bottoms a vault whose shells follow the arch, Waves three waves in a frame */
 [data-icon="waves"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M1.5,.5h14a1,1,0,0,1,1,1v14a1,1,0,0,1-1,1H1.5a1,1,0,0,1-1-1V1.5A1,1,0,0,1,1.5.5Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M0.5,4.5c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M0.5,8.5c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M0.5,12.5c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0c1.44,-2.20 2.56,-2.20 4,0c1.44,2.20 2.56,2.20 4,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="bridge"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M13.5,7.5v9h3V1.5a1,1,0,0,0-1-1H1.5a1,1,0,0,0-1,1v15h3v-9' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='3.5' y1='3.5' x2='3.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='5.5' y1='3.5' x2='5.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='7.5' y1='3.5' x2='7.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='9.5' y1='3.5' x2='9.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='11.5' y1='3.5' x2='11.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='13.5' y1='3.5' x2='13.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='3.5' y1='3.5' x2='13.5' y2='3.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='3.5' y1='7.5' x2='13.5' y2='7.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
@@ -20455,7 +20453,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   // do nothing, so they are greyed out
   var OH_ONLY = {speed: "wave arc", spacing: "wave arc", min_width: "wave arc", perimeters: "wave arc", arc_radius: "arc", arc_density: "arc", arc_offset: "arc", arc_back: "arc", taper: "wave", flow: "wave arc",
                  above_height: "wave arc", above_speed: "wave arc", above_max_speed: "wave arc", above_fan: "wave arc", nozzle_drop: "wave arc", min_time: "wave arc", min_speed: "wave arc", curved_speed: "curved", bend: "curved", skin: "curved"};
-  // the Overhangs mode's description: the general sentences, and of the styles only the one picked (owner)
+  // the Overhangs mode's description: the general sentences, and of the styles only the one picked
   var OH_LINES = "Where a layer reaches out over air further than a line width, the plugin prints that overhang itself, slowly, in the same layer: line after line, each hanging on the one before. ";
   var OH_CAPS = {
     wave: OH_LINES + "Waves follow the supported edge, row after row.",
@@ -20707,7 +20705,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     return function (mode) {
       if (cache[mode]) return cache[mode];
       var g = geo(mode), id = "mi-" + mode;
-      var x0 = 10, x1 = 110, o = [];  // the plate is one length in every card (owner)
+      var x0 = 10, x1 = 110, o = [];  // the plate is one length in every card
       o.push('<defs><clipPath id="' + id + '"><path d="' + d(g.shape, true) + '"/></clipPath></defs>');
       o.push('<line class="mi pv-bedline" x1="' + x0.toFixed(2) + '" x2="' + x1.toFixed(2) + '" y1="' + (BED + 1.5) + '" y2="' + (BED + 1.5) + '"/>');
       o.push('<g clip-path="url(#' + id + ')">');
@@ -20777,7 +20775,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       '<radialGradient id="' + id + 'sh"><stop offset="0" class="g-sh0"/><stop offset="1" class="g-sh1"/></radialGradient>' +
       '<linearGradient id="' + id + 'env" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="g-env0"/><stop offset="1" class="g-env1"/></linearGradient>';
   }
-  // The same scenes drawn as the mode cards are (owner): the bed line, the part's outline, its layers as lines with
+  // The same scenes drawn as the mode cards are: the bed line, the part's outline, its layers as lines with
   // the plugin's ones in teal, a layer every 5.2 px; W x H in CSS pixels. `build` makes the scene (it reads LS).
   function outlinePicture(build, W, H) {
     var sc, pad = 8, bot = 9, s;
@@ -21177,7 +21175,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     el.hidden = false;
     if (!objs.length) { el.className = "lastrun none"; el.textContent = "Last slice: Orca hasn't run Non-planar since it started. Press Slice plate."; return; }
     el.className = "lastrun";
-    // owner: only the file name, then "Show more"; open, the whole of it and "Show less" (stays open on a new slice)
+    // only the file name, then "Show more"; open, the whole of it and "Show less" (stays open on a new slice)
     var text = runOpen ? "Last slice: " + objs.map(function (o) {
       return o.name + " — " + (MODE_NAMES[o.mode] || o.mode) + (o.mode === "tilted" && o.planes ? ", " + o.planes + " cut plane" + (o.planes > 1 ? "s" : "") : "");
     }).join("; ") + (st.gcode ? ". G-code done at " + st.gcode.time + " (" + st.gcode.summary + ")." : ".")

@@ -54,7 +54,7 @@ class Segment:
     build: tuple[float, float, float] | None = None
     lift: float = 0.0
     #: the plane a part belongs to, and whether it is kept flat: then its layers wait for that plane's cut parts
-    #: (never above the tilted layer printed with them: the owner's "layers wait for each other")
+    #: (never above the tilted layer printed with them)
     group: str = ""
     waits: bool = False
     #: the filament the part prints in (1-based; 0: as Orca has it): its outline goes to Orca's region of it

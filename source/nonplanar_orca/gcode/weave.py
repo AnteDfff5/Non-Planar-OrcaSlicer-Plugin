@@ -1,9 +1,8 @@
 """Helical, woven walls (Single wall off): every wall a spiral, the nozzle stepping through them, in and back out.
 
-The owner's design (16 Dec 2026): "first outer layer finishes, instead of breaking it continues slightly inward so
-it's the next inward layer, then the next all the way to the most inward layer, then it prints in a spiral, once it
-finishes that layer it goes outwards the same way it moved in until the outermost layer, then it continues where it
-left off, that outermost layer is also a spiral and repeats the process on a new height".
+The design: when the outer wall's turn ends, the path doesn't break but moves slightly inward to the next wall, then the
+next, all the way to the innermost, each printed as a spiral. From there it goes back outwards the same way it moved in,
+to the outermost wall, which goes on where it left off, also as a spiral, and it all repeats at the new height.
 
 How it is printed (walls numbered from the outside, 0 .. N-1, one turn of a wall rising one layer height):
 
@@ -229,7 +228,7 @@ def _lanes_of(loops, reach: float = 1.75):
 
 def _fold_gaps(lanes, gaps, mv):
     """Orca's gap fill between two walls that don't quite touch (a thin line, often a whole ring, where the outline's
-    walls and a hole's leave a gap narrower than a wall: owner's bulb vase): its plastic goes into those two walls,
+    walls and a hole's leave a gap narrower than a wall, as in the bulb vase): its plastic goes into those two walls,
     half each, along the stretch of each that it runs beside. (lanes with the plastic added, the moves taken in)."""
     if not gaps or len(lanes) < 2:
         return lanes, set()
@@ -292,7 +291,7 @@ def _layers_of(lines, ann, mv, feeds, key, p: WeaveParams):
             continue
         pairs = [(r, _loop_of(r, ann, mv, feeds, p.max_segment)) for r in _closed_runs(ann, mv, ks)]
         pairs = [(r, lp) for r, lp in pairs if len(lp.pts) >= 3 and abs(_area(lp.pts)) > 1e-6]
-        # walls up to 2.25 widths apart are neighbours when only gap fill (or nothing) lies between them (the owner's
+        # walls up to 2.25 widths apart are neighbours when only gap fill (or nothing) lies between them (the
         # bulb vase: the hole's walls 2.02 widths from the outline's, gap fill between); else within 1.75 widths
         for reach in (2.25, 1.75):
             lanes = _lanes_of([lp for _, lp in pairs], reach)

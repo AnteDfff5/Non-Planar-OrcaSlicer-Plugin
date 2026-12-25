@@ -9,8 +9,8 @@ plastic that would go into it:
 * a straight-down move into plastic where the nozzle is waits until the next
   travel has taken the nozzle away, and happens at the travel's end.
 
-The owner's A1 crashed into the part (a step down and a fast travel through
-8 mm of plastic) because of a planning slip; this makes such a slip harmless.
+This pass keeps a planning slip (a step down and a fast travel through
+printed plastic) harmless.
 """
 
 from __future__ import annotations

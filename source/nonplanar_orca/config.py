@@ -91,9 +91,9 @@ DEFAULTS: dict = {
     # Orca's seam Aligned). An older "off" means outer. start/stop -1: above the bottom shells / below the top shells.
     # vase: single wall, as Orca's Spiral vase (its rules, Orca's setting left off): above the bottom shells only the
     # outline's outer wall, one loop rising one layer, no retraction or lift between layers (walls, start, stop and
-    # fade-in then don't apply); on by default (owner, 16 Dec 2026: "make Single wall the main thing").
+    # fade-in then don't apply); on by default.
     # vase_width (mm): the single wall's width, 0: Orca's outer wall width; wider grows inward (outside unchanged).
-    # Single wall off: woven walls (owner's design, gcode/weave.py): every wall spirals, the nozzle steps through
+    # Single wall off: woven walls (gcode/weave.py): every wall spirals, the nozzle steps through
     # them inward on one layer and back out on the next, changing lanes over change_length mm beside the seam;
     # start/stop -1 then mean right above the bottom shells / to the top. woven False (no page row): the older spiralling
     # outer wall (walls, transition_layers, max_seam_jump), also used when the object shares its layers
@@ -117,8 +117,7 @@ DEFAULTS: dict = {
     # arc_offset (mm): the start points on the edge move this far into the printed side, so the first arcs leave the
     # edge long and shallow (more time to cool), not as small circles; 0: on the edge. arc_back (mm): the later start
     # points (on the front the first arcs grew to) set back this far into what is printed, for the same reason (the
-    # PrusaSlicer arc port's ArcCenterOffset, 2 mm); 0 (owner: "each arc starts as a point if not specified
-    # differently"): every arc starts as a point.
+    # PrusaSlicer arc port's ArcCenterOffset, 2 mm); 0: every arc starts as a point.
     # taper (mm, waves): round a sharp corner (under 90 deg) the lines go twice as dense (0: off; the wave-overhang
     # authors use 3). flow: "round" a round bead of 1.1 x the nozzle (their absolute flow: 0.15 mm3/mm on a 0.4 mm
     # nozzle, 0.44 mm across, wider than the spacing, so neighbouring lines hold on to each other), "layer" a bead at
@@ -127,7 +126,7 @@ DEFAULTS: dict = {
     # above_height (mm): the layers above an arc or wave overhang warp most (it shrinks as it cools): those up to this
     # far over it print, over the overhang, at above_speed % of Orca's speed and at most above_max_speed mm/s (0: no
     # cap), and the part fan is above_fan % (-1: as Orca has it) for those layers (the arc-overhang programs: about
-    # 3 mm, 3-20 mm/s; the PrusaSlicer port's fan 10 % bent the owner's arcs more than Orca's fan on the A1)
+    # 3 mm, 3-20 mm/s; the PrusaSlicer port's fan 10 % bent printed arcs more than Orca's fan on the A1)
     # min_time (s): a hanging line that would print faster than this slows to take it, not under min_speed mm/s (0:
     # off; the PrusaSlicer arc port's 3 s and 0.5 mm/s)
     # fan: the part fan (%) while the plugin prints its hanging lines (arcs, waves, curved layers), Orca's after them

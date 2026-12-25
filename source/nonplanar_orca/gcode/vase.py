@@ -2,7 +2,7 @@
 
 Orca's Spiral vase (Others > Special mode) prints every layer above the bottom shells as one loop, the outline's
 outer wall, rising one layer height along its length: no seam, and no retraction, wipe or lift at the layer
-changes. The owner asked for the same without switching Orca's setting (which also changes wall loops, top shells,
+changes. Single wall does the same without switching Orca's setting (which also changes wall loops, top shells,
 infill and the timelapse). This pass does to the G-code what Orca does in vase mode, after OrcaSlicer 2.5.3
 (AGPL-3.0; read, not copied):
 

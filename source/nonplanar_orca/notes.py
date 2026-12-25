@@ -151,8 +151,8 @@ def layer_thinness_factor(fld, mesh) -> float:
     return float(np.percentile(fac, 1.0)) if len(fac) else 1.0
 
 
-#: a bead thicker than this share of the nozzle diameter does not bond well (the owner's 0.45 mm layers on a 0.4 mm
-#: nozzle were too thick; CurviSlicer's rule of thumb is 0.75, but the owner's 0.32 mm conical layers on a 0.4 mm
+#: a bead thicker than this share of the nozzle diameter does not bond well (0.45 mm layers on a 0.4 mm
+#: nozzle were too thick; CurviSlicer's rule of thumb is 0.75, but 0.32 mm conical layers on a 0.4 mm
 #: nozzle, 80 %, printed fine, so 0.75 would warn on the defaults)
 THICK_OF_NOZZLE = 0.8
 #: a bead thinner than this (mm, or a quarter of the nozzle if that is less) is hard to lay evenly (R99)
@@ -214,8 +214,8 @@ TIP_RUB_WARN = 0.15  # mm: 15 deg (0.13 mm with a 0.4 nozzle) is fine, 20 deg (0
 def tip_rub_warnings(eff, mode, fld, nozzle: float) -> list:
     """Sloped layers: the nozzle's flat tip reaches over the bead printed just
     before it, uphill, by about tip radius x tan(lean). Soft plastic is smoothed;
-    with the part fan on it has hardened and the nozzle can catch on it (the
-    owner's mushroom on 20 deg cones)."""
+    with the part fan on it has hardened and the nozzle can catch on it (a
+    mushroom on 20 deg cones)."""
     tip = float(eff.get("curved_tops", {}).get("tip_diameter") or 0.0) or 2.5 * nozzle
     out = []
     for tilt, what in _tilts(eff, mode, fld):

@@ -22,18 +22,18 @@ IDEX, H2D and A1, not yet printed on the printers with several nozzles:
 - **Fixed** (R124, any printer): after holding back a step down, the final G-code check lost track of the nozzle's
   height and could let a travel pass 0.2 mm through the print.
 
-Owner's polish batch (16 Dec 2026), stand-in checks (woven walls also in real Orca 2.5.3):
+Polish (16 Dec 2026), stand-in checks (woven walls also in real Orca 2.5.3):
 
 - **Woven walls**: *Spiral starts at* -1 now starts right above the bottom shells (the vase's flat floor). The
   seam is hidden like a scarf seam: where the path leaves or reaches the outer wall it stays on the outer wall's
   own spiral for the first or last third of the lane change and eases down over the rest, so the outer face is
   one unbroken spiral. *Lane change* is 6 mm by default (was 3; real Orca: 4 vs 12 mm give different G-code).
-  Slicing is about 4 times faster (the owner's bulb: 64 s to 16 s for the weave).
+  Slicing is about 4 times faster (a bulb vase: 64 s to 16 s for the weave).
 - **Overhangs**: the overhang's layer and the layers above print 20 C cooler (*Layers above: nozzle cooler by*,
   M104 down and Orca's temperature back after them; the wave-overhang authors print PLA hanging lines at
-  170-180 C), and the hanging lines keep Orca's part fan (*Part fan* -1, was 100: the owner's arcs warped less).
+  170-180 C), and the hanging lines keep Orca's part fan (*Part fan* -1, was 100: printed arcs warped less).
 - **Smaller vase files**: the walls' arcs become lines that stray at most 0.0125 mm (Orca's arc fitting), not
-  every 0.5 mm: the owner's woven bulb 477k G-code lines to 206k.
+  every 0.5 mm: a woven bulb vase 477k G-code lines to 206k.
 - **Woven walls: scarf seam** (on by default) can be turned off: the lane changes then cross straight.
 - **Arcs leave no hole at their first start point** (R116): the first circle is half a spacing out (was 1.5).
 - **Conical**: *Layer slope* 0 (standard) is what the print head clears, as Spherical's steepest slope.
@@ -126,8 +126,7 @@ New, checked on the stand-in, by slicing in real OrcaSlicer 2.5.3 and printed on
   (the wave fork's "Smart" order; on the hook 16 of 34 such arcs began in the air); and arcs that start on the front
   the first ones grew to **start 2 mm back inside them** (*Arcs: later start points set back*; the arc port's
   ArcCenterOffset), so they leave it long and shallow: lines under 1.5 mm on the hook 11 -> 3, the collar 29 -> 7.
-  **Changed after a print** (owner, 16 Dec 2026): *Arcs: later start points set back* is 0 by default ("each arc
-  starts as a point if not specified differently"): every arc starts as a point, on the edge or on the front;
+  **Changed after a print** (16 Dec 2026): *Arcs: later start points set back* is 0 by default: every arc starts as a point, on the edge or on the front;
   more sets the later ones back as before. *Layers above: part fan* is -1 (Orca's) by default: the arcs bent more
   the further from the part with the port's 10 % than with Orca's fan (60-80 % on the A1's PLA). A saved
   preset keeps the values it holds.
@@ -140,8 +139,7 @@ New, checked on the stand-in, by slicing in real OrcaSlicer 2.5.3 and printed on
   (0 % infill), rises one layer along each loop: no seam line. Needs Orca's seam position Aligned. Curved
   bottoms, top-shell and infill waves and bridges set under Flat + extras work with it too; `np:helical walls=all`
   per object.
-  **Single wall (as Orca's Spiral vase)**, a Helical setting (owner: "it doesnt touch orcas setting but instead it
-  copies it exactly"): the plugin does what Orca's Spiral vase does, with Orca's settings left as they are. Above
+  **Single wall (as Orca's Spiral vase)**, a Helical setting: the plugin does what Orca's Spiral vase does, with Orca's settings left as they are. Above
   the bottom shells only the outline's outer wall prints, one loop rising one layer, each going on from where the
   last ended: no seam, retraction, wipe or lift between layers, no timelapse or clumping check in them; the first
   loop fades in and a flat loop ends it at the top (Orca's starting and finishing flow ratios, and Smooth spiral, are
@@ -151,13 +149,12 @@ New, checked on the stand-in, by slicing in real OrcaSlicer 2.5.3 and printed on
   infill, 5 top shells), against Orca's own Spiral vase: per layer the same loop length (within 0.05 mm), plastic
   (within 0.1 %), speed (F1200 to F2359) and fan (S201, S204); no retraction. (After OrcaSlicer's SpiralVase.cpp,
   GCode.cpp and CoolingBuffer.cpp, AGPL-3.0: read, not copied.)
-  **Single wall is Helical's standard now, with a width of its own** (owner: "make Single wall the main thing"):
+  **Single wall is Helical's standard now, with a width of its own**:
   *Single wall: width (mm)* (0: Orca's outer wall width) prints a wider, stiffer wall without changing Orca's
   setting; it grows inward, so the outside stays where Orca puts it, with the plastic for the wider bead and its
   speed held to the filament's flow limit. A note says when it is over twice the nozzle or under three quarters of
   it. A preset saved earlier keeps its own Single wall value. Printed on the A1.
-  **Woven walls**, Helical with Single wall off (the owner's design: "instead of breaking it continues slightly
-  inward ... then it goes outwards the same way it moved in"): every wall is a spiral of its own, and the nozzle
+  **Woven walls**, Helical with Single wall off: every wall is a spiral of its own, and the nozzle
   steps through them, from the outer wall in to the innermost on one layer and back out on the next. It changes
   walls beside the seam, easing across over *Woven walls: lane change* (4 mm) and going down a layer, so the outer
   wall never stops (no retraction, travel or lift on it). Infill, holes and other islands print flat, as Orca
@@ -173,7 +170,7 @@ New, checked on the stand-in, by slicing in real OrcaSlicer 2.5.3 and printed on
   start line (Orca alone the same).
   Gap fill between two walls (a thin ring where the walls round a hole stand a little more than a wall from the
   outline's) goes into those two walls, half each, and walls up to 2.25 widths apart with only gap fill between
-  weave as neighbours, so those layers weave too (R114; the owner's bulb vase had three bands printed as Orca
+  weave as neighbours, so those layers weave too (R114; a bulb vase had three bands printed as Orca
   sliced them, with its seam). Real Orca 2.5.3, the bulb with two classic walls: 1.8-79.8 mm one run of four woven
   walls (was three runs and bands printed flat), plastic +0.05 % of Orca alone, retractions 934 -> 40.
 - **Z contouring** of the plugin's own layers (tilted, conical, spherical, conformal): top-surface points move to
@@ -207,7 +204,7 @@ Fixed:
 - Orca's Plugins > Config dialog showed a setting the stored config did not have yet as off, though the plugin
   used its default (Single wall, on by default, showed unticked). Missing settings show their defaults now (R112).
 - Single wall (as Orca's Spiral vase): two objects with one name printed By object got every loop twice (R113).
-- Single wall (as Orca's Spiral vase): over a band with no layers (the owner's bulb shrunk to a quarter: 8 to 12 mm,
+- Single wall (as Orca's Spiral vase): over a band with no layers (a bulb vase shrunk to a quarter: 8 to 12 mm,
   Orca alone too) the loop climbed the 4 mm in one turn, plastic in the air; it rises straight up first, as Orca's
   vase mode does (R111).
 - Curved layers: the lines along a curved cap's rim had two notches (two short bits printed a layer later) and were
@@ -314,9 +311,9 @@ Changed:
 - **Tilted layers: Find leaning branches is off by default.** Without cut planes the whole part tilts by *Tilt
   without planes*, and the plugin says so and how to get planes on leaning branches (tick *Find leaning branches*
   under Tilted, More, or place planes on the Cut planes tab). A saved preset keeps its old setting: untick it once.
-- Supports printed flat with cut planes work as in the 13 Dec build again (the owner's "BETA"): the per-spot
-  rule (R88) and the waiting part (R89) are taken back at the owner's request.
-- **Faster** (R90): the G-code rewrite of the owner's upside-down L (two cut planes, tree supports, four
+- Supports printed flat with cut planes work as in the 13 Dec build again: the per-spot
+  rule (R88) and the waiting part (R89) are taken back.
+- **Faster** (R90): the G-code rewrite of the upside-down L (two cut planes, tree supports, four
   filaments) takes about 19 s in real OrcaSlicer 2.5.3 on our machine, was 28-30 s (Orca itself: about 4 s). Short paths and travels are worked out in plain Python instead of many small numpy calls, and
   paths are cut up in one pass instead of one at a time. Every output is the same as before.
 - *Cut planes*: an undo arrow (↶, or Ctrl+Z) goes back to the planes before your last change, one change at a
@@ -347,7 +344,7 @@ Changed:
   green, θ red).
 - Tabs: the bar under the chosen tab as Orca 2.5.3 draws it (3 px, rounded ends, a little wider than the word, on
   the grey line).
-- Section icons (owner's picks, drawn in Orca's icon style): Cut planes a box cut by a slanted dashed plane, Curved
+- Section icons (drawn in Orca's icon style): Cut planes a box cut by a slanted dashed plane, Curved
   bottoms a vault whose shells follow the arch, Waves three waves in a frame.
 - The Conical card's cones are tents, highest on the axis, as Outward (the default, for mushrooms) prints them; they
   were drawn upside down.

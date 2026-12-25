@@ -427,7 +427,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     el.textContent = "Layers lean " + fmt(t, 1) + "° " + leanWord(num(p.dir, 0)) + (cl != null ? (t > cl + 0.5 ? " — your head clears about " + fmt(cl, 0) + "° that way: it slices, with a warning" : " — your head clears about " + fmt(cl, 0) + "° that way") : "");
     el.className = "ahint" + (cl != null && t > cl + 0.5 ? " warn" : "");
   }
-  // owner: a plane's size and shape under More; "Standard" (no shape) reaches across the whole object as before
+  // a plane's size and shape under More; "Standard" (no shape) reaches across the whole object as before
   var SHAPES = [["", "Standard (whole object)"], ["rect", "Rectangle"], ["circle", "Circle"]];
   function sizeRow(i, key, label, title) {
     return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + label + '</label><div class="ctl">' +
@@ -473,7 +473,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     var t = rad(num(p.tilt, 0)), d = rad(num(p.dir, 0)); return [Math.sin(t) * Math.cos(d), Math.sin(t) * Math.sin(d), Math.cos(t)];
   }
   function tiltLimit() { return 80; }  // planes you place aren't held to the head's limits: you get a warning instead
-  // owner: planes don't go through each other. Where two meet, each stops at their line, keeping the side its
+  // planes don't go through each other. Where two meet, each stops at their line, keeping the side its
   // centre is on, in the view and when slicing (cutplanes.plane_reaches); an "Intersectable" plane goes through.
   // Sized planes meet only where their shapes both reach the line, and a plane that stopped meets nothing past it.
   function sideOf(o, n, q) { return n[0] * (q[0] - o[0]) + n[1] * (q[1] - o[1]) + n[2] * (q[2] - o[2]); }

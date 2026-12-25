@@ -430,7 +430,7 @@ def plane_reaches(mesh: Mesh, planes: list[dict], offset=(0.0, 0.0, 0.0)) -> lis
 
     Two planes meet only where their line crosses both as they are, each already stopped by the others: past the
     line where a plane stops it is gone, and a third plane crossing where it would have gone on is not stopped
-    there (R92: the owner's "ghost planes"). Found by stopping every pair whose shapes meet, then dropping the
+    there (R92: "ghost planes"). Found by stopping every pair whose shapes meet, then dropping the
     meetings that lie where one of the two is gone, until nothing changes."""
     ox, oy, oz = (float(t) for t in offset)
     geo = []

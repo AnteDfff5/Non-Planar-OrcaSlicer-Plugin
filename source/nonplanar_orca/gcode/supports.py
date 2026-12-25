@@ -402,7 +402,7 @@ def _interleave_for(rw, o) -> int:
     for i, r in enumerate(runs):
         by_z.setdefault(r[0], []).append(i)
     # the flat layers (under the planes) and their heights: while they print, support up to the bottom of the
-    # slope goes in with the flat layer at its height even where a plane passes lower (the owner's L: trees
+    # slope goes in with the flat layer at its height even where a plane passes lower (an upside-down L: trees
     # beyond the low end of the plane waited for the tilted layers and then a few layers printed dozens of
     # support heights at once); above it, it waits for the tilted layers, or it would stand taller than the
     # part beside the nozzle when they start

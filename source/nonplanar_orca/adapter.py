@@ -495,7 +495,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                        f"nozzle ({nz:.2f} mm); a bead that thin may not hold on to the one under it")
             if st.vase is None and not hl.get("vase") and hl.get("woven", True) and len(layers) > 2:
                 w_from = float(hl.get("start_height", -1.0))
-                w_from = start if w_from < 0 else w_from  # (owner) right above the bottom shells: the flat part
+                w_from = start if w_from < 0 else w_from  # right above the bottom shells: the flat part
                 w_stop = float(hl.get("stop_below_top", -1.0))
                 w_to = top if w_stop < 0 else top - w_stop
                 if w_to - w_from > lh:
@@ -1053,7 +1053,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             lo, hi = mesh.bounds
             center = p.get("center") or (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
             angle = float(p.get("angle") or 0.0)
-            if angle <= 0:  # (owner) as Spherical: what the head clears on its worst side
+            if angle <= 0:  # as Spherical: what the head clears on its worst side
                 angle = self._head_slope(eff, st, "conical layers", "layer slope")
             angle = min(max(angle, 1.0), 60.0)
             return ConicalField(start=float(p["start_height"]), angle=angle,

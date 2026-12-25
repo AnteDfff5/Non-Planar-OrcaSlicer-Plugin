@@ -1,7 +1,7 @@
 # Test kit
 
 Twenty-six small parts: seven features, safest to boldest, a slope ladder for checking your clearance numbers,
-three parts for the extras under **Flat + extras** (see *The extras* below), and the owner's two test
+three parts for the extras under **Flat + extras** (see *The extras* below), and two more test
 prints, the upside-down L and the wavy plate. New since 0.1.0 (all printed on the A1): the bell (`14-bell.stl`, spherical
 layers), the cup (`15-cup.stl`, helical walls) and the closing ring (`16-closing-ring.stl`, conical inward), plus three
 vases (`17`-`19`, *The vases* below) and seven overhang parts (`20`-`26`, *The Overhangs mode* below).

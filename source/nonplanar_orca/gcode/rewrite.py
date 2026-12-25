@@ -792,7 +792,7 @@ class GcodeRewriter:
             o = self.tf(a.obj)
             if mv.relative[k] or not self.started:
                 # relative moves (custom G-code blocks) and the printer's start G-code before the first
-                # object: never rewritten (owner's A1: lifts written as absolute heights inside Bambu's
+                # object: never rewritten (an A1 has lifts written as absolute heights inside Bambu's
                 # relative purge-line wipe). Only Orca's E bookkeeping goes on.
                 if st.real_z is not None and "Z" in w:  # where the nozzle really ends up
                     st.real_z = st.real_z + w["Z"] if mv.relative[k] and st.absolute else None
@@ -873,8 +873,8 @@ class GcodeRewriter:
 
     def _drop_idle_changes(self, out: list[str]) -> None:
         """Orca's change to a filament and back that has nothing of an object to print in it any more
-        (its support goes in elsewhere, with the plugin's own change) is left out: the owner's A1
-        changed to PETG and back for nothing, before the plugin's change for the interface. Orca's
+        (its support goes in elsewhere, with the plugin's own change) is left out: otherwise an A1
+        changes to PETG and back for nothing, before the plugin's change for the interface. Orca's
         prime tower lines between them print with the filament loaded."""
         blocks = self._change_blocks(out)
         if len(blocks) < 2:
@@ -1059,7 +1059,7 @@ class GcodeRewriter:
         """Orca's Z line after the printer moved the nozzle itself (G39 & co.; the nozzle is already
         where Orca's line says, as far as Orca knows): it runs, but never lower than the nozzle was
         before (Bambu's G39.3 checks the nozzle in place, and Orca's lift after it is its flat layer's
-        height + 0.4, under a tilted part's top: 7 mm into the owner's L)."""
+        height + 0.4, under a tilted part's top: 7 mm into an upside-down L)."""
         st = self.st
         self.z_unknown = False
         st.real_z = None
