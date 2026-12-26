@@ -2,6 +2,10 @@
 
 ## Unreleased (since 0.1.0)
 
+- **Added** [Continuous Solid Spiral](SOLID-SPIRAL.md), an experimental Curved tops pattern for
+  single solid inserts. It keeps a solid base and writes the rising walls, fill and curved finish
+  as one extrusion. The first export target is OrcaSlicer 2.5.4 with an X1 Carbon and 0.4 mm nozzle.
+
 - **Fixed** (R117): *Part fan* and *Layers above: part fan* (Overhangs) took only -1, 4, 9... and turned red on
   0, 50 or 100; they now take any whole percent.
 - **Fixed** (R118): when the layers over an overhang reached the part's top, the part fan kept running after

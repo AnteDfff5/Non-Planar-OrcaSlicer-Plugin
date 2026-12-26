@@ -145,6 +145,10 @@ go on at step 4. **Or by hand:**
 
 3. **Slice plate**. Warnings show in Orca's notification area: read them, they say what to change.
 
+For one solid insert with a shallow dome, see the experimental [Continuous Solid Spiral](SOLID-SPIRAL.md)
+pattern under *Curved tops*. It replaces all paths above a solid base, including the walls and fill.
+The first export target is OrcaSlicer 2.5.4 with an X1 Carbon, 0.4 mm nozzle and PLA Basic.
+
 **Overhangs, compared:** the same cap with tree supports and in the Overhangs mode.
 
 <img src="images/overhang-vs-supports.jpg" width="560" alt="With supports 4.3 g, 1.9 g of it support; Overhangs mode 2.7 g, no support">

@@ -58,7 +58,7 @@ DEFAULTS: dict = {
         "top_flow": 1.0,  # the visible top shell
         "flow_by_slope": [1.0, 1.0, 1.0, 1.0, 1.0],  # every shell, at 0/10/20/30/40 deg
         "slope_lift": False, "tip_diameter": 0.0,  # raise the top shell on slopes (0: 2.5 x nozzle)
-        "top_pattern": "auto",  # lines | concentric | spiral | auto (spiral on round tops)
+        "top_pattern": "auto",  # lines | concentric | spiral | auto | solid_spiral (experimental)
         "continuous": False,  # join fill lines into longer runs
     },
     # tilted: cut planes (Cut planes tool, np:cut), else automatic cuts for leaning branches
