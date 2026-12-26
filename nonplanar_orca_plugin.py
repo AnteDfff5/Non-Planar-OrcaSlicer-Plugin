@@ -28,7 +28,7 @@ import importlib.util as _iu
 import sys as _sys
 
 _PKG = 'nonplanar_orca'
-_PACKAGES = ['nonplanar_orca', 'nonplanar_orca.gcode', 'nonplanar_orca.geometry']
+_PACKAGES = ['nonplanar_orca', 'nonplanar_orca.gcode', 'nonplanar_orca.geometry', 'nonplanar_orca.solid_spiral']
 _SOURCES = {}  # module name -> its source
 _ASSETS = {}  # page name -> its text
 
@@ -47,7 +47,7 @@ Licensed under the GNU Affero General Public License v3.0 or later.
 __version__ = "0.1.0"
 __author__ = "AnteDfff5 (co-author: Claude)"
 #: which build this is (the single-file build stamps a short hash of its sources; "dev" when run from the repo)
-BUILD = "a81a966"
+BUILD = "3bccc47"
 #: the installed file's name without .py (set by the single-file build): Orca's key for the plugin
 PLUGIN_KEY = ""
 '''[1:]
@@ -102,6 +102,7 @@ from .fields import ConformalField, ConicalField, Field, SlantField, SphericalFi
 from .gcode import PROCESSED_MARKER, GcodeRewriter, ObjectTransform, settings_from_config
 from .geometry.mesh import Mesh, as_multipolygon
 from .head import HeadEnvelope, head_from_clearance
+from .solid_spiral import selected as solid_spiral_selected
 from .notify import no_bytecode, notify, short, trace
 from .nozzles import Nozzles, feature_getter, main_region, nozzle_range, region_filament
 from .planes import Segment, SegmentField, build_segment_field
@@ -192,6 +193,7 @@ class ObjectState:
     layer_heights: list[float] = field(default_factory=list)  # each layer's thickness, as Orca made it
     layer_field: Field | None = None
     plan: CurvedTopsPlan | None = None
+    solid_spiral: object | None = None  # validated geometry and head settings, before any top cuts
     bottom_plan: object | None = None
     overhang_plan: object | None = None  # overhangs.OverhangPlan: arcs or waves the plugin prints itself
     first_layer_bbox: tuple | None = None
@@ -444,6 +446,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         directives = [d for d in (cfgmod.parse_directive(v.name) for v in mo.volumes()) if d is not None]
         own = cfgmod.own_settings(cfg, mo.name)
         eff = cfgmod.object_settings(cfg, directives, mo.name)
+        requested_spiral = solid_spiral_selected(cfgmod.object_settings(cfg, [], mo.name))
+        if (requested_spiral or solid_spiral_selected(eff)) and (directives or cfg.get("cut_planes", {}).get(mo.name)):
+            raise ValueError("Continuous Solid Spiral requires one insert without modifiers or cut planes.")
         eff["_planes"], notes_ = _planes_in_use(cfg, mo.name, eff, directives)
         n_planes = len([p for p in ((eff["_planes"] or {}).get("planes") or []) if isinstance(p, dict) and p.get("enabled", True) is not False])
         _note_seen(ctx, mo.name, n_planes)
@@ -479,7 +484,12 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         get = getter(ctx, obj)
         st.filament = region_filament(main_region(layers), "wall") if layers else 0
         try:
-            self._plan_object(obj, layers, mesh, named, eff, st, get)
+            if solid_spiral_selected(eff):
+                from .solid_spiral.export import prepare
+
+                st.solid_spiral = prepare(mesh, st, named, eff, layers)
+            else:
+                self._plan_object(obj, layers, mesh, named, eff, st, get)
         except Refused as exc:  # nothing was changed yet: print this object flat and say so
             st.mode, st.layer_field, st.plan, st.bottom_plan, st.overhang_plan = "off", None, None, None, None
             st.warnings.append(f"{exc}; {mo.name!r} prints with flat layers")
@@ -1451,6 +1461,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "non-planar: " + cfg["_error"])
         states = [s for s in REGISTRY.values() if s.mode != "off"]
         if not states:
+            if solid_spiral_selected(cfg):
+                raise ValueError("Continuous Solid Spiral has no sliced insert. Slice the single part again.")
             return orca.ExecutionResult.skipped("non-planar: nothing to post-process")
         path = ctx.gcode_path
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -1464,6 +1476,20 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 "Turn on Print settings > Others > Label objects and export again.")
         printed = set(re.findall(r"^;\s*printing object (.*) id:\d+ copy \d+\s*$", text, flags=re.M))
         states = [s for s in states if s.name in printed]  # other plates and removed objects keep their state
+        requested = [cfgmod.object_settings(cfg, [], name) for name in printed]
+        if any(map(solid_spiral_selected, requested)) or any(s.solid_spiral is not None for s in states):
+            if len(printed) != 1 or len(states) != 1 or not solid_spiral_selected(requested[0]) or states[0].solid_spiral is None:
+                raise ValueError("Continuous Solid Spiral requires one matching insert and a fresh slice.")
+            from .solid_spiral.export import export
+
+            out, summary = export(text, PROCESSED_MARKER, states[0], requested[0])
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(out)
+            LAST_GCODE[0] = {"time": time.strftime("%H:%M"), "summary": summary, "objects": [states[0].name]}
+            FRESH[0] = True
+            _status_to_windows()
+            notify("Non-planar: " + summary, warning=True)
+            return orca.ExecutionResult.success("non-planar: " + summary)
         if not states:
             return orca.ExecutionResult.skipped("non-planar: nothing to post-process")
         get = ctx.config_value
@@ -3115,7 +3141,7 @@ DEFAULTS: dict = {
         "top_flow": 1.0,  # the visible top shell
         "flow_by_slope": [1.0, 1.0, 1.0, 1.0, 1.0],  # every shell, at 0/10/20/30/40 deg
         "slope_lift": False, "tip_diameter": 0.0,  # raise the top shell on slopes (0: 2.5 x nozzle)
-        "top_pattern": "auto",  # lines | concentric | spiral | auto (spiral on round tops)
+        "top_pattern": "auto",  # lines | concentric | spiral | auto | solid_spiral (experimental)
         "continuous": False,  # join fill lines into longer runs
     },
     # tilted: cut planes (Cut planes tool, np:cut), else automatic cuts for leaning branches
@@ -17326,6 +17352,1747 @@ def auto_cuts(mesh: Mesh, max_tilt: float = 30.0, min_lean: float = 10.0, min_le
 '''[1:]
 
 
+# ===== nonplanar_orca/solid_spiral/__init__.py ======================================================
+_SOURCES['nonplanar_orca.solid_spiral'] = r'''
+"""Opt-in, single-insert Continuous Solid Spiral. AGPL-3.0-or-later.
+
+The geometric planner is independent of Orca. The first export dialect is
+deliberately limited to the Bambu X1 Carbon and ordinary relative extrusion.
+"""
+
+
+def selected(settings: dict) -> bool:
+    return (
+        settings.get("mode") == "curved_tops"
+        and settings.get("curved_tops", {}).get("top_pattern") == "solid_spiral"
+    )
+'''[1:]
+
+
+# ===== nonplanar_orca/solid_spiral/clearance.py =====================================================
+_SOURCES['nonplanar_orca.solid_spiral.clearance'] = r'''
+"""Swept tip check for a continuous solid spiral. Geometry in mm. AGPL-3.0-or-later.
+
+The nominal bead is a horizontal disk of half the supplied width at each
+deposition point on a straight move. The last 1 mm of XY motion is tracked
+separately as fresh plastic. The body test pessimistically spans the entire
+object. Neither model accounts for pressure, warping, or real toolhead shape.
+"""
+
+import math
+
+import numpy as np
+
+# Experimental screening limits, not hardware specifications.
+_FRESH = 1.0
+_MAX_TRAIL = 0.115
+_MAX_FALL = 0.15
+_BODY_MARGIN = 0.10
+_MAX_DIP = 0.90
+_PAD = 0.010
+_Z_EPS = 1.0e-7
+
+
+def _pair_peak(xyz, unit, lengths, traveled, radius, q, p, fresh, extra_radius=0.0):
+    """Maximize prior height minus tip height over two continuous segments.
+
+    Use u and v for distances along the later and earlier segment. The
+    feasible set is a rectangle clipped by the 1 mm trail line and an XY
+    disk inequality. A linear height function has a maximum on a clipped
+    edge or where its gradient is normal to the disk. Adjacent and same
+    segment cases are included. No temporal or spatial sampling is used.
+    """
+    x, y, h = (xyz[q] - xyz[p]).T
+    h = -h
+    a, b, c = unit[q].T
+    e, f, g = unit[p].T
+    Q, P = lengths[q], lengths[p]
+    # At a point (u,v), the trail boundary is v = u + gap.
+    gap = traveled[q] - traveled[p] - _FRESH
+    R = radius[p] + (0.0 if fresh else _PAD) + extra_radius
+    peak = np.zeros(len(q))
+
+    def edge(rx, ry, dx, dy, lo, hi, z0, z1):
+        # Intersect a line with the footprint disk and the finite edge.
+        # Separate the constant-XY case for collinear motion.
+        norm = dx * dx + dy * dy
+        fixed = norm < 1.0e-24
+        safe = np.where(fixed, 1.0, norm)
+        mid = -(rx * dx + ry * dy) / safe
+        slack = R * R - np.where(fixed, rx * rx + ry * ry, (rx * dy - ry * dx) ** 2 / safe)
+        dr = np.sqrt(np.maximum(slack, 0.0) / safe)
+        left = np.where(fixed, lo, np.maximum(lo, mid - dr))
+        right = np.where(fixed, hi, np.minimum(hi, mid + dr))
+        val = z0 + z1 * np.where(z1 >= 0.0, right, left)
+        np.maximum(peak, np.where((slack >= -1.0e-11) & (left <= right + 1.0e-10), val, 0.0), out=peak)
+
+    # Rectangle edges clipped at delta = 1. The delta = 0 boundary has
+    # zero penetration for consecutive moves on the same continuous line.
+    for u in (0.0, Q):
+        if fresh:
+            lo, hi = np.maximum(0.0, gap + u), np.minimum(P, gap + u + _FRESH)
+        else:
+            lo, hi = 0.0, np.minimum(P, gap + u)
+        edge(x + a * u, y + b * u, -e, -f, lo, hi, h - c * u, g)
+    for v in (0.0, P):
+        if fresh:
+            lo, hi = np.maximum(0.0, v - gap - _FRESH), np.minimum(Q, v - gap)
+        else:
+            lo, hi = np.maximum(0.0, v - gap), Q
+        edge(x - e * v, y - f * v, a, b, lo, hi, h + g * v, -c)
+    edge(x - e * gap, y - f * gap, a - e, b - f, np.maximum(0.0, -gap), np.minimum(Q, P - gap), h + g * gap, g - c)
+
+    # Smooth-boundary candidate. If the two axes are parallel, any
+    # maximum is also on one of the edges already tested above.
+    det = b * e - a * f
+    invertible = np.abs(det) > 1.0e-12
+    gx, gy = (c * f - g * b) * np.sign(det), (g * a - c * e) * np.sign(det)
+    norm = np.hypot(gx, gy)
+    k = R / np.where(norm > 0.0, norm, 1.0)
+    dx, dy = k * gx - x, k * gy - y
+    den = np.where(invertible, det, 1.0)
+    u, v = (e * dy - f * dx) / den, (a * dy - b * dx) / den
+    ok = invertible & (u >= -1.0e-10) & (u <= Q + 1.0e-10) & (v >= -1.0e-10) & (v <= P + 1.0e-10)
+    if fresh:
+        ok &= (v >= gap + u - 1.0e-10) & (v <= gap + u + _FRESH + 1.0e-10)
+    else:
+        ok &= v <= gap + u + 1.0e-10
+    return np.maximum(peak, np.where(ok, h + g * v - c * u, 0.0))
+
+
+def _groups(keys):
+    order = np.argsort(keys, kind="stable")
+    val = keys[order]
+    bounds = np.r_[0, np.flatnonzero(val[1:] != val[:-1]) + 1, len(keys)]
+    return {int(val[i]): order[i:j] for i, j in zip(bounds[:-1], bounds[1:])}
+
+
+def _candidates(mid, lengths, reach, lo, hi, z):
+    """Cull impossible intervals by Z order before using an XY cell index."""
+    query = np.flatnonzero(np.maximum.accumulate(z[:-1]) > lo + _Z_EPS)
+    if not len(query):
+        return
+    prior = np.flatnonzero(hi > np.minimum.accumulate(z[:0:-1])[::-1] + _Z_EPS)
+    cell = float(reach.max() + lengths.max() + _PAD + 1.0e-6)
+    grid = np.floor((mid - mid.min(axis=0)) / cell).astype(np.int64)
+    stride = int(grid[:, 0].max()) + 3
+    key = grid[:, 0] + stride * grid[:, 1]
+    pool = _groups(key[prior])
+    for k, loc in _groups(key[query]).items():
+        near = [pool[m] for j in (k - stride, k, k + stride) for m in (j - 1, j, j + 1) if m in pool]
+        if not near:
+            continue
+        pri = prior[np.concatenate(near)]
+        qry = query[loc]
+        # Bound the size of temporary matrices in dense regions.
+        for i in range(0, len(pri), 4096):
+            pp = pri[i : i + 4096]
+            blk = max(1, 131072 // len(pp))
+            for j in range(0, len(qry), blk):
+                qq = qry[j : j + blk]
+                qi, pi = np.nonzero((qq[:, None] >= pp) & (lo[qq, None] + _Z_EPS < hi[pp]))
+                if len(qi):
+                    q, p = qq[qi], pp[pi]
+                    delta = mid[q] - mid[p]
+                    r = reach[p] + _PAD + 0.5 * (lengths[q] + lengths[p])
+                    use = np.einsum("ij,ij->i", delta, delta) <= r * r
+                    if use.any():
+                        yield q[use], p[use]
+
+
+def check_path(xyz, widths, base_z, tip_radius=0.6, body_height=1.0):
+    """Screen one continuous extrusion above a level base, raising ValueError on a failed check.
+
+    Supply absolute XYZ points, one positive nominal width per segment, and
+    the top Z of the completed base. Use coordinates rounded to export precision.
+    Radii describe the nozzle face, not the diameter of the extrusion orifice.
+    This function excludes the printer start, base toolpath and exit travel.
+    """
+    xyz = np.asarray(xyz, dtype=float)
+    widths = np.asarray(widths, dtype=float)
+    base_z, tip_radius, body_height = map(float, (base_z, tip_radius, body_height))
+    if (
+        xyz.ndim != 2
+        or xyz.shape[1] != 3
+        or len(xyz) < 2
+        or widths.shape != (len(xyz) - 1,)
+        or not np.isfinite(xyz).all()
+        or not np.isfinite(widths).all()
+        or not all(map(math.isfinite, (base_z, tip_radius, body_height)))
+        or min(tip_radius, body_height, widths.min()) <= 0
+        or base_z < 0
+    ):
+        raise ValueError(
+            "Clearance check needs finite XYZ points, a positive width per move and valid nozzle dimensions."
+        )
+    z = xyz[:, 2]
+    if z.min() < base_z - _Z_EPS:
+        raise ValueError("The spiral moves below the completed base.")
+    delta = np.diff(xyz, axis=0)
+    lengths = np.hypot(delta[:, 0], delta[:, 1])
+    if lengths.min() < 1.0e-7:
+        raise ValueError("The spiral contains a vertical or zero-length extrusion.")
+    fall = -delta[:, 2] / lengths
+    dip = np.maximum.accumulate(z) - z
+    max_dip = float(dip.max())
+    if max_dip > min(body_height - _BODY_MARGIN, _MAX_DIP) + _Z_EPS:
+        raise ValueError(
+            "Tool body clearance failed at point %d. Drop %.4f mm against %.3f mm assumed height."
+            % (int(np.argmax(dip)), max_dip, body_height)
+        )
+    if fall.max() > _MAX_FALL + _Z_EPS:
+        raise ValueError(
+            "Move %d descends %.4f mm/mm. The tested slope limit is %.3f."
+            % (int(np.argmax(fall)) + 1, fall.max(), _MAX_FALL)
+        )
+    n = len(lengths)
+    touched = np.zeros(n, dtype=bool)
+    fresh_peak, old_peak, fresh_at, pairs = 0.0, 0.0, None, 0
+    if max_dip > _Z_EPS:
+        traveled = np.r_[0.0, np.cumsum(lengths)]
+        unit = delta / lengths[:, None]
+        mid = (xyz[:-1, :2] + xyz[1:, :2]) * 0.5
+        lo, hi = np.minimum(z[:-1], z[1:]), np.maximum(z[:-1], z[1:])
+        radius = tip_radius + widths * 0.5
+        for q, p in _candidates(mid, lengths, radius, lo, hi, z):
+            pairs += len(q)
+            mask = traveled[q + 1] - traveled[p] >= _FRESH - 1.0e-10
+            if mask.any():
+                old = _pair_peak(xyz, unit, lengths, traveled, radius, q[mask], p[mask], False)
+                v = float(old.max())
+                old_peak = max(old_peak, v)
+                if v > _Z_EPS:
+                    j = int(np.argmax(old))
+                    raise ValueError(
+                        "Nozzle intersects older material by up to %.5f mm around move %d, earlier move %d (%.3f mm XY allowance)."
+                        % (v, q[mask][j] + 1, p[mask][j] + 1, _PAD)
+                    )
+            mask = traveled[q] - traveled[p + 1] <= _FRESH + 1.0e-10
+            if mask.any():
+                fresh = _pair_peak(xyz, unit, lengths, traveled, radius, q[mask], p[mask], True)
+                v = float(fresh.max())
+                if v > fresh_peak:
+                    fresh_peak = v
+                    fresh_at = int(q[mask][np.argmax(fresh)]) + 1
+                touched[q[mask][fresh > _Z_EPS]] = True
+                if v > _MAX_TRAIL + _Z_EPS:
+                    raise ValueError(
+                        "Fresh trail overlap %.5f mm around move %d exceeds %.3f mm." % (v, fresh_at, _MAX_TRAIL)
+                    )
+    return dict(
+        segments=n,
+        tip_radius_mm=tip_radius,
+        body_height_mm=body_height,
+        prior_xy_padding_mm=_PAD,
+        trail_window_mm=_FRESH,
+        descending_segments=int(np.count_nonzero(delta[:, 2] < 0)),
+        steepest_drop_mm_per_mm=max(0.0, float(fall.max())),
+        max_global_drop_mm=max_dip,
+        min_body_gap_mm=body_height - max_dip,
+        prior_overlap_mm=old_peak,
+        fresh_overlap_mm=fresh_peak,
+        fresh_peak_move=fresh_at,
+        fresh_contact_segments=int(touched.sum()),
+        fresh_contact_length_upper_mm=float(lengths[touched].sum()),
+        candidate_pairs=pairs,
+    )
+'''[1:]
+
+
+# ===== nonplanar_orca/solid_spiral/export.py ========================================================
+_SOURCES['nonplanar_orca.solid_spiral.export'] = r'''
+"""Continuous Solid Spiral for OrcaSlicer 2.5.4 X1C adapter. AGPL-3.0-or-later."""
+
+import hashlib
+import json
+import math
+import re
+from dataclasses import dataclass
+from io import StringIO
+
+import numpy as np
+
+from . import selected
+from .headguard import Measurements
+from .planning import plan
+from .profile import Profile, require
+
+_LAYER = "; CHANGE_LAYER\n"
+_PAUSE = "; filament end gcode"
+_FIL = math.pi * 1.75**2 / 4
+
+
+@dataclass(frozen=True)
+class Insert:
+    profile: Profile
+    head: Measurements
+
+
+def validate_options(eff):
+    require(selected(eff), "Select Continuous Solid Spiral in Curved tops.")
+    require(
+        not eff.get("curved_tops", {}).get("ironing")
+        and not eff.get("curved_bottoms", {}).get("shells")
+        and not eff.get("bridges", {}).get("enabled")
+        and eff.get("waves", {}).get("mode", "off") == "off",
+        "Turn off ironing, curved bottoms, waves and bridges before using this pattern.",
+    )
+    return Measurements.read(eff)
+
+
+def prepare(mesh, st, named, eff, layers):
+    """Validate one host object before planning. Never modify Orca's base layers."""
+    require(
+        len(named) == 1 and len(st.world_xy) == 1 and (st.plate_models is None or len(st.plate_models) == 1),
+        "Use one object, one instance and one volume. Remove modifiers and other parts.",
+    )
+    require(st.name and not re.search(r"[\r\n;]", st.name), "Use a simple object name.")
+    world = np.asarray(st.world_xy[0], dtype=float)
+    require(world.shape == (2,) and np.isfinite(world).all(), "Unknown object placement.")
+    head = validate_options(eff)
+    heights = np.asarray(st.layer_print_z, dtype=float)
+    step = float(st.layer_heights[-1])
+    require(
+        abs(st.raft) < 0.0001
+        and 5 <= len(heights) == len(layers) <= 151
+        and 0.07999 <= step <= 0.20001
+        and np.allclose(heights, 0.2 + np.arange(len(heights)) * step, atol=0.0001, rtol=0)
+        and np.allclose(st.layer_heights, np.diff(heights, prepend=0.0), atol=0.0001, rtol=0),
+        "Use a 0.20 mm first layer and constant 0.08–0.20 mm layers without a raft.",
+    )
+    pr = Profile(mesh, heights)
+    require(abs(pr.top - heights[-1]) <= step + 0.001, "The layer stack differs from the mesh height.")
+    return Insert(pr, head)
+
+
+def _check_bed(header, settings):
+    """Match the actual start commands to one complete, reviewed Textured PEI setup."""
+    temp = settings.get("textured_plate_temp")
+    require(
+        temp in ("44", "55") and settings.get("textured_plate_temp_initial_layer") == temp,
+        "Use the same Textured PEI temperature for the first layer and subsequent layers. "
+        "Choose 44 C with compatible glue or 55 C with ventilation.",
+    )
+    require(
+        settings.get("temperature_vitrification") == "45"
+        and settings.get("chamber_temperature") == "0"
+        and settings.get("activate_chamber_temp_control") == "0",
+        "Use the original PLA Basic softening threshold and leave chamber heating off.",
+    )
+    require(
+        _heater_commands(header) == [["M140", "S" + temp], ["M190", "S" + temp]],
+        "Bed commands differ from the selected Textured PEI temperatures. Check the start G-code.",
+    )
+
+
+def _heater_commands(section):
+    """Ignore comments, including the escaped machine script in the config block."""
+    return [
+        line.partition(";")[0].split()
+        for line in section.splitlines()
+        if line.lstrip().upper().startswith(("M140", "M190", "M141", "M191"))
+    ]
+
+
+def _placement(header, st, pr):
+    """Match the actual exported machine and process, not just their display names."""
+    fields = re.findall(r"^; ([a-z0-9_]+) = ([^\n]*)$", header, re.M)
+    settings = dict(fields)
+    _check_bed(header, settings)
+    required = {
+        "printer_model": "Bambu Lab X1 Carbon",
+        "printer_settings_id": "Bambu Lab X1 Carbon 0.4 nozzle",
+        "curr_bed_type": "Textured PEI Plate",
+        "printable_area": "0x0,256x0,256x256,0x256",
+        "nozzle_diameter": "0.4",
+        "filament_diameter": "1.75",
+        "filament_type": "PLA",
+        "filament_density": "1.26",
+        "filament_settings_id": '"Bambu PLA Basic @BBL X1C"',
+        "ironing_type": "no ironing",
+        "wipe": "1",
+        "enable_support": "0",
+        "enable_prime_tower": "0",
+        "use_relative_e_distances": "1",
+        "filament_flow_ratio": "0.98",
+        "z_offset": "0",
+        "print_sequence": "by layer",
+        "initial_layer_print_height": "0.2",
+        "outer_wall_line_width": "0.42",
+        "xy_contour_compensation": "0",
+        "filament_shrink": "100%",
+        "filament_shrinkage_compensation_z": "100%",
+        "spiral_mode": "0",
+        "retraction_length": "0.8",
+        "retraction_speed": "30",
+        "retract_restart_extra": "0",
+        "slicing_pipeline_plugin": "Non-planar",
+        "post_process": "",
+        "gcode_flavor": "marlin",
+        "gcode_label_objects": "1",
+        "extruder_offset": "0x2",
+    }
+    for name, expected in required.items():
+        require(settings.get(name) == expected, "Use an X1 Carbon 0.4 mm PLA Basic profile. Check " + name + ".")
+    require(
+        abs(float(settings["layer_height"]) - st.layer_heights[-1]) < 0.0001, "Layer height changed since slicing."
+    )
+    require(
+        205 <= float(settings["nozzle_temperature"]) <= 220
+        and 205 <= float(settings["nozzle_temperature_initial_layer"]) <= 220,
+        "Use PLA Basic between 205 and 220 degrees C.",
+    )
+    require(
+        int(settings["bottom_shell_layers"]) >= pr.base_index + 1,
+        "Set Bottom shell layers to at least %d for this insert." % (pr.base_index + 1),
+    )
+    require(5 <= float(settings["filament_max_volumetric_speed"]) <= 50, "Check the PLA Basic volumetric limit.")
+    head = st.solid_spiral.head
+    limit = float(settings["printable_height"])
+    require(
+        0 < limit <= 250 and pr.top + max(1.3, head.lift) + 0.1 <= min(limit, head.height_limit or limit),
+        "The clearance lift exceeds the print height limit.",
+    )
+    # Hash only the supplied machine macros. A customized startup/shutdown or
+    # filament/layer script needs an independent review before it can be used.
+    macros = (
+        "machine_start_gcode",
+        "machine_end_gcode",
+        "layer_change_gcode",
+        "filament_start_gcode",
+        "filament_end_gcode",
+        "time_lapse_gcode",
+        "change_filament_gcode",
+    )
+    seq = sorted((k, s.replace("\\r", "")) for k, s in fields if k in macros)
+    require(
+        hashlib.sha256(repr(seq).encode()).hexdigest()
+        == "450539e38d825e13696a70200bc64440cb30b330497faf25388a25de4afd3bfe",
+        "Use the original Orca 2.5.4 X1C and PLA Basic machine scripts.",
+    )
+    require("; generated by OrcaSlicer 2.5.4 " in header, "OrcaSlicer 2.5.4 is required.")
+    for pair in (("G90", "G91"), ("M83", "M82"), ("G21", "G20")):
+        modes = re.findall(r"^[ \t]*(" + "|".join(pair) + r")\b", header, re.M)
+        require(modes and modes[-1] == pair[0], "Expected G90, M83 and G21 before the print.")
+    offset = np.array([float(s) for s in settings["extruder_offset"].split("x")])
+    # Round the translation only once. This preserves relative positions of
+    # the pre-screened four-decimal XY points even for fractional placements.
+    xy = (np.asarray(st.world_xy[0], dtype=float) - offset).round(4)
+    bounds = pr.foot + np.tile(xy, 2)
+    require(
+        np.all(bounds[:2] > 30) and np.all(bounds[2:] < 226),
+        "Center the insert on plate 1, away from the exclusion and purge areas.",
+    )
+    return xy, settings
+
+
+def _outer_bounds(layer):
+    """Recover XY bounds including interior extrema of Orca's fitted G2/G3 arcs."""
+    x = y = None
+    points = []
+    active = False
+    for line in layer.splitlines():
+        if line.startswith("; FEATURE: "):
+            if active:
+                break
+            active = line == "; FEATURE: Outer wall"
+        if not line.startswith(("G1 ", "G2 ", "G3 ")):
+            continue
+        args = {k: float(v) for k, v in re.findall(r"\b([XYIJE])(-?[.\d]+)", line.partition(";")[0])}
+        xx, yy = args.get("X", x), args.get("Y", y)
+        if active and args.get("E", 0) > 0 and ("X" in args or "Y" in args):
+            require(x is not None and y is not None, "Missing wall starting point.")
+            points.extend([(x, y), (xx, yy)])
+            if line[:2] in ("G2", "G3"):
+                cx, cy = x + args.get("I", 0.0), y + args.get("J", 0.0)
+                r = math.hypot(cx - x, cy - y)
+                sign = -1 if line[:2] == "G2" else 1
+                a = math.atan2(y - cy, x - cx)
+                sweep = (sign * (math.atan2(yy - cy, xx - cx) - a)) % math.tau
+                for theta in (0.0, math.pi / 2, math.pi, 3 * math.pi / 2):
+                    if (sign * (theta - a)) % math.tau <= sweep:
+                        points.append((cx + r * math.cos(theta), cy + r * math.sin(theta)))
+        x, y = xx, yy
+    require(len(points) >= 6, "Could not verify the base outer perimeter.")
+    return np.r_[np.min(points, axis=0), np.max(points, axis=0)]
+
+
+# Only the commands emitted inside Orca's labeled X1C model are expected.
+# Check the entire replaced span as well, so a pause or tool change cannot
+# silently disappear. Startup and shutdown use the checked stock macros.
+_MODEL_COMMANDS = frozenset(
+    (
+        "G1",
+        "G2",
+        "G3",
+        "G17",
+        "M73",
+        "M104",
+        "M106",
+        "M109",
+        "M204",
+        "M400",
+        "M622",
+        "M622.1",
+        "M623",
+        "M624",
+        "M625",
+        "M971",
+        "M976",
+        "M981",
+        "M991",
+        "M1002",
+        "M1004",
+    )
+)
+
+
+def _check_commands(body, settings, retained):
+    expected = float(settings["nozzle_temperature"])
+    for raw in body.splitlines():
+        code = raw.partition(";")[0].strip()
+        if not code:
+            continue
+        op = code.split(None, 1)[0]
+        require(op in _MODEL_COMMANDS, "Unsupported model command. Check custom G-code or tool changes.")
+        if op in ("M104", "M109"):
+            command = re.fullmatch(r"M10[49]\s+S([0-9]+(?:\.[0-9]+)?)", code)
+            require(command and float(command[1]) == expected, "Unexpected temperature change inside the model.")
+        if op == "M400":
+            require(re.fullmatch(r"M400(?:\s+P[0-9]+)?", code), "Unsupported pause inside the model.")
+    require(
+        expected == float(settings["nozzle_temperature_initial_layer"])
+        or re.search(r"^[ \t]*M10[49]\s+S", retained, re.M),
+        "Missing temperature transition before the spiral.",
+    )
+
+
+def _check_base(text, st, pr):
+    parts = text.split(_LAYER)
+    count = len(st.layer_print_z)
+    n = pr.base_index + 1
+    require(len(parts) == count + 1 and 1 < n < count, "Planar layer count mismatch.")
+    xy, settings = _placement(parts[0], st, pr)
+    body, sep, tail = text.partition(_LAYER)[2].partition(_PAUSE)
+    require(sep and tail and body.endswith("; FEATURE: Custom\n"), "Missing stock end section.")
+    require(_heater_commands(tail) == [["M140", "S0"]], "Expected only bed shutdown after the model.")
+    _check_commands(body, settings, _LAYER.join(parts[1 : n + 1]))
+    require(
+        not re.search(r"^; FEATURE: (?:Support|Prime tower|Skirt|Brim|Ironing)", body, re.M),
+        "Disable support, skirts, brims, ironing and prime towers.",
+    )
+    require(
+        not re.search(r"^; FEATURE: (?:Sparse infill|Internal [Bb]ridge|Bridge)", "".join(parts[1 : n + 1]), re.M),
+        "The retained base must be solid. Increase Bottom shell layers to at least %d." % n,
+    )
+    label = st.name + " id:0 copy 0"
+    require(
+        re.findall(r"^; printing object (.+)$", body, re.M) == [label] * count
+        and re.findall(r"^; stop printing object (.+)$", body, re.M) == [label] * count,
+        "Expected the same single labeled object on every layer.",
+    )
+    ids = re.findall(r"^; start printing object, unique label id: (\d+)$", body, re.M)
+    require(
+        len(ids) == count
+        and len(set(ids)) == 1
+        and re.findall(r"^; stop printing object, unique label id: (\d+)$", body, re.M) == ids
+        and body.count("\nM624 AQAAAAAAAAA=\n") == count
+        and body.count("\nM625\n") == count,
+        "Unexpected object cancellation labels.",
+    )
+    for i, z in enumerate(st.layer_print_z, 1):
+        q = re.match(r"; Z_HEIGHT: ([\d.]+)\n; LAYER_HEIGHT: ([\d.]+)\n", parts[i])
+        require(
+            q
+            and abs(float(q[1]) - z) < 0.0001
+            and abs(float(q[2]) - st.layer_heights[i - 1]) < 0.0001
+            and ("; layer num/total_layer_count: %d/%d\n" % (i, count)) in parts[i],
+            "Incorrect Orca layer marker at layer %d." % i,
+        )
+    expected = pr.foot + np.tile(xy, 2)
+    for i, inset, tol in ((1, 0.40, 0.21), (n, 0.21, 0.16)):
+        actual = _outer_bounds(parts[i])
+        require(
+            np.max(np.abs(actual - expected - [inset, inset, -inset, -inset])) < tol,
+            "Unexpected machine XY or a changed perimeter on layer %d. Recenter and slice again." % i,
+        )
+    for level, layer in enumerate(parts[1 : n + 1], 1):
+        require(
+            any(
+                "; FEATURE: " + kind + "\n" in layer
+                for kind in ("Internal solid infill", "Bottom surface", "Top surface")
+            ),
+            "Missing solid fill on base layer %d." % level,
+        )
+    base = _LAYER.join(parts[: n + 1])
+    prefix = parts[n + 1].partition("; layer num/total_layer_count: ")[0]
+    wipe = prefix.split("\n", 2)[-1]
+    require(
+        base.endswith("; stop printing object " + label + "\n")
+        and wipe.endswith("; stop printing object, unique label id: " + ids[0] + "\nM625\n")
+        and wipe.count("; WIPE_START\n") == wipe.count("; WIPE_END\n") == 1,
+        "Unknown base wipe transition.",
+    )
+    # Only retain a horizontal Orca wipe at the completed base. No Z motion
+    # is allowed until the head has been lifted clear of the part.
+    amounts = []
+    for line in wipe.splitlines():
+        if line.startswith(";") or line == "M625" or re.fullmatch(r"M73 P\d+ R\d+", line):
+            continue
+        require(re.fullmatch(r"G1(?: [XYEF]-?[.\d]+)+", line), "Unexpected command during the base wipe.")
+        p = {s[0]: float(s[1:]) for s in line.split()[1:]}
+        for k, j in [("X", 0), ("Y", 1)]:
+            require(k not in p or expected[j] - 1 <= p[k] <= expected[j + 2] + 1, "Wipe leaves the insert.")
+        amounts.append(p.get("E", 0))
+    require(amounts and max(amounts) <= 0 and abs(sum(amounts) + 0.8) < 0.0002, "Expected a 0.8 mm base retract.")
+    shutdown = text.rsplit("\nM625\n", 1)[1]
+    require(shutdown.startswith("M106 S0\n") and _PAUSE in shutdown, "Unexpected X1C shutdown.")
+    return xy, base, wipe, label, ids[0], shutdown
+
+
+def _estimates(text, base, rows):
+    """Use Orca's startup estimate, last retained base progress and actual segment feeds."""
+    timing = re.search(r"^; model printing time: (.*?); total estimated time: (.+)$", base, re.M)
+
+    def seconds(s):
+        return sum(
+            int(n) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit] for n, unit in re.findall(r"(\d+)([smhd])", s)
+        )
+
+    progress = re.findall(r"^M73 P(\d+) R\d+$", base, re.M)
+    require(timing and progress, "Missing stock time and progress fields.")
+    old = seconds(timing[2])
+    startup = old - seconds(timing[1])
+    initial = max(startup + 1, old * (int(progress[-1]) + 0.5) / 100)
+    duration = sum(r[3] for r in rows)
+    total = round(initial + duration + 42)
+
+    def percent(t):
+        return "M73 P%d R%d" % (min(99, int(100 * t / total)), max(0, int((total - t) / 60)))
+
+    base = re.sub(r"^M73 P(\d+) R\d+$", lambda m: percent(int(m[1]) * old / 100), base, flags=re.M)
+    base = base.replace(
+        timing[0],
+        "; model printing time: %dm %ds; total estimated time: %dm %ds"
+        % (*divmod(total - startup, 60), *divmod(total, 60)),
+    )
+    return base, initial, percent
+
+
+def _finish(text, shutdown, z, extra):
+    """Raise before XY parking. Keep the original off-part X1C shutdown."""
+    shutdown, changes = re.subn(
+        r"^G1 Z[\d.]+ F900 ; lower z a little$",
+        "G1 Z%.5f F900 ; maintain clearance until off insert" % z,
+        shutdown,
+        count=1,
+        flags=re.M,
+    )
+    require(changes == 1 and "G1 X65 Y245 F12000" in shutdown, "Unexpected shutdown clearance move.")
+    # Orca has already included machine priming. Replace just the removed
+    # model deposits. Wipe, retraction and unretraction are not deposits.
+    old = re.search(r"^; filament used \[mm\] = ([\d.]+)$", shutdown, re.M)
+    require(old, "Missing material estimate.")
+    length = float(old[1]) + extra
+    cc = length * _FIL / 1000
+    require(0 < length < 17000, "Unreasonable material estimate.")
+    for unit, value in [("mm", length), ("cm3", cc), ("g", cc * 1.26)]:
+        shutdown, n = re.subn(
+            r"^; filament used \[" + unit + r"\] = [\d.]+$",
+            "; filament used [%s] = %.2f" % (unit, value),
+            shutdown,
+            flags=re.M,
+        )
+        require(n == 1, "Missing material estimate for " + unit + ".")
+    cost = re.search(r"^; filament_cost = ([\d.]+)$", text, re.M)
+    if cost:
+        shutdown = re.sub(
+            r"^; filament cost = [\d.]+$",
+            "; filament cost = %.2f" % (cc * 1.26 * float(cost[1]) / 1000),
+            shutdown,
+            flags=re.M,
+        )
+    return shutdown
+
+
+def export(text, marker, st, eff):
+    require(st.solid_spiral is not None and marker not in text[:4096], "Unexpected or already processed slice.")
+    head = validate_options(eff)
+    require(head == st.solid_spiral.head, "Head settings changed. Slice the insert again.")
+    pr = st.solid_spiral.profile
+    xy, base, wipe, label, uid, shutdown = _check_base(text, st, pr)
+    start, raw = plan(pr, head)
+    require(np.all(np.isfinite(start)) and pr.base < start[2] < pr.base + 0.201, "Bad spiral entrance.")
+    n = pr.base_index + 1
+    count = n + len(raw)
+    pos = start
+    rows = []
+    added = 0.0
+    turns = 0
+    level = pr.base
+    for turn, z, groups in raw:
+        sec = 0.0
+        if turn:
+            turns += 1
+            require(turn == turns, "Discontinuous turn numbering.")
+        require(z > level and z <= pr.top + 0.0001, "Unexpected spiral layer height.")
+        level = z
+        for role, p, width in groups:
+            require(
+                p.ndim == 2
+                and p.shape[1] == 5
+                and len(p) > 0
+                and np.isfinite(p).all()
+                and p[:, 3].min() > 0
+                and 0.2 <= width <= 0.55,
+                "Invalid spiral extrusion.",
+            )
+            require(
+                p[:, 4].min() >= 180
+                and p[:, 4].max() <= 2400
+                and np.all(p[:, 4] == p[:, 4].round())
+                and np.all(p[:, :2] + xy >= 29.0)
+                and np.all(p[:, :2] + xy <= 227.0)
+                and p[:, 2].min() >= pr.base - 0.00001
+                and p[:, 2].max() <= pr.top + 0.0001,
+                "Spiral outside the tested coordinates or speed limits.",
+            )
+            d = np.linalg.norm(np.diff(p[:, :3], axis=0, prepend=pos[None, :]), axis=1)
+            pos = p[-1, :3]
+            sec += float(np.sum(60 * d / p[:, 4]))
+            added += float(p[:, 3].sum())
+        # Allow a small nominal acceleration overhead. All times are estimates.
+        rows.append((turn, z, groups, sec * 1.037))
+    require(
+        abs(pos[2] - pr.top) < 0.0001 and turns == pr.info["wall_turns"] + 1 and rows[-1][2][-1][0] == "skin",
+        "Unexpected crown ending.",
+    )
+    replacement = text[len(base) :].partition(_PAUSE)[0]
+    removed = sum(float(e) for e in re.findall(r"^G[123] [XY][^;\n]*? E([.\d]+)", replacement, re.M))
+    require(removed > 0, "Expected model paths above the base.")
+    base, elapsed, progress = _estimates(text, base, rows)
+    base = re.sub(r"(; layer num/total_layer_count: \d+/)\d+", lambda m: m[1] + str(count), base)
+    base = re.sub(r"^; total layer number: .+$", "; total layer number: " + str(count), base, flags=re.M)
+    base = re.sub(r"^; max_z_height: .+$", "; max_z_height: %.5f" % pr.top, base, flags=re.M)
+    names = {
+        "wall": "; FEATURE: Outer wall",
+        "inward": "; INWARD ARM\n; FEATURE: Internal solid infill",
+        "outward": "; THROUGH CENTER TO OUTWARD ARM",
+        "rim": "; RIM CONNECTION",
+        "terrace": "; INWARD ARM / support spiral\n; FEATURE: Internal solid infill",
+        "ramp": "; RIM CONNECTION\n; graded connector",
+        "skin": "; FEATURE: Top surface",
+    }
+    output = StringIO()
+
+    def line(s):
+        output.write(s + "\n")
+
+    line(marker)
+    line("; Continuous Solid Spiral / X1 Carbon 0.4 / experimental / supervised trial")
+    line("; Solid spiral profile " + json.dumps(pr.info, allow_nan=False, separators=(",", ":"), default=float))
+    line("; Estimated time includes a nominal motion allowance. Inspect the export before printing.")
+    output.write(base)
+    line("; non-planar: continuous solid spiral above Z%.5f" % pr.base)
+    prev = pr.base
+    feed = 0
+    sx, sy = start[:2] + xy
+    for i, (turn, z, groups, seconds) in enumerate(rows, n + 1):
+        line("; CHANGE_LAYER")
+        line("; Z_HEIGHT: %.5f" % z)
+        line("; LAYER_HEIGHT: %.5f" % (z - prev))
+        prev = z
+        if i == n + 1:
+            output.write(re.sub(r"^M73 P\d+ R\d+\n", "", wipe, flags=re.M))
+        line("; layer num/total_layer_count: %d/%d" % (i, count))
+        line("M73 L%d" % i)
+        line("M991 S0 P%d ;notify layer change" % (i - 1))
+        line(progress(elapsed))
+        if i == n + 1:
+            # Retain the temperature and fan settings established by the planar base.
+            line("; printing object " + label)
+            line("; start printing object, unique label id: " + uid)
+            line("M624 AQAAAAAAAAA=")
+            line("M204 S1500\nG1 Z%.5f F720" % (pr.base + head.lift))
+            line("G1 X%.4f Y%.4f F9000" % (sx, sy))
+            line("G1 Z%.5f F720\nG1 E0.8 F1800\nM204 S700" % start[2])
+            line("; BEGIN RISING SPIRAL")
+        if turn and turn == max(1, turns - 4):
+            line("M204 S500")
+        if turn:
+            suffix = " CONTINUOUS INWARD FINISH" if turn == turns else " OUTER RISE"
+            line("; TURN %d" % turn + suffix)
+        for role, p, width in groups:
+            line(names[role])
+            line("; LINE_WIDTH: %.4f" % width)
+            for x, y, h, e, v in p:
+                move = "G1 X%.4f Y%.4f Z%.5f E%.7f" % (x + xy[0], y + xy[1], h, e)
+                if feed != v:
+                    move += " F%d" % v
+                    feed = v
+                line(move)
+        elapsed += seconds
+    line("; END RISING SPIRAL")
+    line("; non-planar: end of curved top shells")
+    line("; stop printing object " + label)
+    line("G1 E-0.8 F1800")
+    line("; stop printing object, unique label id: " + uid)
+    lift = math.ceil((pr.top + max(1.30, head.lift)) * 10) / 10
+    line("M625\nG1 Z%.5f F720\nM400" % lift)
+    output.write(_finish(text, shutdown, lift, added - removed))
+    summary = (
+        "Experimental Continuous Solid Spiral. %d rising walls and %d finish revolutions. "
+        "Predicted fresh trail contact %.3f mm. Review the exported path and supervise the trial."
+        % (pr.info["wall_turns"], pr.info["crown_turns"], pr.info["clearance"]["fresh_overlap_mm"])
+    )
+    if "\n; textured_plate_temp = 44\n" in base:
+        summary += " Textured PEI 44 C. Use compatible plate glue and check adhesion."
+    else:
+        summary += " Textured PEI 55 C. Vent the enclosure for PLA and observe the Orca advisory."
+    return output.getvalue(), summary
+'''[1:]
+
+
+# ===== nonplanar_orca/solid_spiral/headguard.py =====================================================
+_SOURCES['nonplanar_orca.solid_spiral.headguard'] = r'''
+"""Use the plugin's measured print head and the separate nozzle face.
+
+All dimensions in mm. AGPL-3.0-or-later.
+"""
+
+import math
+from dataclasses import dataclass
+
+import numpy as np
+
+from ..head import CLEARANCE_DEFAULTS, NOZZLE_HALF_ANGLE, head_from_clearance
+from .clearance import _FRESH, _MAX_TRAIL, _Z_EPS, _candidates, _pair_peak, check_path
+from .profile import require
+
+
+@dataclass(frozen=True)
+class Measurements:
+    sides: tuple
+    face: float
+    lift: float
+    height_limit: float
+
+    @classmethod
+    def read(cls, cfg):
+        require(cfg.get("head_check") == "avoid", "Select Avoid on the Print head tab.")
+        c = cfg.get("clearance", {})
+        require(
+            all(k in c and math.isfinite(float(c[k])) for k in CLEARANCE_DEFAULTS),
+            "Enter the complete measured print head.",
+        )
+        values = {k: float(c[k]) for k in CLEARANCE_DEFAULTS}
+        require(values != CLEARANCE_DEFAULTS, "Replace the stock A1 example with your measured head.")
+        require(
+            0.30 <= values["nozzle_height"] <= values["envelope_radius"] <= 500
+            and 0.30 <= values["gantry_height"] <= 500
+            and all(1 <= v <= 90 for k, v in values.items() if k.startswith("angle_")),
+            "Check head radius, four angles, nozzle height and gantry height.",
+        )
+        diameter = float(cfg["curved_tops"].get("tip_diameter", 0))
+        require(0.4 < diameter <= 1.4, "Enter the measured flat tip diameter, over 0.4 and at most 1.4 mm.")
+        lift, limit = float(cfg.get("travel_lift", 0.6)), float(cfg.get("max_print_height", 0))
+        require(0 <= lift <= 10 and math.isfinite(limit) and limit >= 0, "Check the travel lift and height limit.")
+        return cls(tuple(values.items()), diameter, max(0.6, lift), limit)
+
+    def screen(self, xyz, widths, base):
+        c = dict(self.sides)
+        head = head_from_clearance(c)
+        require(head is not None, "Missing print-head envelope.")
+        # A body spanning all XY directions deliberately overestimates the
+        # reach of the heater, shroud and gantry. No directional gap can
+        # override this lower bound. Use the entered face, with the same
+        # minimum screening radius as the original X1C experiment.
+        radius = max(0.6, self.face / 2)
+        body = min(c["nozzle_height"], head.gantry_clearance())
+        result = check_path(xyz, widths, base, radius, body)
+        result.update(
+            measured_tip_diameter_mm=self.face,
+            nozzle_boxes=_check_cone(xyz, widths, head, radius, result["max_global_drop_mm"]),
+        )
+        return result
+
+
+def _check_cone(xyz, widths, head, tip, dip):
+    """Bound swept 3D nozzle boxes against all earlier segments.
+
+    Above the flat disk, conservative XY interval intersections include
+    both segment endpoints, the entire bead radius and the nozzle taper.
+    A box whose underside stays above the maximum dip cannot touch. The
+    global body check already encloses every non-nozzle component.
+    """
+    boxes = [b for b in head.finite_boxes() if not b.block and b.nozzle and b.min[2] <= dip + 0.01]
+    if dip <= _Z_EPS:
+        return 0
+    a, b = xyz[:-1], xyz[1:]
+    mid = 0.5 * (a[:, :2] + b[:, :2])
+    half = np.abs(b[:, :2] - a[:, :2]) * 0.5
+    lengths = np.linalg.norm(b[:, :2] - a[:, :2], axis=1)
+    lo = np.minimum(a[:, 2], b[:, 2])
+    hi = np.maximum(a[:, 2], b[:, 2])
+    # The upstream cone starts at a 0.3 mm radius. Extend it to enclose
+    # the independently specified flat tip before expanding for bead width.
+    extra = max(0.0, tip - 0.3) + 0.01
+    boxes.sort(key=lambda box: box.min[2])
+    # The upstream cone boxes start at Z +0.30. Bound the taper below
+    # them by expanding the flat disk by the largest possible height
+    # difference in each segment pair. Reuse the continuous disk test,
+    # which separates the last 1 mm of fresh extrusion from older passes.
+    slope = math.tan(math.radians(NOZZLE_HALF_ANGLE))
+    band = min(0.30, dip)
+    face = tip + 0.5 * widths
+    unit = (b - a) / lengths[:, None]
+    traveled = np.r_[0.0, np.cumsum(lengths)]
+    outer = tip + band * slope
+    for box in boxes:
+        rx = max(abs(box.min[0]), abs(box.max[0])) + extra
+        ry = max(abs(box.min[1]), abs(box.max[1])) + extra
+        outer = max(outer, math.hypot(rx, ry))
+    reach = outer + 0.5 * widths
+    for q, p in _candidates(mid, lengths, reach, lo, hi, xyz[:, 2]):
+        dz = hi[p] - lo[q]
+        for fresh, limit in ((False, 0.0), (True, _MAX_TRAIL)):
+            possible = (
+                (traveled[q] - traveled[p + 1] <= _FRESH + 1.0e-10)
+                if fresh
+                else (traveled[q + 1] - traveled[p] >= _FRESH - 1.0e-10)
+            )
+            possible &= dz > limit + _Z_EPS
+            if not possible.any():
+                continue
+            excess = np.minimum(band, dz[possible]) - limit
+            for _ in range(3):
+                peak = _pair_peak(
+                    xyz, unit, lengths, traveled, face, q[possible], p[possible], fresh, slope * excess
+                )
+                if not (peak > limit + _Z_EPS).any():
+                    break
+                # Each pass bounds the feasible height more tightly.
+                excess = np.minimum(excess, np.maximum(0.0, peak - limit))
+            else:
+                require(False, "The nozzle taper immediately above the tip may touch deposited material.")
+        diff = mid[p] - mid[q]
+        span = half[p] + half[q] + (0.5 * widths[p] + extra)[:, None]
+        for box in boxes:
+            high = dz >= box.min[2] - 0.01
+            if not high.any():
+                break
+            hit = high & np.all(diff + span >= box.min[:2], axis=1) & np.all(diff - span <= box.max[:2], axis=1)
+            require(not hit.any(), "The nozzle cone may touch the previously deposited material.")
+    return len(boxes)
+'''[1:]
+
+
+# ===== nonplanar_orca/solid_spiral/planning.py ======================================================
+_SOURCES['nonplanar_orca.solid_spiral.planning'] = r'''
+"""Mesh-driven path construction. AGPL-3.0-or-later."""
+
+from math import pi
+
+import numpy as np
+
+from .headguard import Measurements
+from .profile import TAU, ease, lookup, require, smooth, unit
+
+FIL = pi * 1.75**2 / 4
+
+
+def arc(p):
+    return np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(p[:, :2], axis=0), axis=1))]
+
+
+def resample(p, spacing=0.172, tight=0.063):
+    a = arc(p)
+    step = tight + (spacing - tight) * ease(np.minimum(a, a[-1] - a) / 3.5)
+    s = np.r_[0.0, np.cumsum(np.diff(a) * 2 / (step[1:] + step[:-1]))]
+    v = np.linspace(0, s[-1], max(2, round(s[-1]) + 1))
+    return np.column_stack([np.interp(v, s, col) for col in p.T])
+
+
+def link(a, b):
+    n = max(1, round(np.linalg.norm(b[:2] - a[:2]) / 0.105))
+    return np.linspace(a, b, n + 1)[1:]
+
+
+def area(p):
+    a = p - p.mean(0)
+    b = np.roll(a, 1, axis=0)
+    return 0.5 * abs(np.sum(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]))
+
+
+def contour(r, c):
+    return c + unit(TAU * np.arange(len(r)) / len(r)) * r[:, None]
+
+
+def radial_norm(r):
+    d = (np.roll(r, -1) - np.roll(r, 1)) * len(r) / (2 * TAU)
+    return r / np.hypot(r, d)
+
+
+def feed(p, speed, low=6.0):
+    a = arc(p)
+    return np.round(4 * (low + (speed - low) * ease(np.minimum(a[1:], a[-1] - a[1:]) / 4.0))) * 15
+
+
+def assigned(p, q, speed):
+    ds = np.diff(arc(p))
+    return np.column_stack([p[1:], ds * q / FIL, speed])
+
+
+def wall_radii(pr, extra=0, skin=None):
+    base, join = pr.base, pr.join
+    rise = join - base
+    # A finer stack where contours recede rapidly. Avoid a short last step.
+    h = np.linspace(base, join, 500)
+    weight = 1 / (0.079 + 0.087 * ease((pr.top - h - 2.78) / 2.44))
+    y = np.r_[0.0, np.cumsum((weight[1:] + weight[:-1]) * 0.5 * np.diff(h))]
+    nz = max(3, round(y[-1])) + extra
+    tops = np.interp(np.linspace(0, y[-1], nz + 1), y, h)
+    radii = []
+    for i, z in enumerate(tops[1:]):
+        r = pr.radii((z + tops[i]) * 0.5)
+        r -= 0.203 / np.clip(radial_norm(r), 0.74, 1)
+        if radii:
+            r = np.minimum(r, radii[-1])
+        radii.append(r)
+    # Finish the wall with one lane separating its end from the skin.
+    final = np.minimum(pr.br - 0.203, pr.crown + 0.347 / np.clip(radial_norm(pr.crown), 0.78, 1))
+    adj = final - radii[-1]
+    for i in range(nz):
+        radii[i] += adj * ease((i - nz + 5) / 4)
+    radii = np.minimum(np.array(radii), pr.br - 0.203)
+    radii = np.minimum.accumulate(np.array(radii)[::-1] * -1, axis=0)[::-1] * -1
+    shrink = np.max(-np.diff(radii, axis=0))
+    # Try progressively finer walls on broader caps without forcing a
+    # sub-0.065 mm step, then decline if neighboring levels still separate.
+    if shrink >= 0.61 and rise / (nz + 1) >= 0.065 and extra < 12:
+        return wall_radii(pr, extra + 1, skin)
+    if skin is not None:
+        # The last wall follows the first crown revolution, whose actual
+        # inward retreat is not included in the nominal wall-to-wall step.
+        # Predict that retreat on the same angular grid, accounting for the
+        # seam blend where the penultimate wall already follows its successor.
+        phase = (pr.seam - pr.a) % TAU
+        progress = phase / (TAU - 0.40 / lookup(final, pr.seam))
+        retain = 1 - ease((progress - 0.74) / 0.26)
+        target = crown_offset(pr, skin, pr.a, phase)[0]
+        retreat = np.maximum(0.0, radii[-1] - target)
+        step = retain * (radii[-2] - radii[-1]) + retreat
+        if shrink >= 0.61 or step.max() >= 0.62:
+            # Distribute the required inset backwards. Limit the correction
+            # to half a bead and never move the seating or final contour.
+            original = radii.copy()
+            limit = np.maximum(0.0, 0.595 - retreat) / np.maximum(0.01, retain)
+            for j in range(nz - 2, 0, -1):
+                gap = np.minimum(0.595, limit) if j == nz - 2 else 0.595
+                correction = np.maximum(0.0, radii[j] - radii[j + 1] - gap)
+                correction = np.maximum(correction, smooth(correction, 4, True))
+                radii[j] = np.maximum(radii[j + 1], radii[j] - correction)
+            inset = float(np.max(original - radii))
+            require(inset <= 0.205, "Wall support would require more than half a bead of inset.")
+            pr.info.update(wall_redistribution_mm=round(inset, 5))
+            shrink = np.max(-np.diff(radii, axis=0))
+    require(shrink < 0.61, "Outer contour moves in by %.2f mm in one wall pass." % shrink)
+    return tops, radii
+
+
+def crown_offset(pr, skin, angle, phase):
+    """Radius of a wall tracking the first revolution of the finish."""
+    rel = skin[:-1, :2] - pr.C
+    beta = np.unwrap(np.arctan2(rel[:, 1], rel[:, 0]))
+    inside = np.interp(phase, beta[0] - beta, np.linalg.norm(rel, axis=1))
+    normal = np.clip(lookup(radial_norm(pr.crown), angle), 0.77, 1.0)
+    return inside + 0.347 / normal, inside, normal
+
+
+def wall(pr, r, other, z0, z1, h0, first, skin=None):
+    # A seam channel is reserved for the outbound material.
+    n = round(TAU * np.mean(r) / 0.061)
+    u = np.linspace(0, 1, n + 1)
+    v = 0.78 * ease(u / 0.20) + 0.22 * u
+    seam = 0.40 / lookup(other, pr.seam)
+    a = pr.seam - (TAU - seam) * u
+    # Transition between neighboring levels tangentially.
+    delta = ease((u - 0.74) / 0.26)
+    b = lookup(r, a) * (1 - delta) + lookup(other, a) * delta
+    if skin is not None:
+        # The skin retreats by a bead on the first trip around. Match its
+        # actual radius at each angle to avoid a widening gap at the rim.
+        target, inside, normal = crown_offset(pr, skin, a, pr.seam - a)
+        b[1:] = np.minimum(b[1:], target[1:])
+        radial = (b - inside) * normal
+        require(radial.min() > 0.224 and radial.max() < 0.392, "Wall and crown spacing outside the trial range.")
+        pr.info.update(join_pitch_mm=[round(float(radial.min()), 4), round(float(radial.max()), 4)])
+    start = z0 + min(0.08, (z1 - z0) * 0.82) if first else z0
+    z = start + (z1 - start) * v
+    path = resample(np.c_[pr.C + b[:, None] * unit(a), z, v], 0.174, 0.106)
+    v = path[1:, 3]
+    dz = path[1:, 2] - z0 if first else (1 - v) * h0 + v * (z1 - z0)
+    q = 0.98 * dz * (0.41 - (1 - pi / 4) * dz)
+    w = path[:, :3]
+    return w[0], assigned(w, q, feed(w, 18.0, 6.0))
+
+
+def double_spiral(pr, r, other, entry, z, h):
+    # Resample about the XY centroid of each layer to avoid crowding one
+    # side when the apex is off-center. Approximate normal inset for one bead.
+    norm = np.maximum(radial_norm(r), 0.65)
+    aa = np.angle(np.exp(1j * (pr.a - pr.seam)))
+    follow = np.where(
+        aa < 0, 1 - ease(-aa / 0.265), 1 - ease(np.maximum(aa - 0.40 / np.mean(other), 0.0) / (0.26 * TAU))
+    )
+    rad = r - (r - other) * follow - 0.391 / norm
+    shape = pr.C + pr.d * rad[:, None]
+    ctr = pr.C + 2.0 / 3.0 * np.sum(pr.d * rad[:, None] ** 3, axis=0) / np.sum(rad**2)
+    dv = shape - ctr
+    t = np.arctan2(dv[:, 1], dv[:, 0])
+    rc = np.interp(pr.a, t, np.linalg.norm(dv, axis=1), period=TAU)
+    rc = smooth(rc, 2, True)
+    nrm = radial_norm(rc)
+    offset = entry[:2] - ctr
+    a0 = np.arctan2(offset[1], offset[0])
+    pitch = 0.352 if h < 0.117 else 0.382
+    turns = max(4, round(np.mean(rc * nrm) / (2 * pitch)))
+    require(
+        np.min(rc * nrm) / (2 * turns) > 0.187 and np.max(rc) / (2 * turns) < 0.54, "Part too elongated to fill."
+    )
+
+    def arm(add):
+        x = np.linspace(0.0, turns - add, round((turns - add) * 211) + 1)
+        s = x - np.floor(x)
+        t = x + (0.91 * (ease((s - 0.79) / 0.21) - s)) * (1 - ease(x / min(4.0, turns * 0.68)))
+        a = a0 + x * TAU
+        rm = lookup(rc, a)
+        frac = np.clip(1 - (t + add) / turns, 0, 1)
+        rm = rm + (np.mean(rc) - rm) * 0.56 * (1 - ease(frac / 0.31))
+        return ctr + (rm * frac)[:, None] * unit(a)
+
+    inward = resample(arm(0), 0.24, 0.066)
+    outward = resample(arm(0.5), 0.24, 0.066)[::-1]
+    # Keep the center join in one tangent direction. The two arms have
+    # opposite angular phase and meet at exactly one point.
+    start = entry[:2]
+    ent = link(start, inward[0])
+    a = len(ent) + len(inward) - 1
+    end = pr.C + pr.v * lookup(other, pr.seam)
+    bend = end - pr.v * 0.53 + pr.t * 0.015
+    rim = np.vstack([link(outward[-1], bend), link(bend, end)])
+    xy = np.vstack([start, ent, inward[1:], outward[1:], rim])
+    p = np.c_[xy, np.full(len(xy), z)]
+    mid = 0.5 * (xy[1:] + xy[:-1]) - ctr
+    phi = np.arctan2(mid[:, 1], mid[:, 0])
+    width = lookup(rc * nrm, phi) / (2 * turns)
+    radius = np.linalg.norm(mid, axis=1)
+    width = width + (0.33 - width) * (1 - ease(radius / 1.1))
+    width[: len(ent)] = 0.30
+    width[-len(rim) :] = 0.268
+    d = np.diff(arc(p))
+    boundary = pr.C + pr.d * (r - 0.19 / norm)[:, None]
+    volume = 0.98 * h * area(boundary)
+    q = width * volume / (d @ width)
+    speed = min(35.0, 16.0 + 6.5 * (pr.top - z))
+    f = np.minimum(feed(p, speed), 15 * np.round((6 + (speed - 6) * ease(radius / 4.0)) * 4))
+    values = assigned(p, q, f)
+    return [
+        ("inward", values[:a], pitch + 0.025),
+        ("outward", values[a : -len(rim)], pitch + 0.025),
+        ("rim", values[-len(rim) :], 0.36),
+    ]
+
+
+def make_skin(pr):
+    # Invert the full measured polar profiles at many heights, then place
+    # revolutions according to area-equivalent radius instead of fixed dz.
+    u = np.linspace(0, 1, 201)
+    table = np.vstack([np.interp(pr.depth * u**2, row, pr.rr) for row in pr.dep])
+    table = np.minimum(table, pr.crown[:, None])
+    table = table[:, 43:44] * (u / 0.215) + (table - table[:, 43:44] * (u / 0.215)) * ease((u - 0.12) / 0.165)
+    for j in range(12):
+        table = 0.5 * table + 0.25 * (np.roll(table, 1, axis=0) + np.roll(table, -1, axis=0))
+    for j in range(4):
+        table[:, 1:-1] = 0.25 * table[:, :-2] + 0.5 * table[:, 1:-1] + 0.25 * table[:, 2:]
+    table += ((pr.crown - table[:, -1])[:, None]) * ease((u - 0.89) / 0.11)
+    table = np.maximum.accumulate(table, axis=1)
+    eq = np.sqrt((table**2).mean(0))
+    n = max(7, round(np.mean(pr.crown * radial_norm(pr.crown)) / 0.335))
+    v = np.linspace(0, n, round(n * 289) + 1)
+    phase = v - np.floor(v)
+    # Avoid a large angular gap on entering the full curved face.
+    progress = v + 0.64 * (ease((phase - 0.55) / 0.45) - phase) * (1 - ease(v / 3.0))
+    f = np.interp((1 - progress / n) * eq[-1], eq, u)
+    z = pr.top - pr.depth * f * f
+    angle = pr.seam - v * TAU
+    ind = np.mod(angle / TAU, 1) * len(pr.a)
+    a = ind.astype(int)
+    b = f * (len(u) - 1)
+    i = np.minimum(b.astype(int), len(u) - 2)
+
+    def get(k):
+        return table[k % len(pr.a), i] * (1 - (b - i)) + table[k % len(pr.a), i + 1] * (b - i)
+
+    rad = get(a) * (1 - (ind - a)) + get(a + 1) * (ind - a)
+    xy = pr.C + rad[:, None] * unit(angle)
+    raw = np.c_[xy, z]
+    raw[0, :2] = pr.start
+    raw[-1, :2] = pr.C
+    p = resample(raw, 0.143, 0.054)
+    # Compare neighboring revolutions along common bearings, excluding the
+    # undefined angle at the apex. Stop on severe crowding or open tracks.
+    polar = p[:-1, :2] - pr.C
+    bearing = np.unwrap(-np.arctan2(polar[:, 1], polar[:, 0]))
+    require(np.all(np.diff(bearing) > 0), "Reversed direction in the crown.")
+    radius = np.linalg.norm(polar, axis=1)
+    take = bearing + TAU <= bearing[-1]
+    gap = radius[take] - np.interp(bearing[take] + TAU, bearing, radius)
+    require(gap.min() > 0.12 and gap.max() < 0.56, "Crown track spacing exceeds the trial range.")
+    pr.info.update(radial_pitch_min_mm=round(float(gap.min()), 4), radial_pitch_max_mm=round(float(gap.max()), 4))
+    residual = pr.height(p[:, :2]) - p[:, 2]
+    require(
+        np.isfinite(residual).all() and np.max(np.abs(residual)) <= 0.065,
+        "The face deviates from the intended spiral by over 0.065 mm.",
+    )
+    pr.info.update(
+        crown_turns=n,
+        crown_residual_max_mm=round(float(np.abs(residual).max()), 5),
+        crown_length_mm=round(float(arc(p)[-1]), 3),
+    )
+    return p
+
+
+def grade(pr, p):
+    # Work from the real entry tangent. Find the lowest neighboring point
+    # of the final skin within a padded tip footprint, at each ramp station.
+    s = np.linspace(0.0, pr.R, round(pr.R / 0.018) + 1)
+    rel = p[:, :2] - pr.start
+    a = -rel @ pr.v
+    b = rel @ pr.t
+    lim = np.minimum(pr.height(pr.start - s[:, None] * pr.v), pr.top)
+    for i in np.flatnonzero(abs(b) < 0.935):
+        w = np.sqrt(0.935**2 - b[i] ** 2)
+        j, k = np.searchsorted(s, [a[i] - w, a[i] + w])
+        lim[j:k] = np.minimum(lim[j:k], p[i, 2])
+    lim = np.maximum(pr.join, np.minimum.accumulate(lim[::-1])[::-1] - 0.013)
+    # Prefer a shallow return if the measured crown leaves room to reach
+    # the design height without sacrificing support around the peak.
+    for slope in (0.077, 0.085, 0.092, 0.100, 0.109, 0.118, 0.126, 0.132):
+        z = np.minimum.accumulate(lim - slope * s) + slope * s
+        z = np.maximum.accumulate(z)
+        if np.interp(pr.R - 1.76, s, z) >= pr.top - 0.111:
+            break
+    high = min(pr.top - 0.114, np.interp(pr.R - 1.55, s, z) - 0.003)
+    require(
+        np.isfinite(high) and high > pr.join + 0.042 and high > pr.top - 0.219,
+        "Insufficient room for the hidden return.",
+    )
+    return s, z, high
+
+
+def shelf(pr, zz, ramp_cut, j, last):
+    # Leave an unfilled lane under the descent and cap the radius to keep
+    # the trailing side of the nozzle clear during the later finish.
+    outer = pr.radii(zz + 0.015)
+    r = np.minimum(pr.radii(zz + 0.094), outer - 0.864 / np.maximum(radial_norm(outer), 0.67))
+    if j:
+        dot = pr.d @ pr.v * ramp_cut
+        det = dot**2 - ramp_cut**2 + 0.934**2
+        mask = (det > 0) & (dot > 0)
+        r[mask] = np.minimum(r[mask], dot[mask] - np.sqrt(det[mask]))
+    else:
+        y = np.angle(np.exp(1j * (pr.a - pr.seam))) * pr.R
+        r -= 0.55 * np.exp(-((y / 0.765) ** 2))
+    require(r.min() > 0.42, "Too little room above the last shelf.")
+    # Bound the derivative of log radius on either side of the notch.
+    step = np.exp(1.18 * TAU / len(r))
+    for k in range(60):
+        nxt = np.minimum(r, step * np.minimum(np.roll(r, 1), np.roll(r, -1)))
+        if np.all(r == nxt):
+            break
+        r = nxt
+    ctr = pr.C - pr.v * min(0.40, 0.071 * max(0, j - 1))
+    q = pr.C + pr.d * r[:, None] - ctr
+    theta = np.arctan2(q[:, 1], q[:, 0])
+    rho = np.interp(pr.a, theta, np.linalg.norm(q, axis=1), period=TAU)
+    n = max(3, round(np.mean(rho) / 0.348 + 0.35))
+    angle = pr.seam + (0.67 / max(lookup(rho, pr.seam), 1.0) if not last else -0.032)
+    u = np.linspace(0, 1, n * 200 + 1)
+    a = angle + TAU * n * u
+    shape = lookup(rho, a)
+    blend = np.clip((1 - u) * 1.13, 0, 1)
+    rad = (1 - u) * (shape * blend + np.minimum(np.mean(rho), shape * 1.36) * (1 - blend))
+    xy = resample(ctr + rad[:, None] * unit(a), 0.148, 0.066)
+    if j % 2:
+        xy = xy[::-1]
+        xy = xy[np.linalg.norm(xy - ctr, axis=1) > 0.245]
+    return np.c_[xy, np.full(len(xy), zz)]
+
+
+def build_end(pr, end, skin):
+    s, z, high = grade(pr, skin)
+    count = max(2, 2 * round((1 + (high - pr.join) / 0.084) / 2))
+    levels = np.linspace(pr.join, high, count)
+    decks = []
+    last = end
+    for j, level in enumerate(levels):
+        cut = float(np.interp(level, z, s))
+        ring = shelf(pr, level, pr.R - cut, j, j == len(levels) - 1)
+        decks.append(np.vstack([link(last, ring[0]), ring[1:]]))
+        last = decks[-1][-1]
+    xs = np.linspace(cut, 0, round(cut / 0.09) + 1)
+    pts = np.c_[pr.start - pr.v * xs[:, None], np.minimum(np.interp(xs, s, z), high)]
+    pts[-1] = skin[0]
+    conn = np.vstack([link(last, pts[0]), pts[1:]])
+    pr.info.update(
+        terraces=count, under_peak_mm=round(pr.top - high, 4), return_length_mm=round(float(arc(conn)[-1]), 4)
+    )
+    return decks, conn
+
+
+def measure_tracks(points, r, origin, stride, step):
+    # Allocate material cells to their nearest short extrusion segment.
+    # Local stencil, no full mesh-distance matrix. Positive-E segments only.
+    a = points[:-1, :2]
+    d = points[1:, :2] - a
+    d2 = np.sum(d * d, axis=1)
+    require(np.all(d2 > 1e-7) and d2.max() < 0.43**2, "Degenerate sample")
+    m = (a + 0.5 * d - origin) / step
+    Q = np.rint(m).astype(np.int32)
+    span = int(np.ceil(r / step + 0.5 + np.sqrt(d2.max()) * 0.5 / step))
+    iy, ix = np.mgrid[-span : span + 1, -span : span + 1]
+    ix = ix.ravel()
+    iy = iy.ravel()
+    # Chunking limits peak temporary allocation on the desktop.
+    best = np.full(stride * stride, 1e6)
+    idx = np.full(len(best), -1, "i")
+    for start in range(0, len(a), 450):
+        h0 = slice(start, start + 450)
+        X = Q[h0, 0, None] + ix
+        Y = Q[h0, 1, None] + iy
+        dx = (X - m[h0, 0, None]) * step
+        dy = (Y - m[h0, 1, None]) * step
+        u = np.clip((dx * d[h0, 0, None] + dy * d[h0, 1, None]) / d2[h0, None], -0.5, 0.5)
+        val = (dx - u * d[h0, 0, None]) ** 2 + (dy - u * d[h0, 1, None]) ** 2
+        ii, jj = np.nonzero(val < r * r)
+        key = Y[ii, jj] * stride + X[ii, jj]
+        require(key.min() >= 0 and key.max() < len(best), "Cell outside bounds")
+        dist = val[ii, jj]
+        np.minimum.at(best, key, dist)
+        take = dist == best[key]
+        idx[key[take]] = start + ii[take]
+    keys = np.flatnonzero(idx >= 0)
+    return keys, idx[keys], step**2
+
+
+def flow_decks(pr, base, end, decks, conn, skin):
+    step = 0.044
+    combined = np.vstack([end, *decks, conn, skin])
+    origin = combined[:, :2].min(0) - 1.0
+    stride = int(np.ceil((np.ptp(combined[:, :2], axis=0).max() + 2.0) / step))
+    floor = np.full(stride**2, base)
+    last = end
+    paths = []
+    for j, p in enumerate(decks + [conn, skin[1:]]):
+        top = j == len(decks) + 1
+        back = j == len(decks)
+        a = np.vstack([last, p])
+        last = p[-1]
+        dist = np.diff(arc(a))
+        ctr = (a[1:] + a[:-1]) * 0.5
+        cells, owner, cell_area = measure_tracks(a, 0.225 if not back else 0.164, origin, stride, step)
+        height = ctr[owner, 2] - floor[cells]
+        if not top and not back:
+            height = np.clip(height, 0.013, a[-1, 2] - (base if not j else decks[j - 1][-1, 2]))
+        elif back:
+            height = np.clip(height, 0.018, 0.159)
+        else:
+            frac = float(np.mean(height > 0.28))
+            pr.info.update(
+                deep_cells_fraction=round(frac, 5), skin_gap_p95_mm=round(float(np.percentile(height, 95)), 4)
+            )
+            require(frac < 0.045, "Insufficient support under the top skin.")
+            height = np.clip(height, 0.058, 0.215)
+        volume = np.bincount(owner, weights=height * cell_area, minlength=len(dist))
+        floor[cells] = np.maximum(floor[cells], ctr[owner, 2])
+        rho = smooth(volume / dist, 3 if not top else 4)
+        radius = np.linalg.norm(ctr[:, :2] - pr.C, axis=1)
+        if not top and not back:
+            rho = np.clip(0.986 * rho, 0.010, 0.046)
+            f = np.minimum(feed(a, 16.0 - (j >= 5) * 2.0), 60 * (6 + 6 * radius))
+        elif back:
+            rho = np.clip(0.82 * rho, 0.009, 0.035)
+            f = np.full(len(dist), 360.0)
+        else:
+            d = arc(a)
+            left = d[-1] - d[1:]
+            rho = np.clip(rho * 0.972, 0.022, 0.078)
+            # Limit the area assigned to the open end of the last turn.
+            # A gentle metering reduction unloads pressure before lift.
+            nominal = (pr.top - decks[-1][-1, 2]) * 0.298
+            lim = nominal + 0.047 * ease((radius - 0.35) / 1.16)
+            rho = np.minimum(rho, lim)
+            blend = ease((3.6 - left) / 3.6)
+            rho = (1 - blend) * rho + blend * (0.019 + 0.012 * ease(left / 2.7))
+            entry = ease(1.0 - d[1:] / 1.35)
+            rho = (1 - entry) * rho + entry * 0.030
+            f = np.minimum(feed(a, 13.5, 4.5), 60 * (4.5 + radius * 5.5))
+        paths.append(assigned(a, rho, 15 * np.rint(f / 15)))
+    return paths
+
+
+def plan(pr, head: Measurements):
+    """Return the initial XYZ and grouped XYZ, relative E and feed moves.
+
+    Each group describes one role. One row corresponds to one set of Orca
+    progress markers. No travel interrupting the continuous path is allowed.
+    """
+    skin = make_skin(pr)
+    tops, rs = wall_radii(pr, skin=skin)
+    rows = []
+    for j, r in enumerate(rs):
+        z = tops[j + 1]
+        other = rs[min(j + 1, len(rs) - 1)]
+        origin, w = wall(
+            pr, r, other, tops[j], z, tops[j] - tops[j - 1], j == 0, skin if j == len(rs) - 1 else None
+        )
+        if not j:
+            start = origin
+        else:
+            require(
+                np.linalg.norm(origin - rows[-1][2][-1][1][-1, :3]) < 0.0001, "Internal wall continuity error."
+            )
+        if j == len(rs) - 1:
+            prev = rows[-1][2][0][1][:, :2] - pr.C
+            curr = w[:, :2] - pr.C
+            theta = np.arctan2(curr[:, 1], curr[:, 0])
+            space = np.interp(
+                theta, np.arctan2(prev[:, 1], prev[:, 0]), np.linalg.norm(prev, axis=1), period=TAU
+            ) - np.linalg.norm(curr, axis=1)
+            pr.info.update(last_wall_step_mm=round(float(space.max()), 4))
+            require(space.max() < 0.62, "Insufficient support at the crown perimeter.")
+        groups = [("wall", w, 0.41)]
+        if j < len(rs) - 1:
+            groups.extend(double_spiral(pr, r, other, w[-1, :3], z, z - tops[j]))
+        rows.append((j + 1, float(z), groups))
+    end = w[-1, :3]
+    decks, conn = build_end(pr, end, skin)
+    tracks = flow_decks(pr, tops[-2], end, decks, conn, skin)
+    groups.append(("terrace", tracks[0], 0.37))
+    for tr in tracks[1:-2]:
+        groups = [("terrace", tr, 0.37)]
+        rows.append((0, float(tr[-1, 2]), groups))
+    groups.append(("ramp", tracks[-2], 0.34))
+    rows.append((len(rs) + 1, pr.top, [("skin", tracks[-1], 0.3492)]))
+    start = np.array([round(float(q), 5 if i == 2 else 4) for i, q in enumerate(start)])
+    widths = []
+    arrays = []
+    for n, z, groups in rows:
+        for role, tr, width in groups:
+            tr[:, :2] = tr[:, :2].round(4)
+            tr[:, 2] = tr[:, 2].round(5)
+            tr[:, 3] = tr[:, 3].round(7)
+            arrays.append(tr)
+            widths.append(np.full(len(tr), width))
+    data = np.vstack(arrays)
+    xyz = np.vstack([start, data[:, :3]])
+    ds = np.diff(arc(xyz))
+    require(
+        np.all(np.isfinite(data)) and np.all(data[:, 3:] > 0) and ds.min() > 0.012 and ds.max() < 0.43,
+        "Malformed or tiny extrusion move.",
+    )
+    v = data[:, 4] / (60 * ds)
+    flow = float(np.max(v * data[:, 3]) * FIL)
+    vz = float(np.max(v * abs(np.diff(xyz[:, 2]))))
+    require(flow < 5 and vz < 4, "Excessive extrusion or vertical speed (%.3f, %.3f)." % (flow, vz))
+    pr.info.update(
+        wall_turns=len(rs),
+        max_retreat_mm=round(float(np.max(-np.diff(rs, axis=0))), 4),
+        max_flow_mm3_s=round(flow, 4),
+        max_z_speed_mm_s=round(vz, 4),
+        part_E_mm=round(float(data[:, 3].sum()), 3),
+        motion_s=round(float(np.sum(1 / v)), 2),
+    )
+    pr.info["clearance"] = head.screen(xyz, np.concatenate(widths), pr.base)
+    return start, rows
+'''[1:]
+
+
+# ===== nonplanar_orca/solid_spiral/profile.py =======================================================
+_SOURCES['nonplanar_orca.solid_spiral.profile'] = r'''
+"""Geometry acquisition and radial level sets. Units in millimeters.
+AGPL-3.0-or-later. Experimental curved insert support, 2026-12-26.
+"""
+
+from math import pi
+
+import numpy as np
+
+from ..geometry.mesh import MeshSlicer
+from ..geometry.raster import Grid, rasterize, sample
+
+TAU = 2 * pi
+
+
+def require(ok, why):
+    if not ok:
+        raise ValueError("Continuous Solid Spiral stopped. " + why)
+
+
+def ease(t):
+    t = np.clip(t, 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def smooth(v, w=3, cycle=False):
+    if w < 1:
+        return v
+    q = np.arange(-w, w + 1)
+    k = np.exp(-0.5 * (q / (w * 0.52)) ** 2)
+    return np.convolve(np.pad(v, (w, w), mode="wrap" if cycle else "edge"), k / k.sum(), mode="valid")
+
+
+def unit(a):
+    return np.stack([np.cos(a), np.sin(a)], axis=-1)
+
+
+def lookup(r, a):
+    t = np.mod(a / TAU, 1) * len(r)
+    i = t.astype(int) if hasattr(t, "astype") else int(t)
+    return r[i % len(r)] + (t - i) * (r[(i + 1) % len(r)] - r[i % len(r)])
+
+
+def radial(poly, ctr, angles):
+    pts = np.asarray(poly.exterior.coords)[:-1] - ctr
+    return np.interp(angles, np.arctan2(pts[:, 1], pts[:, 0]), np.linalg.norm(pts, axis=1), period=TAU)
+
+
+def check_section(sl, h):
+    g = sl.slice(h)
+    require(g.is_valid and not g.is_empty, "No closed outline at Z%.3f." % h)
+    p = max(g.geoms, key=lambda a: a.area)
+    require(
+        g.area - p.area < 0.015
+        and sum(
+            abs(
+                float(
+                    np.dot(np.asarray(r.coords)[:-1, 0], np.asarray(r.coords)[1:, 1])
+                    - np.dot(np.asarray(r.coords)[1:, 0], np.asarray(r.coords)[:-1, 1])
+                )
+            )
+            * 0.5
+            for r in p.interiors
+        )
+        < 0.015,
+        "Section has islands or holes at Z%.3f." % h,
+    )
+    require(p.area / p.convex_hull.area > 0.975, "Concave or divided section at Z%.3f." % h)
+    return p
+
+
+class Profile:
+    """A single-valued surface measured from the original triangle positions."""
+
+    def __init__(self, mesh, heights):
+        lo, hi = mesh.bounds
+        self.top = float(hi[2])
+        self.size = hi - lo
+        require(
+            len(mesh.faces) <= 1100000 and len(mesh.faces) > 20,
+            "Expected a closed triangulated insert below 1.1 M faces.",
+        )
+        require(
+            np.all(np.isfinite(mesh.vertices)) and abs(lo[2]) < 0.015,
+            "Place the insert upright on its flat bottom.",
+        )
+        require(
+            np.all((self.size[:2] >= 12) & (self.size[:2] <= 48)) and 0.95 < self.top < 12,
+            "Trial accepts 12–48 mm in X and Y and 0.95–12 mm in Z.",
+        )
+        require(max(self.size[:2]) / min(self.size[:2]) < 1.64, "Insert too elongated.")
+        # Require oriented manifold edges. Euler count alone would accept a
+        # damaged or disconnected mesh. Check the input before rasterization.
+        F = np.asarray(mesh.faces, dtype=np.int64)
+        nv = len(mesh.vertices)
+        edges = F.ravel() * nv + F[:, [1, 2, 0]].ravel()
+        twin = (edges % nv) * nv + edges // nv
+        edges.sort()
+        twin.sort()
+        require(
+            np.array_equal(edges, twin) and not (np.diff(edges) == 0).any(),
+            "Open, non-manifold or misoriented mesh.",
+        )
+        used = np.unique(F)
+        euler = len(used) - len(F) // 2
+        del edges, twin
+        # Require one connected surface independently of the Euler check.
+        # Tiny extra closed shells can otherwise evade sparse section tests.
+        labels = np.arange(nv)
+        for _ in range(48):
+            current = labels[F]
+            low = current.min(axis=1)
+            parent = labels.copy()
+            for column in current.T:
+                np.minimum.at(parent, column, low)
+            labels = parent[parent]
+            if labels[used].min() == labels[used].max():
+                break
+        else:
+            require(False, "Separate shells or disconnected fragments. Use one continuous mesh.")
+        del used, labels, current, parent, low
+        g = Grid.around(*lo[:2], *hi[:2], 0.062, pad=0.186)
+        H, N = rasterize(mesh, g, "top", chunk=100000)
+        B, _ = rasterize(mesh, g, "bottom", chunk=100000)
+        valid = np.isfinite(H)
+        require(
+            np.mean(valid) > 0.48
+            and np.percentile(B[valid], 99.45) < 0.045
+            and np.sum(valid & (B > 0.08)) * g.res**2 < 0.45,
+            "The bottom must be flat and supported.",
+        )
+        X, Y = g.centers()
+        # Check vertical folds or concealed features by integrating the
+        # envelope against signed volume; ignore only raster edge noise.
+        tri = mesh.vertices[F]
+        vol = np.sum(np.einsum("ij,ij->i", tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))) / 6
+        est = float(H[valid].sum() * g.res**2)
+        require(vol > 0 and abs(vol - est) < max(0.009 * vol, 0.45), "Overhang, internal void or invalid volume.")
+        down = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])[:, 2]
+        fold = float(-down[(tri[:, :, 2].min(axis=1) > 0.05) & (down < 0)].sum() * 0.5)
+        sl = MeshSlicer(mesh)
+        foot = check_section(sl, 0.32)
+        if fold > 0.02 or euler != 2:
+            # A tessellated vertical skirt can contain microscopic slivers.
+            # Only tolerate these within a 0.15 mm band at its perimeter.
+            import shapely
+
+            mask = (tri[:, :, 2].min(axis=1) > 0.05) & (down < 0)
+            xy = tri[mask, :, :2].mean(axis=1)
+            inner_fold = -down[mask][shapely.contains_xy(foot.buffer(-0.15), *xy.T)].sum() * 0.5
+            require(fold < 0.006 * foot.area and inner_fold < 0.008, "Underside or fold inside the part.")
+            require(
+                euler == 2
+                or (
+                    fold > 0.02
+                    and float(np.sum(~valid & shapely.contains_xy(foot.buffer(-0.15), X, Y)) * g.res**2) < 0.01
+                ),
+                "Bore, separate shell or internal hole.",
+            )
+
+        del down, tri
+        self.volume = float(vol)
+        high = H >= self.top - 0.012
+        require(np.any(high), "Peak is sharper than the raster.")
+        self.C = np.array([np.mean(X[high]), np.mean(Y[high])])
+        ctr = self.C
+        require(
+            np.linalg.norm(ctr - 0.5 * (lo[:2] + hi[:2])) < 0.225 * min(self.size[:2]),
+            "Apex too far from the center.",
+        )
+        self.grid = g
+        self.H = H
+        require(self.top - self.height(ctr[None, :])[0] < 0.012, "Multiple peaks or a central depression.")
+        self.foot = np.array(foot.bounds)
+        self.a = np.arange(512) * TAU / 512
+        self.d = unit(self.a)
+        base_r = smooth(radial(foot, ctr, self.a), 2, True)
+        require(base_r.min() > 4.5, "Narrow base or offset peak.")
+        ray = np.arange(0, base_r.max() + 0.5, 0.024)
+        P = ctr + ray[None, :, None] * self.d[:, None, :]
+        h = self.height(P.reshape(-1, 2)).reshape(P.shape[:2])
+        inner = ray[None, :] < base_r[:, None] - 0.24
+        require(np.isfinite(h[inner]).all(), "Missing surface on radial profile.")
+        # Unfiltered adverse motion identifies two-lobed and dimpled caps.
+        clean = np.where(np.isfinite(h), h, 0.0)
+        env = np.minimum.accumulate(clean, axis=1)
+        loss = clean - env
+        require(float(loss[inner].max()) < 0.052, "Multiple peaks, grooves or non-monotone slopes.")
+        self.rr = ray
+        self.dep = self.top - env
+        self.br = base_r
+        # Stable vertical-to-top break. Excludes isolated sub-nozzle edge flecks.
+        inset = self.height(ctr + self.d * (base_r - 0.16)[:, None])
+        self.rim = float(np.percentile(inset, 2.5))
+        require(
+            self.rim > 0.80 and self.top - self.rim > 0.17,
+            "A vertical seating rim and a measurable curved face are required.",
+        )
+        require(
+            (self.top - self.rim) / min(self.size[:2]) <= 0.225, "This dome is too steep for the current trial."
+        )
+        for z in [
+            self.rim * 0.69,
+            self.rim + (self.top - self.rim) * 0.43,
+            self.rim + (self.top - self.rim) * 0.81,
+        ]:
+            section = check_section(sl, z)
+            require(section.difference(foot.buffer(0.115)).area < 0.02, "Overhanging section.")
+        require(
+            np.max(abs(radial(check_section(sl, self.rim * 0.62), ctr, self.a) - base_r)) < 0.24,
+            "Base sides must be nearly vertical.",
+        )
+        # Evaluate crown depth from the mesh, staying out of steep regions.
+        depth = min(0.948, self.top - self.rim - 0.052)
+        while depth > 0.125:
+            m = H > self.top - depth - 0.01
+            slope = float(np.percentile(np.degrees(np.arccos(np.clip(N[m], 0, 1))), 99.9))
+            rad = self.radii(self.top - depth)
+            # Check whether even the longest available radius can carry a
+            # return to the intended support level. Reserve the same entry
+            # footprint, center runout and height buffer used by grade().
+            # Raise the join on compact domes rather than steepening the
+            # ramp or allowing a larger unsupported height under the skin.
+            reach = np.minimum(rad, base_r - 0.565).max()
+            budget = 0.132 * max(0.0, reach - 0.935 - 1.76) + 0.114 - 0.013
+            if slope < 12.9 and rad.min() > 3.6 and rad.max() < 1.75 * rad.min() and depth <= budget:
+                break
+            depth -= 0.025
+        require(depth > 0.125 and rad.min() > 3.6, "No sufficiently broad and gentle single crown.")
+        self.angle = slope
+        self.join = self.top - depth
+        self.depth = depth
+        self.crown = np.minimum(self.radii(self.join), base_r - 0.565)
+        require(self.crown.min() > 3.55, "Crown too narrow for this nozzle.")
+        # Pick an existing Orca layer inside the straight skirt. Leave room
+        # for several connected increasing wall passes, even on low caps.
+        cut = min(self.rim - 0.045, self.join - 0.34)
+        layers = np.array(heights)
+        eligible = np.flatnonzero((layers > 0.53) & (layers <= cut + 0.00001))
+        require(len(eligible) > 0, "Too little seating base.")
+        self.base_index = int(eligible[-1])
+        self.base = float(layers[self.base_index])
+        # The sloping connector runs down one of the long radii. Very
+        # similar directions prefer the front of the part.
+        score = smooth(self.crown, 7, True) - 0.045 * self.crown.max() * np.sin(self.a)
+        self.seam = float(self.a[np.argmax(score)])
+        self.v = unit(self.seam)
+        self.t = unit(self.seam + pi / 2)
+        self.R = float(lookup(self.crown, self.seam))
+        self.start = ctr + self.v * self.R
+        self.info = dict(
+            base_z=round(self.base, 5),
+            join_z=round(self.join, 5),
+            top_z=round(self.top, 5),
+            peak_xy=ctr.round(3).tolist(),
+            rim_sample_mm=round(self.rim, 3),
+            cap_depth=round(depth, 4),
+            slope_999_degrees=round(slope, 2),
+            size_mm=self.size.round(3).tolist(),
+            volume_mm3=round(float(vol), 3),
+        )
+
+    def height(self, p):
+        return sample(self.H, self.grid, p[:, 0], p[:, 1])
+
+    def radii(self, z):
+        # Invert Z along all rays. Linear interpolation of a monotone profile.
+        d = self.top - z
+        vals = np.array([np.interp(d, h, self.rr) for h in self.dep])
+        return smooth(np.minimum(vals, self.br), 3, True)
+'''[1:]
+
+
 # ===== nonplanar_orca/support.py ====================================================================
 _SOURCES['nonplanar_orca.support'] = r'''
 """Which support still holds something up once the layers are non-planar.
@@ -19962,6 +21729,8 @@ svg .mi.iron { stroke-width: 1.2; stroke-dasharray: 3 2.5; }
 .cap { color: var(--muted); font-size: 12.5px; margin: 2px 0 4px; }
 /* Orca's rows: the label, then a box 132 px wide with the unit inside; the explanation on hover */
 .row { display: grid; grid-template-columns: minmax(0, 1fr) 132px; column-gap: 10px; align-items: center; min-height: 32px; padding: 1px 14px 1px 0; }
+.row.solid-pattern { grid-template-columns: minmax(0, 1fr); row-gap: 4px; margin: 6px 0; }
+.row.solid-pattern select { font-size: 13px; }
 .row > label { min-width: 0; color: var(--label); font-size: 14px; line-height: 1.3; }
 input[type=number], input[type=text], select, textarea { width: 100%; height: 30px; margin: 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 0;
   background-color: var(--bg); color: var(--fg); font: 14px var(--font); outline: none; }
@@ -20140,6 +21909,13 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
           layers only: in these layers the plugin prints its moves at their layer.</p>
         <div id="contourFields"></div></section>
       <p class="callout" id="modeTip"></p>
+      <p class="callout warn" id="solidNotice" role="status" hidden>
+        <b>X1 Carbon trial</b> · 0.4 mm nozzle · PLA Basic · OrcaSlicer 2.5.4<br>
+        On Textured PEI, select 44 °C with compatible glue or 55 °C with ventilation in the filament preset.
+        Use the same bed temperature on every layer.<br>
+        Enter the measured diameter of the flat face around the nozzle opening. In <b>Print head</b>, enter your measurements
+        and set <b>Head check</b> to <b>Avoid</b>. Review the exported path and verify physical clearance before printing.
+      </p>
       <p class="note" id="planesNote"></p>
     </div>
     <div id="extrasBox" hidden>
@@ -20281,10 +22057,14 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     helical: "Single wall: Orca's Spiral vase done by the plugin, no retraction or lift at the layer changes, without switching Orca's setting (with Orca's own Spiral vase on, the plugin leaves the object to Orca). Woven walls: Orca's Seam position picks where the walls change lanes (Aligned keeps it in one place). Both need the object to print alone in its layers (one object, or Print sequence: By object); beside other objects only the outer wall spirals (set the seam to Aligned). Curved bottoms, top-shell and infill waves and bridges set under Flat + extras also work here."};
   // [key, label, kind, help, min, max, step, options]
   var F = {
-    curved_tops: [["curved_tops.shells", "Curved top shells", "int", "How many shells follow the top. They are the top of Orca's top skin there: with fewer shells than Top shell layers the rest stays solid under them.", 1, 8, 1],
+    curved_tops: [
+      ["curved_tops.top_pattern", "Top pattern", "sel", "Auto uses a spiral on round tops and lines elsewhere.", 0, 0, 0,
+       [["auto", "Auto"], ["lines", "Lines"], ["concentric", "Concentric"], ["spiral", "Spiral"], ["solid_spiral", "Continuous Solid Spiral (experimental)"]]],
+      ["curved_tops.tip_diameter", "Flat tip diameter (mm)", "num", "Measure across the entire flat nozzle face. Enter over 0.4 mm and at most 1.4 mm.", 0.41, 1.4, 0.01],
+      ["curved_tops.shells", "Curved top shells", "int", "How many shells follow the top. They are the top of Orca's top skin there: with fewer shells than Top shell layers the rest stays solid under them.", 1, 8, 1],
       ["curved_tops.max_angle", "Steepest top shell (°)", "num", "Steeper tops stay flat (Orca's steps).", 1, 80, 1]],
     curved_tops_more: [["curved_tops.min_angle", "Flattest top shell (°)", "num", "Flatter tops stay as Orca prints them.", 0, 30, 0.5], ["curved_tops.min_area", "Smallest area (mm²)", "num", "", 0, 10000, 1],
-      ["curved_tops.top_pattern", "Top pattern", "sel", "Auto: a spiral on round tops, else lines.", 0, 0, 0, [["auto", "Auto"], ["lines", "Lines"], ["concentric", "Concentric"], ["spiral", "Spiral"]]], ["curved_tops.fill_angle", "Fill angle (°)", "num", "", 0, 180, 1],
+      ["curved_tops.fill_angle", "Fill angle (°)", "num", "", 0, 180, 1],
       ["curved_tops.perimeters", "Edge loops", "int", "", 0, 5, 1], ["curved_tops.line_width", "Line width (mm)", "num", "0: Orca's top surface width.", 0, 2, 0.01],
       ["curved_tops.speed", "Speed (mm/s)", "num", "0: Orca's top surface speed.", 0, 500, 1], ["curved_tops.top_flow", "Top shell flow", "num", "", 0.5, 1.5, 0.01],
       ["curved_tops.ironing", "Ironing", "bool", "A low-flow pass over the curved top."], ["curved_tops.slope_lift", "Tip lift on slopes", "bool", "Lifts the top shell so the flat nozzle face doesn't gouge it."],
@@ -20470,6 +22250,26 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     Object.keys(OH_ONLY).forEach(function (k) {
       var el = $("f_overhangs_" + k), off = OH_ONLY[k].split(" ").indexOf(style) < 0;
       if (el) { el.disabled = off; el.closest(".row").classList.toggle("dim", off); } });
+  }
+  function syncSolidSpiral() {
+    var solid = get("mode") === "curved_tops" && get("curved_tops.top_pattern") === "solid_spiral";
+    $("solidNotice").hidden = !solid;
+    $("modeTip").hidden = solid;
+    if (get("mode") !== "curved_tops") return;
+    $("modeCap").textContent = solid ?
+      "Place one solid insert with a single rounded peak on its flat base. This pattern replaces the walls, fill and finish above the solid base." :
+      modeCaption("curved_tops");
+    $("moreBox").hidden = solid;
+    $("modeFields").querySelectorAll("[data-key]").forEach(function (el) {
+      var row = el.closest(".row"), key = el.getAttribute("data-key");
+      if (key === "curved_tops.top_pattern") row.classList.toggle("solid-pattern", solid);
+      else row.hidden = key === "curved_tops.tip_diameter" ? !solid : solid;
+    });
+    var tip = $("f_curved_tops_tip_diameter");
+    tip.required = solid;
+    tip.disabled = !solid;
+    tip.setAttribute("aria-describedby", "solidNotice");
+    if (solid && tip.value === "0") tip.value = "";
   }
   function syncHelical() {  // Single wall: Orca's vase rules; the woven walls' settings don't apply
     var off = !!get("helical.vase");
@@ -21044,6 +22844,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       if (get("bridges.enabled")) on.push("catenary bridges");
       if (on.length) $("modeTip").textContent = TIPS[m] + " Also on (set under Flat + extras): " + on.join(", ") + ".";
     }
+    syncSolidSpiral();
     drawPictures();
     $("raw").value = JSON.stringify(cfg, null, 2);
   }
@@ -21090,7 +22891,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   var headTimer = null;
   function unsaved() { return !!(Object.keys(pending).length || rawPending || Object.keys(pendingObj).length || Object.keys(resetObj).length); }
   function changed() {
-    $("raw").value = JSON.stringify(cfg, null, 2); drawPictures(); syncBottoms(); syncOverhangs(); syncHelical(); clearTimeout(headTimer); headTimer = setTimeout(askHead, 250);
+    $("raw").value = JSON.stringify(cfg, null, 2); drawPictures(); syncBottoms(); syncOverhangs(); syncHelical(); syncSolidSpiral(); clearTimeout(headTimer); headTimer = setTimeout(askHead, 250);
     if (DOCKED && unsaved()) { status("Unsaved changes: press Save", "bad"); $("save").disabled = false; }
     renderScope();
   }
@@ -21190,6 +22991,13 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   var runOpen = false;
   $("pipeSelect").onclick = function () { send({cmd: "select"}); status("Selecting…"); };
   $("save").onclick = function () {
+    var tip = $("f_curved_tops_tip_diameter");
+    if (tip && tip.required && !tip.checkValidity()) {
+      showTab("layers");
+      tip.focus();
+      status("Enter the measured flat tip diameter, over 0.4 and at most 1.4 mm.", "bad");
+      return;
+    }
     if (host.saveConfig && boot.dialog) { host.saveConfig(cfg); status("Saved", "ok"); return; }
     status(flush() ? "Saving…" : "Nothing changed since the last save", "");
   };
