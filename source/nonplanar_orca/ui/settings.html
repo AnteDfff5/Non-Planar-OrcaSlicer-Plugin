@@ -86,6 +86,8 @@ svg .mi.iron { stroke-width: 1.2; stroke-dasharray: 3 2.5; }
 .cap { color: var(--muted); font-size: 12.5px; margin: 2px 0 4px; }
 /* Orca's rows: the label, then a box 132 px wide with the unit inside; the explanation on hover */
 .row { display: grid; grid-template-columns: minmax(0, 1fr) 132px; column-gap: 10px; align-items: center; min-height: 32px; padding: 1px 14px 1px 0; }
+.row.solid-pattern { grid-template-columns: minmax(0, 1fr); row-gap: 4px; margin: 6px 0; }
+.row.solid-pattern select { font-size: 13px; }
 .row > label { min-width: 0; color: var(--label); font-size: 14px; line-height: 1.3; }
 input[type=number], input[type=text], select, textarea { width: 100%; height: 30px; margin: 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 0;
   background-color: var(--bg); color: var(--fg); font: 14px var(--font); outline: none; }
@@ -264,6 +266,13 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
           layers only: in these layers the plugin prints its moves at their layer.</p>
         <div id="contourFields"></div></section>
       <p class="callout" id="modeTip"></p>
+      <p class="callout warn" id="solidNotice" role="status" hidden>
+        <b>X1 Carbon trial</b> · 0.4 mm nozzle · PLA Basic · OrcaSlicer 2.5.4<br>
+        On Textured PEI, select 44 °C with compatible glue or 55 °C with ventilation in the filament preset.
+        Use the same bed temperature on every layer.<br>
+        Enter the measured diameter of the flat face around the nozzle opening. In <b>Print head</b>, enter your measurements
+        and set <b>Head check</b> to <b>Avoid</b>. Review the exported path and verify physical clearance before printing.
+      </p>
       <p class="note" id="planesNote"></p>
     </div>
     <div id="extrasBox" hidden>
@@ -405,10 +414,14 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     helical: "Single wall: Orca's Spiral vase done by the plugin, no retraction or lift at the layer changes, without switching Orca's setting (with Orca's own Spiral vase on, the plugin leaves the object to Orca). Woven walls: Orca's Seam position picks where the walls change lanes (Aligned keeps it in one place). Both need the object to print alone in its layers (one object, or Print sequence: By object); beside other objects only the outer wall spirals (set the seam to Aligned). Curved bottoms, top-shell and infill waves and bridges set under Flat + extras also work here."};
   // [key, label, kind, help, min, max, step, options]
   var F = {
-    curved_tops: [["curved_tops.shells", "Curved top shells", "int", "How many shells follow the top. They are the top of Orca's top skin there: with fewer shells than Top shell layers the rest stays solid under them.", 1, 8, 1],
+    curved_tops: [
+      ["curved_tops.top_pattern", "Top pattern", "sel", "Auto uses a spiral on round tops and lines elsewhere.", 0, 0, 0,
+       [["auto", "Auto"], ["lines", "Lines"], ["concentric", "Concentric"], ["spiral", "Spiral"], ["solid_spiral", "Continuous Solid Spiral (experimental)"]]],
+      ["curved_tops.tip_diameter", "Flat tip diameter (mm)", "num", "Measure across the entire flat nozzle face. Enter over 0.4 mm and at most 1.4 mm.", 0.41, 1.4, 0.01],
+      ["curved_tops.shells", "Curved top shells", "int", "How many shells follow the top. They are the top of Orca's top skin there: with fewer shells than Top shell layers the rest stays solid under them.", 1, 8, 1],
       ["curved_tops.max_angle", "Steepest top shell (°)", "num", "Steeper tops stay flat (Orca's steps).", 1, 80, 1]],
     curved_tops_more: [["curved_tops.min_angle", "Flattest top shell (°)", "num", "Flatter tops stay as Orca prints them.", 0, 30, 0.5], ["curved_tops.min_area", "Smallest area (mm²)", "num", "", 0, 10000, 1],
-      ["curved_tops.top_pattern", "Top pattern", "sel", "Auto: a spiral on round tops, else lines.", 0, 0, 0, [["auto", "Auto"], ["lines", "Lines"], ["concentric", "Concentric"], ["spiral", "Spiral"]]], ["curved_tops.fill_angle", "Fill angle (°)", "num", "", 0, 180, 1],
+      ["curved_tops.fill_angle", "Fill angle (°)", "num", "", 0, 180, 1],
       ["curved_tops.perimeters", "Edge loops", "int", "", 0, 5, 1], ["curved_tops.line_width", "Line width (mm)", "num", "0: Orca's top surface width.", 0, 2, 0.01],
       ["curved_tops.speed", "Speed (mm/s)", "num", "0: Orca's top surface speed.", 0, 500, 1], ["curved_tops.top_flow", "Top shell flow", "num", "", 0.5, 1.5, 0.01],
       ["curved_tops.ironing", "Ironing", "bool", "A low-flow pass over the curved top."], ["curved_tops.slope_lift", "Tip lift on slopes", "bool", "Lifts the top shell so the flat nozzle face doesn't gouge it."],
@@ -594,6 +607,26 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     Object.keys(OH_ONLY).forEach(function (k) {
       var el = $("f_overhangs_" + k), off = OH_ONLY[k].split(" ").indexOf(style) < 0;
       if (el) { el.disabled = off; el.closest(".row").classList.toggle("dim", off); } });
+  }
+  function syncSolidSpiral() {
+    var solid = get("mode") === "curved_tops" && get("curved_tops.top_pattern") === "solid_spiral";
+    $("solidNotice").hidden = !solid;
+    $("modeTip").hidden = solid;
+    if (get("mode") !== "curved_tops") return;
+    $("modeCap").textContent = solid ?
+      "Place one solid insert with a single rounded peak on its flat base. This pattern replaces the walls, fill and finish above the solid base." :
+      modeCaption("curved_tops");
+    $("moreBox").hidden = solid;
+    $("modeFields").querySelectorAll("[data-key]").forEach(function (el) {
+      var row = el.closest(".row"), key = el.getAttribute("data-key");
+      if (key === "curved_tops.top_pattern") row.classList.toggle("solid-pattern", solid);
+      else row.hidden = key === "curved_tops.tip_diameter" ? !solid : solid;
+    });
+    var tip = $("f_curved_tops_tip_diameter");
+    tip.required = solid;
+    tip.disabled = !solid;
+    tip.setAttribute("aria-describedby", "solidNotice");
+    if (solid && tip.value === "0") tip.value = "";
   }
   function syncHelical() {  // Single wall: Orca's vase rules; the woven walls' settings don't apply
     var off = !!get("helical.vase");
@@ -1168,6 +1201,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       if (get("bridges.enabled")) on.push("catenary bridges");
       if (on.length) $("modeTip").textContent = TIPS[m] + " Also on (set under Flat + extras): " + on.join(", ") + ".";
     }
+    syncSolidSpiral();
     drawPictures();
     $("raw").value = JSON.stringify(cfg, null, 2);
   }
@@ -1214,7 +1248,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   var headTimer = null;
   function unsaved() { return !!(Object.keys(pending).length || rawPending || Object.keys(pendingObj).length || Object.keys(resetObj).length); }
   function changed() {
-    $("raw").value = JSON.stringify(cfg, null, 2); drawPictures(); syncBottoms(); syncOverhangs(); syncHelical(); clearTimeout(headTimer); headTimer = setTimeout(askHead, 250);
+    $("raw").value = JSON.stringify(cfg, null, 2); drawPictures(); syncBottoms(); syncOverhangs(); syncHelical(); syncSolidSpiral(); clearTimeout(headTimer); headTimer = setTimeout(askHead, 250);
     if (DOCKED && unsaved()) { status("Unsaved changes: press Save", "bad"); $("save").disabled = false; }
     renderScope();
   }
@@ -1314,6 +1348,13 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   var runOpen = false;
   $("pipeSelect").onclick = function () { send({cmd: "select"}); status("Selecting…"); };
   $("save").onclick = function () {
+    var tip = $("f_curved_tops_tip_diameter");
+    if (tip && tip.required && !tip.checkValidity()) {
+      showTab("layers");
+      tip.focus();
+      status("Enter the measured flat tip diameter, over 0.4 and at most 1.4 mm.", "bad");
+      return;
+    }
     if (host.saveConfig && boot.dialog) { host.saveConfig(cfg); status("Saved", "ok"); return; }
     status(flush() ? "Saving…" : "Nothing changed since the last save", "");
   };
