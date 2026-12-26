@@ -45,6 +45,7 @@ from .fields import ConformalField, ConicalField, Field, SlantField, SphericalFi
 from .gcode import PROCESSED_MARKER, GcodeRewriter, ObjectTransform, settings_from_config
 from .geometry.mesh import Mesh, as_multipolygon
 from .head import HeadEnvelope, head_from_clearance
+from .solid_spiral import selected as solid_spiral_selected
 from .notify import no_bytecode, notify, short, trace
 from .nozzles import Nozzles, feature_getter, main_region, nozzle_range, region_filament
 from .planes import Segment, SegmentField, build_segment_field
@@ -135,6 +136,7 @@ class ObjectState:
     layer_heights: list[float] = field(default_factory=list)  # each layer's thickness, as Orca made it
     layer_field: Field | None = None
     plan: CurvedTopsPlan | None = None
+    solid_spiral: object | None = None  # validated geometry and head settings, before any top cuts
     bottom_plan: object | None = None
     overhang_plan: object | None = None  # overhangs.OverhangPlan: arcs or waves the plugin prints itself
     first_layer_bbox: tuple | None = None
@@ -387,6 +389,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         directives = [d for d in (cfgmod.parse_directive(v.name) for v in mo.volumes()) if d is not None]
         own = cfgmod.own_settings(cfg, mo.name)
         eff = cfgmod.object_settings(cfg, directives, mo.name)
+        requested_spiral = solid_spiral_selected(cfgmod.object_settings(cfg, [], mo.name))
+        if (requested_spiral or solid_spiral_selected(eff)) and (directives or cfg.get("cut_planes", {}).get(mo.name)):
+            raise ValueError("Continuous Solid Spiral requires one insert without modifiers or cut planes.")
         eff["_planes"], notes_ = _planes_in_use(cfg, mo.name, eff, directives)
         n_planes = len([p for p in ((eff["_planes"] or {}).get("planes") or []) if isinstance(p, dict) and p.get("enabled", True) is not False])
         _note_seen(ctx, mo.name, n_planes)
@@ -422,7 +427,12 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         get = getter(ctx, obj)
         st.filament = region_filament(main_region(layers), "wall") if layers else 0
         try:
-            self._plan_object(obj, layers, mesh, named, eff, st, get)
+            if solid_spiral_selected(eff):
+                from .solid_spiral.export import prepare
+
+                st.solid_spiral = prepare(mesh, st, named, eff, layers)
+            else:
+                self._plan_object(obj, layers, mesh, named, eff, st, get)
         except Refused as exc:  # nothing was changed yet: print this object flat and say so
             st.mode, st.layer_field, st.plan, st.bottom_plan, st.overhang_plan = "off", None, None, None, None
             st.warnings.append(f"{exc}; {mo.name!r} prints with flat layers")
@@ -1394,6 +1404,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "non-planar: " + cfg["_error"])
         states = [s for s in REGISTRY.values() if s.mode != "off"]
         if not states:
+            if solid_spiral_selected(cfg):
+                raise ValueError("Continuous Solid Spiral has no sliced insert. Slice the single part again.")
             return orca.ExecutionResult.skipped("non-planar: nothing to post-process")
         path = ctx.gcode_path
         with open(path, encoding="utf-8", errors="replace") as fh:
@@ -1407,6 +1419,20 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 "Turn on Print settings > Others > Label objects and export again.")
         printed = set(re.findall(r"^;\s*printing object (.*) id:\d+ copy \d+\s*$", text, flags=re.M))
         states = [s for s in states if s.name in printed]  # other plates and removed objects keep their state
+        requested = [cfgmod.object_settings(cfg, [], name) for name in printed]
+        if any(map(solid_spiral_selected, requested)) or any(s.solid_spiral is not None for s in states):
+            if len(printed) != 1 or len(states) != 1 or not solid_spiral_selected(requested[0]) or states[0].solid_spiral is None:
+                raise ValueError("Continuous Solid Spiral requires one matching insert and a fresh slice.")
+            from .solid_spiral.export import export
+
+            out, summary = export(text, PROCESSED_MARKER, states[0], requested[0])
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(out)
+            LAST_GCODE[0] = {"time": time.strftime("%H:%M"), "summary": summary, "objects": [states[0].name]}
+            FRESH[0] = True
+            _status_to_windows()
+            notify("Non-planar: " + summary, warning=True)
+            return orca.ExecutionResult.success("non-planar: " + summary)
         if not states:
             return orca.ExecutionResult.skipped("non-planar: nothing to post-process")
         get = ctx.config_value
