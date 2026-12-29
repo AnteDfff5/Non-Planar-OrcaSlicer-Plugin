@@ -9,7 +9,7 @@ Copyright (C) 2026 AnteDfff5, with Claude as co-author.
 Licensed under the GNU Affero General Public License v3.0 or later.
 """
 
-__version__ = "0.1.5"
+__version__ = "0.1.6"
 __author__ = "AnteDfff5 (co-author: Claude)"
 #: where the plugin comes from: the settings window and the installed file's header say it
 HOME = "https://github.com/AnteDfff5/non-planar-orca-slicer-plugin"

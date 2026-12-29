@@ -123,7 +123,7 @@ go on at step 4. **Or by hand:**
    so pressing Enter keeps the old one).
 4. **Orca switches the plugin off after overwriting**: tick **Activate** in the Plugins list again, and answer
    **Yes** when it asks for the plugin's permissions (threads, and reading Orca's sliced files; No stops it loading).
-5. Open *Non-planar settings*: the end of the *Advanced* tab shows the build (e.g. `Version 0.1.5 · build b5fe535`), so you
+5. Open *Non-planar settings*: the end of the *Advanced* tab shows the build (e.g. `Version 0.1.6 · build b5fe535`), so you
    can see that the new one is running.
 
 ## Quick start

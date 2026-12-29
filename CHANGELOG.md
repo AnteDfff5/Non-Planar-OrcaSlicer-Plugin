@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.5 (29 Dec 2026)
+## 0.1.6 (29 Dec 2026)
 
 **29 Dec 2026**, checked by slicing in real OrcaSlicer 2.5.3 to 2.5.5 and on a stand-in for it:
 
