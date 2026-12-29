@@ -6,9 +6,9 @@
 # name = "Non-planar"
 # description = "Non-planar printing for stock OrcaSlicer: curved tops, tilted layers with a Cut planes tool, conical and conformal layers, waves, curved bottoms and catenary bridges, checked against your print head. Space -> Non-planar settings / Cut planes. Official version: https://github.com/AnteDfff5/non-planar-orca-slicer-plugin"
 # author = "AnteDfff5 (co-author: Claude)"
-# version = "0.1.0"
+# version = "0.1.5"
 # ///
-"""Non-planar OrcaSlicer plugin (single-file build 0.1.0).
+"""Non-planar OrcaSlicer plugin (single-file build 0.1.5).
 
 Select it in Process > Others > Slicing pipeline plugin (Advanced mode), then
 press Space and run "Non-planar settings" or "Cut planes".
@@ -49,12 +49,12 @@ Copyright (C) 2026 AnteDfff5, with Claude as co-author.
 Licensed under the GNU Affero General Public License v3.0 or later.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.5"
 __author__ = "AnteDfff5 (co-author: Claude)"
 #: where the plugin comes from: the settings window and the installed file's header say it
 HOME = "https://github.com/AnteDfff5/non-planar-orca-slicer-plugin"
 #: which build this is (the single-file build stamps a short hash of its sources; "dev" when run from the repo)
-BUILD = "037b15f"
+BUILD = "30bb671"
 #: the installed file's name without .py (set by the single-file build): Orca's key for the plugin
 PLUGIN_KEY = ""
 '''[1:]
