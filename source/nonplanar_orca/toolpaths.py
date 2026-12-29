@@ -36,6 +36,7 @@ class Shell:
     inside: bool = False  # inside the part, nothing to mark: line to line straight across, as Orca does in a layer
     fan: int = -1  # the part fan (%) while it prints (-1: as Orca has it)
     travel_speed: float = 0.0  # mm/s of the travels between its paths (0: Orca's travel speed)
+    flow: float = 1.0  # Orca's own flow ratios for such a line (set at the export: gcode.settings.flow_ratios)
 
     @property
     def max_z(self) -> float:

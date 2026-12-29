@@ -304,7 +304,8 @@ def spiral_fill(geom, spacing: float, first_offset: float, max_seg: float = 0.4)
     for rings in concentric_rings(geom, spacing, first_offset):
         if len(rings) != 1:
             break  # the offset split in two: the spiral stops here
-        ring = np.asarray(rings[0])[:-1]
+        # points along the straight sides too: read at its corners only, a square's ring would come out round (R155)
+        ring = shapely.get_coordinates(shapely.segmentize(shapely.LineString(rings[0]), 0.2))[:-1]
         rel = ring - c
         ang, rr = np.arctan2(rel[:, 1], rel[:, 0]), np.hypot(rel[:, 0], rel[:, 1])
         if np.any(rr < 1e-6) or not _star_shaped(ring, c):

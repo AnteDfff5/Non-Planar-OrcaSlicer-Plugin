@@ -422,7 +422,9 @@ def _build(mesh, grid, H, region, layer_tops, layer_heights, params, t, slope=No
             if not shell.paths:
                 continue
             if k == 1 and params.ironing:
-                plan.shells.append(_ironing_shell(comp, geom, Hc, grid, params, t, layer_tops, slope))
+                iron = _ironing_shell(comp, geom, Hc, grid, params, t, layer_tops, slope)
+                if iron.paths:  # (a sliver too thin for an ironing line has none)
+                    plan.shells.append(iron)
             top = shell.max_z
             # printed after the first planar layer reaching (almost) the shell top
             idx = int(np.searchsorted(layer_tops, top - 0.5 * t, side="left"))

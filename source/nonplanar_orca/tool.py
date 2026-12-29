@@ -25,7 +25,7 @@ import numpy as np
 import orca
 
 from . import config as cfgmod
-from . import cutplanes
+from . import cutplanes, ownership
 from .cutplanes import decimate, plan_planes, tilt_dir_of
 from .geometry.mesh import Mesh
 from .planes import Segment, SegmentField
@@ -135,6 +135,12 @@ def clean_planes(planes) -> list[dict]:
             if dims and all(math.isfinite(v) and v > 0 for v in dims.values()):
                 q["shape"] = shape
                 q.update({k: round(float(np.clip(v, cutplanes.SIZE_MIN, cutplanes.SIZE_MAX)), 3) for k, v in dims.items()})
+                try:
+                    spin = float(p.get("spin") or 0.0) if shape == "rect" else 0.0
+                except (TypeError, ValueError):
+                    spin = 0.0
+                if 0.0 < spin < 90.0:  # it turned with its object
+                    q["spin"] = round(spin, 4)
         if p.get("intersect") is True:
             q["intersect"] = True  # goes through other planes instead of stopping where it meets one
         parts = []
@@ -256,7 +262,7 @@ class ToolSession:
             if cmd == "hello":
                 return [self._hello()]
             if cmd == "load":
-                return [self._load(msg.get("object"))]
+                return [self._load(msg.get("object"), bool(msg.get("earlier")))]
             if cmd == "preview":
                 return [self._preview(msg.get("object"), clean_planes(msg.get("planes")), msg.get("seq"))]
             if cmd == "auto":
@@ -268,7 +274,8 @@ class ToolSession:
         return []
 
     def _hello(self) -> dict:
-        saved = self._all_saved()
+        saved, parts = self._all_saved(), ownership.here(self._objects())
+        text = ownership.titles(parts, places=True)
         objs = []
         for mo in self._objects():
             try:
@@ -277,8 +284,9 @@ class ToolSession:
             except Exception:
                 continue
             mods = sum(1 for n, _ in named if (cfgmod.parse_directive(n) or cfgmod.Directive("")).kind == "cut")
-            planes = (saved.get(mo.name) or {}).get("planes") or []
-            objs.append({"id": str(mo.id()), "name": mo.name, "size": _round(hi - lo, 1), "planes": len(planes), "modifier_cuts": mods})
+            planes = (self._saved_for(mo, saved, parts)[0]).get("planes") or []
+            objs.append({"id": str(mo.id()), "name": mo.name, "label": text.get(int(mo.id()), mo.name),
+                         "size": _round(hi - lo, 1), "planes": len(planes), "modifier_cuts": mods})
         cfg = self._settings()
         fils = filament_colours()
         return {"type": "objects", "objects": objs, "filaments": fils, "filament_names": filament_names(len(fils)),
@@ -286,12 +294,17 @@ class ToolSession:
                            "max_thickness_ratio": float(cfg["segments"].get("max_thickness_ratio", 1.6)),
                            "head_slopes": _head_slopes(cfg)}}
 
-    def _load(self, oid) -> dict:
+    def _load(self, oid, take_earlier: bool = False) -> dict:
+        """An object's mesh and planes. Planes made for an earlier part of its name aren't its own: their number is in
+        ``earlier``, and with ``take_earlier`` they come into the editor, to be saved for this part."""
         e = self._entry(oid)
         if e is None:
             return _gone()
         lo, hi = e["mesh"].bounds
-        saved = self._all_saved().get(e["mo"].name) or {}
+        saved, earlier = self._saved_for(e["mo"], self._all_saved(), ownership.here(self._objects()))
+        unsaved = take_earlier and bool(earlier)
+        if unsaved:
+            saved, earlier = earlier, {}
         size = hi - lo
         planes, problem = cutplanes.reframe(saved, *e["frame"], e["mesh"].vertices)
         stale = bool(saved.get("planes")) and problem is not None
@@ -304,7 +317,8 @@ class ToolSession:
                          "tilt": round(t, 1), "dir": round(d, 1)})
         return {"type": "mesh", "object": str(oid), "name": e["mo"].name, "size": _round(size, 2),
                 "vertices": _round(e["disp"].vertices, 2), "faces": e["disp"].faces.ravel().astype(int).tolist(),
-                "planes": planes, "stale": stale, "stale_reason": problem if stale else None, "modifier_cuts": mods}
+                "planes": planes, "stale": stale, "stale_reason": problem if stale else None, "modifier_cuts": mods,
+                "earlier": len(earlier.get("planes") or []), "unsaved": unsaved}
 
     def _preview(self, oid, planes, seq=None) -> dict:
         e = self._entry(oid)
@@ -393,7 +407,7 @@ class ToolSession:
             planes.append({"x": round(c.origin[0], 2), "y": round(c.origin[1], 2), "z": round(c.origin[2], 2),
                            "tilt": round(t, 1), "dir": round(d, 1), "split": True, "parts": []})
         return {"type": "auto", "object": str(oid), "planes": planes,
-                "message": f"Found {len(planes)} leaning branch(es)." if planes else "No leaning branches found."}
+                "message": f"Found {len(planes)} leaning branch{'es' if len(planes) > 1 else ''}." if planes else "No leaning branches found."}
 
     def _save(self, oid, planes) -> dict:
         e = self._entry(oid)
@@ -402,11 +416,22 @@ class ToolSession:
         lo, hi = e["mesh"].bounds
         name = e["mo"].name
         entry = {"size": _round(hi - lo, 2), "planes": planes, "frame": cutplanes.frame_of(*e["frame"])} if planes else None
+        parts = ownership.here(self._objects())
         # the process preset is the store (written next, on a worker thread); an older version's copy
         # in the tool's own config would win over a removal, so it goes
         if name in self.load_store():
             self.save_store({k: v for k, v in self.load_store().items() if k != name})
-        return {"type": "saved", "object": str(oid), "ok": True, "count": len(planes), "name": name, "entry": entry}
+        return {"type": "saved", "object": str(oid), "ok": True, "count": len(planes), "name": name, "entry": entry, "parts": parts}
+
+    @staticmethod
+    def _saved_for(mo, saved: dict, parts: dict) -> tuple[dict, dict]:
+        """``(its planes, an earlier part's)``: what is saved for this part, and for one of its name that is gone."""
+        got = ownership.assign(saved, mo.name, parts, "cut_planes")
+        mine = got.get(int(mo.id()))
+        if mine is not None:
+            return saved[mine], {}
+        return {}, next((e for k, e in saved.items() if isinstance(e, dict) and ownership.name_of(k, e) == mo.name
+                         and k not in got.values() and e.get("planes")), {})
 
     def _all_saved(self) -> dict:
         """Saved planes per object name: the effective main settings' (the
@@ -422,16 +447,22 @@ class ToolSession:
 
 
 def _display_mesh(mesh: Mesh, max_faces: int = 24000) -> Mesh:
-    """The mesh for the panel's 3D view: fine enough for layer stripes on
-    boxy models, coarse enough to draw quickly."""
+    """The mesh for the panel's 3D view: fine enough for layer stripes and for where a cut runs (each triangle has
+    one colour), coarse enough to send and draw quickly. Large flat faces are split however many faces the rest has (R153)."""
     if not len(mesh.faces):
         return mesh
     lo, hi = mesh.bounds
     diag = float(np.linalg.norm(hi - lo)) or 1.0
-    fine = mesh.subdivided(diag / 90.0) if len(mesh.faces) < max_faces // 4 else mesh
-    if len(fine.faces) > 4 * max_faces:  # subdividing a mid-size mesh went too far
-        fine = mesh
-    return decimate(fine, max_faces)
+    base = decimate(mesh, max_faces * 2 // 3)
+    v = base.vertices[base.faces]
+    area = 0.5 * float(np.linalg.norm(np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0]), axis=1).sum())
+    edge = max(diag / 90.0, math.sqrt(area / max(max_faces - len(base.faces), 1)))
+    for _ in range(12):
+        fine = base.subdivided(edge)
+        if len(fine.faces) <= max_faces:
+            return fine
+        edge *= 1.15
+    return base
 
 
 def _modifier_cut(name: str, m: Mesh) -> Segment:
@@ -554,14 +585,14 @@ class CutPlanesTool(orca.script.ScriptPluginCapabilityBase):
             self.store_thread = presetstore.write_async(presetstore.select, done_select)
             return
         for reply in self._session.handle(data):
-            entry = reply.pop("entry", None) if reply.get("type") == "saved" else None
+            entry, parts = (reply.pop("entry", None), reply.pop("parts", {})) if reply.get("type") == "saved" else (None, {})
             post(reply)
             if reply.get("type") == "saved" and reply.get("ok"):
-                self.store_thread = self._store_in_preset(reply["name"], entry, reply.get("object"), post)
+                self.store_thread = self._store_in_preset(reply["name"], entry, reply.get("object"), post, parts)
         if data.get("cmd") == "hello":  # does Orca run the plugin when it slices? (not in a new project)
             post({"type": "pipeline", "selected": presetstore.is_selected()})
 
-    def _store_in_preset(self, name: str, entry, oid, post=None):
+    def _store_in_preset(self, name: str, entry, oid, post=None, parts=None):
         """Write the planes into the process preset (worker thread): Orca then
         knows the slice is out of date, and they are saved with the project."""
         from . import presetstore
@@ -570,16 +601,13 @@ class CutPlanesTool(orca.script.ScriptPluginCapabilityBase):
 
         def change(cap):
             planes = dict(cap.get("cut_planes") or {})
-            if entry:
-                planes[name] = entry
-            else:
-                planes.pop(name, None)
+            ownership.put(planes, name, int(oid), entry, parts or {}, "cut_planes")
             cap["cut_planes"] = planes
             in_use = entry and any(p.get("enabled", True) is not False for p in entry.get("planes") or [])
             if in_use and cfgmod.load(cap)["mode"] == "off":  # Off uses no planes: saving planes means "use them"
                 cap["mode"] = "tilted"
                 switched.append(True)
-            return cap
+            return ownership.set_aside(cap, parts or {})
 
         def done(ok, msg):
             mode_note = " The mode was Off: it is now Tilted layers, so the planes are used." if ok and switched else ""
@@ -604,7 +632,9 @@ class CutPlanesTool(orca.script.ScriptPluginCapabilityBase):
             except Exception:
                 pass
 
-        base = self._main_settings()
+        from .settings_panel import stored_settings
+
+        base = stored_settings()
         return presetstore.write_async(lambda: presetstore.update(change, base), done)
 
     def _on_close(self, *args):

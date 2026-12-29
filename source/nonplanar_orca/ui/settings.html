@@ -9,11 +9,16 @@
 :root { color-scheme: light dark;
   --bg: #ffffff; --bg2: #f4f4f4; --fg: #262e30; --label: #363636; --muted: #6b6b6b; --tab: #6b6b6c; --dis: #acacac;
   --accent: #009688; --fill: #009688; --fill-h: #26a69a; --accent-fg: #fefefe; --border: #dbdbdb; --rule: #eeeeee;
-  --tabline: #cecece; --btn: #dfdfdf; --btn-h: #d4d4d4; --pill: #d9d9d9; --pill-fg: #727272; --soft: #e5f0ee;
-  --warn: #f07e4a; --warn-bg: rgba(240,126,74,.12); --bad: #e14747; --bad-bg: rgba(225,71,71,.11); --ok: #009688; --scroll: #8a8f92;
+  --tabline: #cecece; --btn: #dfdfdf; --btn-h: #d4d4d4; --pill: #d9d9d9; --pill-fg: #727272; --soft: #e5f0ee; --view-top: #f4f7f8; --view-bot: #e3e9eb;
+  --warn: #f07e4a; --warn-bg: rgba(240,126,74,.12); --bad: #e14747; --bad-t: #c42f2f; --cut0: #a8b2b7; --bad-bg: rgba(225,71,71,.11); --ok: #009688; --scroll: #8a8f92;
   --font: "HarmonyOS Sans SC", var(--orca-font, system-ui, "Segoe UI", Roboto, sans-serif);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='11.5 6.5 6.5 9.5 1.5 6.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
   --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cpolyline points='12 5 5.5 10 2.5 6.5' style='fill:none;stroke:%23fff;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  /* Orca's search.svg and undo.svg; a warning triangle; the cards other objects use */
+  --glass: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M14.45 14.52L10.76 10.76M6.5 .6a5.9 5.9 0 1 1 0 11.8a5.9 5.9 0 1 1 0-11.8M2.5 6.5a4 4 0 0 1 4-4' style='fill:none;stroke:%23949494;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --undo: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpath d='M1.5 1.5v4h4M1.84 5.5c.82-2.33 3.05-4 5.66-4 3.31 0 6 2.69 6 6s-2.69 6-6 6c-2.95 0-5.41-2.13-5.91-4.94' style='fill:none;stroke:%23ff6f00;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --tri: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M7 1.8L12.8 12H1.2zM7 5.6v3M7 10.3v.1' style='fill:none;stroke:%23f07e4a;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --blue: #3a8ee6; --link: #00766b; --say: #6b6b6b;
   --pv-fg: var(--orca-fg, #1f2328); --pv-muted: var(--orca-muted, #656d76); --pv-accent: var(--orca-accent, #009688); --pv-warn: #a35f00;
   --line: rgba(127,127,127,.26); --line2: rgba(127,127,127,.13);
   --pv-top: #f8fbfc; --pv-bot: #e6edf0; --bed-top: #cfd8dd; --bed-bot: #aab7be;
@@ -21,21 +26,22 @@
   --sink: #b9c3c8; --metal-edge: rgba(40,50,55,.55); --sock: #e2834f; --brass: #d7ad4f; --mi-line: #7e8b91; --mi-np: #009688; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]):not([data-orca-theme="light"]) {
   --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a; --fill: #00675b; --fill-h: #008172;
-  --border: #4a4a51; --rule: #4c4c55; --tabline: #54545b; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d; --soft: #283232;
-  --warn-bg: rgba(240,126,74,.16); --bad-bg: rgba(225,71,71,.16); --scroll: #6e7477;
+  --border: #4a4a51; --rule: #4c4c55; --tabline: #54545b; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d; --soft: #283232; --view-top: #30363a; --view-bot: #1f2326;
+  --link: #35b8aa; --say: #a2a2a6; --warn-bg: rgba(240,126,74,.16); --bad-t: #ff8d86; --cut0: #7c868b; --bad-bg: rgba(225,71,71,.16); --scroll: #6e7477;
     --pv-fg: var(--orca-fg, #e6e6e6); --pv-muted: var(--orca-muted, #9aa0a6); --pv-warn: #ffb74d;
     --pv-top: #30373a; --pv-bot: #23282b; --bed-top: #50595e; --bed-bot: #3a4246;
     --pill-bg: rgba(36,41,43,.94);
     --sink: #79858b; --metal-edge: rgba(0,0,0,.5); --sock: #c86c3c; --brass: #c79b3e; --mi-line: #a7b1b5; --mi-np: #13a596; } }
 :root[data-theme="dark"], :root[data-orca-theme="dark"] {
   --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a; --fill: #00675b; --fill-h: #008172;
-  --border: #4a4a51; --rule: #4c4c55; --tabline: #54545b; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d; --soft: #283232;
-  --warn-bg: rgba(240,126,74,.16); --bad-bg: rgba(225,71,71,.16); --scroll: #6e7477;
+  --border: #4a4a51; --rule: #4c4c55; --tabline: #54545b; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d; --soft: #283232; --view-top: #30363a; --view-bot: #1f2326;
+  --link: #35b8aa; --say: #a2a2a6; --warn-bg: rgba(240,126,74,.16); --bad-t: #ff8d86; --cut0: #7c868b; --bad-bg: rgba(225,71,71,.16); --scroll: #6e7477;
     --pv-fg: var(--orca-fg, #e6e6e6); --pv-muted: var(--orca-muted, #9aa0a6); --pv-warn: #ffb74d;
     --pv-top: #30373a; --pv-bot: #23282b; --bed-top: #50595e; --bed-bot: #3a4246;
     --pill-bg: rgba(36,41,43,.94);
     --sink: #79858b; --metal-edge: rgba(0,0,0,.5); --sock: #c86c3c; --brass: #c79b3e; --mi-line: #a7b1b5; --mi-np: #13a596; }
 * { box-sizing: border-box; }
+html { scroll-padding-bottom: 56px; }  /* what the Tab key reaches never stays under the Save bar */
 /* a scroll bar as dark as the Cut planes tab's (Windows drew the page's own one very light) */
 html { scrollbar-color: var(--scroll) var(--bg); scrollbar-gutter: stable; }  /* same width with or without a scroll bar */
 [hidden] { display: none !important; }  /* the footer and other flex / grid boxes too */
@@ -44,8 +50,18 @@ main { padding: 0 12px 72px; max-width: 680px; }
 /* Orca's band (Printer / Filament / Process): grey, its icon, the title, the Global / Objects pill */
 .band { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 0 -12px 8px; padding: 5px 12px 5px 8px; min-height: 34px; background: var(--bg2); }
 h1 { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 15px; font-weight: 400; color: var(--fg); white-space: nowrap; }
-.band .build { margin-left: auto; font-size: 11px; color: var(--muted); }
-.sub { color: var(--muted); margin: 0 0 8px; font-size: 12.5px; }
+/* find a setting: Orca's magnifier, at the end of the band as beside its preset */
+.band .findb { margin-left: auto; width: 24px; height: 22px; margin-right: -4px; padding: 0; border: 0; border-radius: 4px; background: var(--glass) center / 16px no-repeat; cursor: pointer; }
+.band .findb:hover, .band .findb[aria-expanded="true"] { background-color: var(--btn); }
+#findBox { position: sticky; top: 0; z-index: 4; height: 0; }
+#findBox > div { position: absolute; left: -12px; right: -12px; top: -8px; padding: 8px 12px 10px; background: var(--bg); border-bottom: 1px solid var(--border); box-shadow: 0 6px 12px rgba(0,0,0,.18); }
+#find { padding-left: 28px; background: var(--bg) var(--glass) 7px 50% / 14px no-repeat; } #find:hover, #find:focus { border-color: var(--accent); }
+.hits { list-style: none; margin: 0; padding: 0; max-height: min(56vh, 420px); overflow-y: auto; }
+.hits li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; padding: 4px 8px 5px; cursor: pointer; }
+.hits li[aria-selected="true"], .hits li:hover { background: var(--soft); }
+.hits b { font-weight: 400; font-size: 14px; color: var(--fg); } .hits .val { color: var(--label); white-space: nowrap; } .hits .in { grid-column: 1 / -1; color: var(--say); font-size: 12px; }
+@keyframes found { from { background-color: var(--soft); box-shadow: 0 0 0 3px var(--soft), 0 0 0 4px var(--accent); } 70% { background-color: var(--soft); box-shadow: 0 0 0 3px var(--soft), 0 0 0 4px var(--accent); } }
+.found { animation: found 2.4s ease-out; } @media (prefers-reduced-motion: reduce) { .found { animation-timing-function: step-end; } }
 [data-icon]::before { content: ""; flex: none; width: 16px; height: 16px; background: center / contain no-repeat; }
 /* section titles: bold, Orca's icon before, a thin line after */
 h2 { display: flex; align-items: center; gap: 6px; margin: 12px 0 4px; min-height: 24px; font-size: 15px; font-weight: 700; color: var(--label); }
@@ -64,18 +80,61 @@ nav.tabs button[aria-selected="true"]::after { content: ""; position: absolute; 
 .intro { color: var(--muted); margin: 0 0 8px; font-size: 12.5px; }
 .modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0 4px; }
 @media (max-width: 400px) { .modes { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.mode { border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px 7px; cursor: pointer; background: var(--bg); color: inherit;
+.mode, .gmode { border: 1px solid var(--border); border-radius: 4px; padding: 6px 8px 7px; cursor: pointer; background: var(--bg); color: inherit;
   text-align: left; font: inherit; min-width: 0; display: flex; flex-direction: column; justify-content: flex-start; }
-.mode:hover { border-color: var(--accent); }
-.mode svg { display: block; width: 100%; height: 50px; margin-bottom: 3px; }
+.mode:hover, .gmode:hover { border-color: var(--accent); }
+.mode svg, .gmode svg { display: block; width: 100%; height: 50px; margin-bottom: 3px; }
 /* the mode icons: outlines in the manner of Orca's toolbar icons, the bent layers in teal */
 svg .mi { fill: none; stroke: var(--mi-line); stroke-linecap: round; stroke-linejoin: round; }
 svg .mi.np { stroke: var(--mi-np); }
 svg .mi.pv-bedline { stroke: var(--mi-line); stroke-opacity: 1; stroke-width: 1.3; }
 svg .mi.sup { stroke-width: .9; stroke-opacity: .6; stroke-dasharray: 2 2; }
 svg .mi.iron { stroke-width: 1.2; stroke-dasharray: 3 2.5; }
-.mode b { display: block; color: var(--fg); } .mode span { color: var(--muted); font-size: 12px; }
-.mode[aria-pressed="true"] { border-color: var(--accent); background: var(--soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.mode b, .gmode b { display: block; color: var(--fg); } .mode span, .gmode span { color: var(--muted); font-size: 12px; }
+.mode.used { border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); }  /* other objects on the plate print with it */
+.mode[aria-pressed="true"], .gmode[aria-pressed="true"] { border-color: var(--accent); background: var(--soft); box-shadow: inset 0 0 0 1px var(--accent); }
+/* By group: the plate from above, the groups in their order, and the turns they take */
+/* By group: the plate as the Cut planes tool shows a part */
+.gview { position: relative; height: 300px; margin-top: 8px; border-radius: 4px; overflow: hidden; border: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--view-top), var(--view-bot)); }
+.gview canvas { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; } .gview canvas.drag { cursor: grabbing; } .gview canvas.over { cursor: pointer; }
+.gview svg { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.gview .part:focus { outline: none; }
+.vbtns { position: absolute; top: 8px; right: 8px; display: flex; height: 22px; border-radius: 11px; background: var(--pill); }
+.vbtns button { font: 12px/22px var(--font); border: 0; border-radius: 11px; background: transparent; color: var(--pill-fg); padding: 0 9px; cursor: pointer; }
+.vbtns button:hover { color: var(--fg); } .vbtns button.on { background: var(--fill); color: var(--accent-fg); }
+.gview text { fill: #fff; font-weight: 600; text-anchor: middle; dominant-baseline: central; }
+.gview .band { fill: var(--accent); fill-opacity: .12; stroke: var(--accent); margin: 0; }
+.gview .badge, .gview .stop { stroke: var(--bg); } .gview .stop { fill: var(--fill); }
+.gbar { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+.glist { list-style: none; margin: 4px 0 0; padding: 0; max-width: 424px; }
+.glist li { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 2px 4px 2px 2px; border-top: 1px solid var(--rule); }
+.glist li:last-child { border-bottom: 1px solid var(--rule); } .glist li.hot { background: var(--soft); }
+.gmoves li::before { flex: none; width: 20px; height: 20px; border-radius: 10px; color: #fff; font: 700 11px/20px var(--font); text-align: center; }
+/* a filament or a group as Orca numbers its filaments: the number on a square of its colour */
+.chip { display: inline-flex; flex: none; align-items: center; justify-content: center; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 2px; font: 13px/20px var(--font); vertical-align: middle; }
+.chip.pale { box-shadow: inset 0 0 0 1px var(--border); }
+#groupCheck .chip, #groupFound .chip { min-width: 16px; height: 16px; margin: -2px 1px 0 0; font: 11px/16px var(--font); } .gnums .chip { margin: -2px 7px 0 0; }
+.glist .name { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; font-size: 14px; line-height: 1.25; color: var(--label); }
+.glist input.name { height: 26px; font-size: 14px; } .glist .many { flex: none; color: var(--muted); font-size: 12px; }
+.glist button { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: var(--btn); color: var(--fg); cursor: pointer; font: 14px/24px var(--font); }
+.glist button:hover { background: var(--btn-h); } .glist button:disabled { opacity: .35; cursor: default; }
+/* the order as a bar: whose layers print when */
+.gruns { position: relative; height: 12px; max-width: 422px; margin-top: 8px; overflow: hidden; border: 1px solid var(--border); background: var(--rule); }
+.gruns i { position: absolute; top: 0; bottom: 0; border-right: 1px solid var(--bg); }
+.gstep { min-height: 18px; margin: 2px 0 6px; color: var(--muted); font-size: 12.5px; }
+.gview .ghost { fill-opacity: .3; stroke: var(--accent); stroke-dasharray: 4 2.5; } .gview .way { stroke: var(--accent); fill: none; opacity: .45; }
+.gview .hotmove .way { opacity: 1; } .gview .coldmove { opacity: .2; }
+.gmoves { list-style: none; counter-reset: mv; margin: 4px 0 6px; padding: 0; max-width: 424px; font-size: 13px; color: var(--label); } .gmoves span { color: var(--say); }
+.gmoves li { counter-increment: mv; position: relative; padding: 4px 4px 4px 30px; border-top: 1px solid var(--rule); } .gmoves li:last-child { border-bottom: 1px solid var(--rule); } .gmoves li:hover { background: var(--soft); }
+.gmoves li::before { content: counter(mv); position: absolute; left: 2px; top: 3px; background: var(--fill); }
+/* the answer in a few words, what it saves as figures, and the last slice as bars */
+#groupCheck .callout { max-width: 424px; margin: 0; } #groupCheck b { display: block; font-size: 14px; }
+.gbars { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 10px; align-items: center; max-width: 424px; margin: 0 0 8px; font-size: 13px; color: var(--label); }
+.gbars h3 { grid-column: 1 / -1; margin: 4px 0 0; } .gbars i { display: block; min-width: 2px; height: 10px; background: var(--dis); } .gbars i.us { background: var(--accent); } .gbars b { text-align: right; }
+.gnums { width: calc(100% - 22px); max-width: 424px; border-collapse: collapse; font-size: 13px; color: var(--label); }
+.gnums th { color: var(--muted); font-weight: 400; font-size: 12px; text-align: right; } .gnums td { padding: 5px 0 5px 8px; border-top: 1px solid var(--rule); text-align: right; white-space: nowrap; }
+.gnums th:first-child, .gnums td:first-child { padding-left: 0; text-align: left; white-space: normal; } .gnums .sum td { font-weight: 600; } .gnums .orca td { color: var(--muted); }
 .pick { padding: 14px 12px; border-radius: 4px; background: var(--bg2); color: var(--muted); text-align: center; margin-top: 6px; }
 .figure { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; align-items: start; }
 /* an extra: its picture as big as a mode's, the text beside it, its settings full width below */
@@ -84,18 +143,25 @@ svg .mi.iron { stroke-width: 1.2; stroke-dasharray: 3 2.5; }
 /* the extras' pictures drawn as the mode cards are: outlines on the page, a card's border round them */
 .preview.outline { background: none; border: 1px solid var(--border); border-radius: 4px; }
 .cap { color: var(--muted); font-size: 12.5px; margin: 2px 0 4px; }
-/* Orca's rows: the label, then a box 132 px wide with the unit inside; the explanation on hover */
-.row { display: grid; grid-template-columns: minmax(0, 1fr) 132px; column-gap: 10px; align-items: center; min-height: 32px; padding: 1px 14px 1px 0; }
-.row > label { min-width: 0; color: var(--label); font-size: 14px; line-height: 1.3; }
+/* Orca's rows: the label, room for the arrow back, then a box 132 px wide with the unit inside; the explanation on hover */
+.row { display: grid; grid-template-columns: minmax(0, 1fr) 17px 132px; align-items: center; min-height: 32px; padding: 1px 14px 1px 0; }
+.lab { min-width: 0; } .slot { display: flex; } .lab label { position: relative; color: var(--label); font-size: 14px; line-height: 1.3; }
+/* not the standard value (for an object: its own): a dot before the name, and Orca's arrow back */
+.row.far label::before, h2 > .dot { content: ""; position: absolute; left: -12px; top: 50%; width: 5px; height: 5px; margin-top: -2.5px; border-radius: 50%; background: var(--accent); }
+.back { flex: none; position: relative; width: 14px; height: 16px; padding: 0; border: 0; background: var(--undo) center / 14px no-repeat; cursor: pointer; } .back::after { content: ""; position: absolute; inset: -5px -5px -5px -7px; }
+h2 { position: relative; } h2 > .dot { left: -9px; } h2 > .back { order: 1; margin-left: 2px; }
+.back:hover { background-color: var(--btn); box-shadow: 0 0 0 2px var(--btn); border-radius: 2px; }
+/* a slope steeper than the measured head clears: under its name, in the room the row has anyway */
+.tell { display: block; margin-top: -2px; font-size: 11px; line-height: 13px; color: var(--say); } .tell i { font-style: normal; } .tell::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 5px 1px 0; border-radius: 50%; background: var(--warn); }
 input[type=number], input[type=text], select, textarea { width: 100%; height: 30px; margin: 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 0;
   background-color: var(--bg); color: var(--fg); font: 14px var(--font); outline: none; }
 input[type=number]:hover, input[type=number]:focus, select:hover, select:focus, textarea:hover, textarea:focus { border-color: var(--accent); }
 input[type=number] { appearance: textfield; -moz-appearance: textfield; }
 input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 input:disabled, select:disabled { color: var(--dis); }
-input:invalid { border-color: var(--bad); }
+input.off, input.off:focus { border-color: var(--bad); }
 .num { position: relative; display: block; min-width: 0; }
-.num .unit { position: absolute; right: 7px; bottom: 6px; font-size: 11px; line-height: 1; color: var(--muted); pointer-events: none; white-space: nowrap; }
+.num .unit { position: absolute; right: 7px; bottom: 6px; font-size: 11px; line-height: 1; color: var(--muted); pointer-events: none; white-space: nowrap; } .num .unit.word { color: var(--label); }  /* what a 0 or -1 stands for */
 select { appearance: none; -webkit-appearance: none; padding: 0 6px 0 24px; cursor: pointer; text-overflow: ellipsis;
   background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
 textarea { display: block; height: auto; min-height: 180px; padding: 6px; font: 12px ui-monospace, monospace; }
@@ -117,14 +183,24 @@ summary::-webkit-details-marker { display: none; }
 summary::before { content: ""; flex: none; width: 16px; height: 16px; background: var(--chevron) center / 16px 16px no-repeat; transform: rotate(-90deg); }
 details[open] > summary::before { transform: none; }
 .note { color: var(--muted); font-size: 12.5px; margin: 6px 0 0; }
+.note, .callout, #status { overflow-wrap: anywhere; }
 .callout, .head { font-size: 12.5px; margin: 8px 0 0; padding: 7px 10px; background: var(--bg2); border-radius: 4px; }
 .callout.warn { background: var(--warn-bg); box-shadow: inset 3px 0 0 var(--warn); }
+.callout.tri { padding-left: 31px; background-image: var(--tri); background-position: 10px 9px; background-size: 14px; background-repeat: no-repeat; }
 .pipe { margin: 0 0 8px; padding: 8px 10px; border-radius: 4px; background: var(--bad-bg); box-shadow: inset 3px 0 0 var(--bad); font-size: 12.5px; }
 .pipe button { margin-left: 6px; }
-.lastrun { margin: 0 0 8px; padding: 7px 10px; border-radius: 4px; background: var(--bg2); font-size: 12.5px; }
-.lastrun.none { color: var(--muted); }
-.lastrun .runmore { border: 0; padding: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; white-space: nowrap; }
+/* the last slice: one quiet line */
+.lastrun { display: flex; align-items: center; gap: 6px; min-height: 24px; margin: -4px 0 2px; font-size: 12.5px; color: var(--say); }
+.lastrun::before { content: ""; flex: none; width: 7px; height: 7px; margin: 0 1px; border-radius: 50%; background: var(--accent); }
+.lastrun.none::before { background: none; box-shadow: inset 0 0 0 1.5px var(--dis); }
+.lastrun .runtext { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lastrun .runmore { flex: none; border: 0; padding: 0; background: none; color: var(--link); font: inherit; cursor: pointer; white-space: nowrap; }
 .lastrun .runmore:hover { text-decoration: underline; }
+.lastrun.open { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; align-items: baseline; padding: 3px 0 4px; }
+.lastrun.open .runtext { white-space: normal; overflow: visible; }
+.lastrun.open::before { align-self: start; margin-top: 6px; }
+.runs { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; max-height: 164px; margin: 4px -60px 4px 0; overflow: auto; }
+.runs b { font-weight: 400; color: var(--label); overflow-wrap: anywhere; } .runs i { font-style: normal; color: var(--fg); }
 .scope { display: flex; align-items: center; }
 .seg { display: inline-flex; height: 22px; border-radius: 11px; background: var(--pill); }
 .seg button { border: 0; border-radius: 11px; background: none; color: var(--pill-fg); padding: 0 10px; font: 13px/22px var(--font); cursor: pointer; }
@@ -132,10 +208,17 @@ details[open] > summary::before { transform: none; }
 .objrow { display: flex; gap: 8px; align-items: center; margin: 0 0 8px; }
 .objrow select { width: auto; flex: 1 1 auto; min-width: 0; max-width: 260px; }
 #scopeNote { margin: 0 0 8px; }
-.row.own { box-shadow: inset 3px 0 0 var(--accent); padding-left: 8px; }
-.row.dim { opacity: .5; }
-details.help { margin: 2px 0 10px; } details.help > summary { font-weight: 600; margin-bottom: 4px; }
-#tab-tool iframe { display: block; width: 100%; border: 0; background: var(--bg); }
+/* the Print head tab: more behind the "i", figures side by side, headings between the rows */
+.i { flex: none; position: relative; width: 16px; height: 16px; padding: 0; border: 1px solid currentColor; border-radius: 50%; background: none; color: var(--say); font: 700 10px/14px var(--font); text-align: center; cursor: pointer; }
+.i::after { content: ""; position: absolute; inset: -5px; } .i:hover { color: var(--accent); } .i[aria-expanded="true"] { background: var(--fill); border-color: var(--fill); color: var(--accent-fg); } .card-h > .i { order: 1; }
+.info { margin: 4px 0 8px; padding: 7px 10px; border-radius: 4px; background: var(--bg2); color: var(--label); font-size: 12.5px; }
+.facts { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); margin: 6px 0 0; border: 1px solid var(--border); border-radius: 4px; }
+.facts div { min-width: 0; padding: 5px 8px 6px; } .facts div + div { border-left: 1px solid var(--border); }
+.facts dt { color: var(--say); font-size: 12px; } .facts dd { margin: 0; color: var(--fg); font-weight: 600; } .facts small { display: block; color: var(--say); font-size: 12px; font-weight: 400; line-height: 1.3; }
+.sub-h { margin: 8px 14px 2px 0; padding-top: 6px; border-top: 1px solid var(--rule); color: var(--say); font-size: 12px; font-weight: 600; }
+.row.dim, .aside { opacity: .5; } .aside { pointer-events: none; }  /* what doesn't apply now */
+details.help { margin: 2px 0 4px; } details.help > summary { margin-bottom: 4px; color: var(--link); }
+#tab-tool iframe { display: block; width: calc(100% + 24px + var(--sb, 0px)); margin-left: -12px; border: 0; background: var(--bg); }  /* the tool's own scroll bar is the window's */
 .mode .tag { float: right; font-size: 10.5px; color: var(--accent); }
 .msgs { font-size: 12px; white-space: pre-wrap; color: var(--muted); max-height: 180px; overflow: auto; }
 ol.steps { margin: 4px 0 8px; padding-left: 20px; } ol.steps li { margin: 2px 0; }
@@ -152,15 +235,21 @@ button.primary, button.plain { height: 32px; min-width: 74px; padding: 0 14px; b
 button.primary { background: var(--fill); color: var(--accent-fg); } button.primary:hover { background: var(--fill-h); }
 button.plain { background: var(--btn); color: var(--fg); } button.plain:hover { background: var(--btn-h); }
 button.primary:disabled, button.plain:disabled { opacity: .5; cursor: default; }
-button.small, .pipe button, table.mods button { height: 24px; min-width: 0; padding: 0 11px; border-radius: 12px; font-size: 13px; }
+button.small, .pipe button, table.mods button { white-space: nowrap; flex: none; height: 24px; min-width: 0; padding: 0 11px; border-radius: 12px; font-size: 13px; }
 #applyRaw { margin-top: 6px; }
 #status, #toolStatus { flex: 1; font-size: 12px; line-height: 1.3; min-width: 0; } #status.bad, #toolStatus.bad { color: var(--bad); }
-#status.ok, #toolStatus.ok { color: var(--ok); }
+#status.ok, #toolStatus.ok { color: var(--ok); } #toolStatus { color: var(--muted); } #toolStatus.dirty { color: var(--fg); }
+#status:empty, #status:not(:empty) ~ #where { display: none; }
+#where { flex: 1; min-width: 0; max-height: 34px; padding: 0; border: 0; background: none; color: var(--say); font: 12px/1.3 var(--font); text-align: left; overflow: hidden; } button#where { cursor: pointer; } button#where:hover { color: var(--fg); }
+span#where { max-height: 48px; } #where span { display: block; width: max-content; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border-bottom: 1px dotted currentColor; }
+#whereInfo { position: fixed; z-index: 6; left: 12px; right: 12px; bottom: 55px; max-width: 440px; margin: 0; border: 1px solid var(--border); box-shadow: 0 4px 14px rgba(0,0,0,.22); }
+#defaults.sure { background: var(--bad-bg); color: var(--bad-t); box-shadow: inset 0 0 0 1px var(--bad); }
 /* the Cut planes tab: the same Save bar, its Save and status the tool's */
-#toolSave, #toolStatus, body.tool-open #save, body.tool-open #defaults, body.tool-open #status { display: none; }
+#toolSave, #toolStatus, body.tool-open #save, body.tool-open #defaults, body.tool-open #status, body.tool-open #where { display: none; }
 body.tool-open #toolSave { display: inline-block; }
 footer button { height: 32px; box-sizing: border-box; } body.tool-open #toolStatus { display: block; }
-body.tool-open main { padding-bottom: 56px; }
+html.tool-open { scrollbar-gutter: auto; } body.tool-open main { max-width: none; padding-right: calc(12px + var(--sb, 0px)); padding-bottom: 49px; }
+main > :not(.tab) { max-width: 656px; } main > .band, main > nav.tabs { max-width: 680px; }  /* only the tool is wider in a wide window: nothing above it moves */
 /* the pictures */
 .preview { width: 100%; max-width: 340px; height: auto; display: block; border-radius: 8px; background: var(--pv-bot); border: 1px solid var(--line2); }
 .g-bg0 { stop-color: var(--pv-top); } .g-bg1 { stop-color: var(--pv-bot); }
@@ -191,9 +280,10 @@ text.pv-ax-x, path.pv-eye.pv-ax-x { fill: #e0524a; stroke: none; } text.pv-ax-y,
 .he-brass, .he-tip { fill: var(--brass); stroke: var(--metal-edge); stroke-width: .8; }
 svg text { font-family: var(--orca-font, system-ui, sans-serif); }
 @media (max-width: 460px) { .figure { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 380px) { .row { grid-template-columns: minmax(0, 1fr) 110px; } }
+@media (max-width: 465px) { .tell i { display: none; } }
+@media (max-width: 380px) { .band { gap: 6px; } .row { grid-template-columns: minmax(0, 1fr) 17px 110px; } }
+@media (max-width: 420px) { .facts div { padding: 5px 4px 6px 5px; } .facts dt, .facts small { font-size: 11px; } }
 /* Orca's section icons (OrcaSlicer resources/images, AGPL-3.0) */
-[data-icon="process"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='1.375 7 0.5 7.5 7.5 11.5 14.5 7.5 13.625 7' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolygon points='14.5 4.5 7.5 8.5 0.5 4.5 7.5 0.5 14.5 4.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='1.375 10 0.5 10.5 7.5 14.5 14.5 10.5 13.625 10' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="layers"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M2.5.5H.5m2,14H.5m1-1V1.5' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cpath d='M.5,16.5h16m0-3h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,13.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,9.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,5.5Zm0-4h0a1,1,0,0,0-1-1H5.5a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h10A1,1,0,0,0,16.5,1.5Z' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="contour"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cline x1='2.5' y1='14.5' x2='16.5' y2='14.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='2.5' y1='16.5' x2='16.5' y2='16.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='12.5' x2='2.67' y2='12.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='10.5' x2='3.19' y2='10.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='4.11' y1='8.5' x2='16.5' y2='8.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='16.5' y1='6.5' x2='5.56' y2='6.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='7.87' y1='4.5' x2='16.5' y2='4.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cline x1='12.92' y1='2.5' x2='16.5' y2='2.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3Cpath d='M.5,16.5v-2C.5,6.77,6.77.5,14.5.5h2' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-miterlimit:10;'/%3E%3C/svg%3E"); }
 /* drawn in Orca's icon style (18 units, 1 px lines, grey with teal): Cut planes a box cut by a
@@ -203,11 +293,17 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
 [data-icon="head"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='7' y='10' width='3' height='1' style='fill:%23009688'/%3E%3Crect x='7' y='16' width='3' height='1' style='fill:%23009688'/%3E%3Crect x='8' y='11' width='1' height='5' style='fill:%23009688'/%3E%3Cline x1='0.5' y1='3.5' x2='5.5' y2='3.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cline x1='11.5' y1='3.5' x2='16.5' y2='3.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Crect x='5.5' y='0.5' width='6' height='7' rx='1' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Ccircle cx='8.5' cy='4.5' r='1' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='7.5 7.5 8.5 8.5 8.5 8.5 9.5 7.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='0.5' y1='16.5' x2='5.5' y2='16.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cline x1='11.5' y1='16.5' x2='16.5' y2='16.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="bottoms"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M.5,16.5V1.5a1,1,0,0,1,1-1h14a1,1,0,0,1,1,1v15h-3v-3a5,5,0,0,0-10,0v3Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M3.5,11.5a5,5,0,0,1,10,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M3.5,9.5a5,5,0,0,1,10,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M3.5,4.5h10M3.5,2.5h10' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="cut"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M1.5,.5h14a1,1,0,0,1,1,1v14a1,1,0,0,1-1,1H1.5a1,1,0,0,1-1-1V1.5A1,1,0,0,1,1.5.5Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M.5,13.5 16.5,5.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2.6 2.2'/%3E%3C/svg%3E"); }
+/* the window three waves, Groups two parts in a ring, Order 1 2 3 (Print by group is Orca's "split to objects") */
+[data-icon="process"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='17' height='17' viewBox='0 0 17 17'%3E%3Cpath d='M.5,4.5q4-5,8,0t8,0' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M.5,9.500q4-5,8,0t8,0M.5,14.500q4-5,8,0t8,0' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="groups"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Crect x='7' y='4' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='7' y='2' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect y='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='2' y='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='4' y='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='6' y='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='8' y='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='10' y='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='12' y='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='14' y='7' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='7' y='14' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='7' y='12' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='7' y='10' width='1' height='1' style='fill:%23009688'/%3E%3Crect x='7' y='6' width='1' height='3' style='fill:%23009688'/%3E%3Ccircle cx='3' cy='3' r='2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Ccircle cx='12' cy='3' r='2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Ccircle cx='3' cy='12' r='2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Ccircle cx='12' cy='12' r='2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="ring"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='17' height='17' viewBox='0 0 17 17'%3E%3Cpath d='M5.5,.5h4a5,5,0,0,1,0,10h-4a5,5,0,0,1,0-10Z' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2 1.9'/%3E%3Cpath d='M3.5,3.5h3v4h-3Zm5,0h3v4h-3Z' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M9.5,12.5h3v4h-3Zm4,0h3v4h-3Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="order"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='17' height='17' viewBox='0 0 17 17'%3E%3Cpath d='M2,1.2l1-.7v4' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M1.6,7.2a1.2,1.1,0,1,1,2.1,.9l-2.1,2h2.4' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M1.6,12.7h2.2l-1.2,1.5a1.2,1.2,0,1,1-1.1,1.7' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M7.5,2.5h9m-9,6h9m-9,6h9' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="object"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cline x1='16.5' y1='13.5' x2='14.5' y2='13.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cline x1='11.5' y1='13.5' x2='0.5' y2='13.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Crect x='11.5' y='10.5' width='3' height='6' rx='1' transform='translate(26 27) rotate(-180)' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='0.5' y1='3.5' x2='2.5' y2='3.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cline x1='5.5' y1='3.5' x2='16.5' y2='3.5' style='fill:none;stroke:%23949494;stroke-linecap:square;stroke-linejoin:round'/%3E%3Crect x='2.5' y='0.5' width='3' height='6' rx='1' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="support"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M2.5,4.5v10m2-10v10m2-10H.5v10h6Z' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M16.5,1.5v12a1,1,0,0,1-1,1h-4v-9a1,1,0,0,0-1-1H.5v-3a1,1,0,0,1,1-1h14A1,1,0,0,1,16.5,1.5Zm-16,15h16' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="limits"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cline x1='6.5' y1='1.5' x2='8.5' y2='0.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='10.5' y1='1.5' x2='8.5' y2='0.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='10.5' y1='1.5' x2='8.5' y2='2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='6.5' y1='1.5' x2='8.5' y2='2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='10.5' y1='4.5' x2='8.5' y2='5.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='6.5' y1='4.5' x2='8.5' y2='5.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='6.5' y1='1.5' x2='6.5' y2='4.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='10.5' y1='1.5' x2='10.5' y2='4.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='8.5' y1='2.5' x2='8.5' y2='5.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cline x1='8.5' y1='8.5' x2='8.5' y2='14.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='12.567 4.533 14.5 5.5 14.5 11.5 8.5 14.5 2.5 11.5 2.5 5.5 4.5 4.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='12.5 2.5 16.5 4.5 16.5 12.5 8.5 16.5 0.5 12.5 0.5 11.5 0.5 4.5 4.5 2.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='2.5 5.5 8.5 8.5 14.5 5.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="info"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Crect x='0.5' y='0.5' width='16' height='16' rx='1' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M6.5,2.5h8m-8,2h4m-4,3h8m-8,2h4m-4,5h4m-4-2h8' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-linejoin:round'/%3E%3Cpath d='M3.5,4.5h0a1,1,0,0,1-1-1h0a1,1,0,0,1,1-1h0a1,1,0,0,1,1,1h0A1,1,0,0,1,3.5,4.5Zm1,4h0a1,1,0,0,0-1-1h0a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h0A1,1,0,0,0,4.5,8.5Zm0,5h0a1,1,0,0,0-1-1h0a1,1,0,0,0-1,1h0a1,1,0,0,0,1,1h0A1,1,0,0,0,4.5,13.5Z' style='fill:none;stroke:%23009688;stroke-miterlimit:10'/%3E%3C/svg%3E"); }
 [data-icon="json"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cline x1='9.5' y1='3.5' x2='7.5' y2='13.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='12.5 12.5 16.5 8.5 12.5 4.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpolyline points='4.5 4.5 0.5 8.5 4.5 12.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M.5,13.5v2a1,1,0,0,0,1,1h14a1,1,0,0,0,1-1v-2' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M16.5,3.5v-2a1,1,0,0,0-1-1H1.5a1,1,0,0,0-1,1v2' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
+[data-icon="time"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpolyline points='8.5 3.5 8.5 8.5 12.5 8.5' style='fill:none;stroke:%23009688;stroke-linecap:square;stroke-linejoin:round'/%3E%3Ccircle cx='8.5' cy='8.5' r='8' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); }
 [data-icon="extras"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M2.21,9.77c1.38.44,3.46.73,5.79.73,4.14,0,7.5-.9,7.5-2s-3.36-2-7.5-2S.5,7.4.5,8.5c0,.48.64.93,1.71,1.27' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round;stroke-width:.8px;'/%3E%3Ccircle cx='1.5' cy='8.5' r='1' style='fill:%23009688;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;'/%3E%3Cpath d='M12,12.88c-.3-1.41-1.1-3.36-2.26-5.38C7.66,3.91,5.21,1.45,4.25,2c-.96.55-.05,3.91,2.02,7.5s4.53,6.05,5.48,5.5c.42-.24.48-1.02.25-2.12' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round;stroke-width:.8px;'/%3E%3Ccircle cx='11.25' cy='14.13' r='1' style='fill:%23009688;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;'/%3E%3Cpath d='M9.79,2.85c-1.07.97-2.36,2.63-3.52,4.65-2.07,3.59-2.97,6.94-2.02,7.5.95.56,3.41-1.91,5.48-5.5s2.97-6.94,2.02-7.5c-.42-.24-1.12.09-1.96.85' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round;stroke-width:.8px;'/%3E%3Ccircle cx='11.25' cy='2.87' r='1' style='fill:%23009688;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;'/%3E%3C/svg%3E"); }
 /* (R105) the dropdowns keep Orca's arrow and square corners even if Orca's own sheet for plugin pages (its "select"
    rule) comes after this one under another name */
@@ -232,24 +328,27 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   <div class="band"><h1 data-icon="process">Non-planar settings</h1>
     <div class="scope" id="scopeBar">
       <div class="seg" role="group" aria-label="Settings for"><button type="button" data-scope="global">Global</button><button type="button" data-scope="object">Object</button></div>
-    </div><span class="build" id="build"></span></div>
+    </div><button type="button" class="findb" id="findBtn" aria-label="Find a setting" aria-expanded="false" aria-controls="findBox" title="Find any setting, on any tab (Ctrl+F)"></button></div>
+  <div id="findBox" hidden><div><input type="text" id="find" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="hits" aria-label="Find a setting" placeholder="Search">
+    <p class="cap" id="hitsCap" style="color:var(--say)" role="status"></p><ul class="hits" id="hits" role="listbox" aria-label="Results"></ul></div></div>
   <div class="objrow" id="objRow" hidden>
     <select id="scopeObj" aria-label="Object" hidden></select>
     <button type="button" class="plain small" id="scopeReset" hidden>Reset to global</button>
   </div>
-  <p class="sub" id="where"></p>
-  <p class="lastrun" id="lastRun" hidden></p>
+  <div class="lastrun" id="lastRun" hidden></div>
   <div class="pipe" id="pipe" role="alert" hidden>Orca isn't running Non-planar when it slices: it isn't selected in this process preset (Process → Others → Slicing pipeline plugin, shown in Advanced mode). Saving selects it, or: <button type="button" class="primary" id="pipeSelect">Select it</button></div>
   <p class="note" id="scopeNote" hidden></p>
+  <p class="note" id="scopeWas" hidden><span></span> <button type="button" class="plain small" id="scopeEarlier">Use them</button></p>
   <nav class="tabs" role="tablist" aria-label="Settings">
     <button role="tab" data-tab="layers" aria-selected="true">Layers</button>
     <button role="tab" data-tab="tool" aria-selected="false" id="toolTabBtn">Cut planes</button>
+    <button role="tab" data-tab="groups" aria-selected="false">By group</button>
     <button role="tab" data-tab="head" aria-selected="false">Print head</button>
     <button role="tab" data-tab="advanced" aria-selected="false">Advanced</button>
   </nav>
 
   <div class="tab" id="tab-layers" role="tabpanel">
-    <section class="box"><h2 data-icon="layers">Layer shape</h2>
+    <section class="box"><h2 data-icon="layers" id="shapeTitle">Layer shape</h2>
     <p class="intro">Pick how the layers are shaped. Its settings show up once you pick one.</p>
     <div class="modes" id="modes" role="group" aria-label="Mode"></div></section>
     <div id="modeBox">
@@ -285,20 +384,53 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   </div>
 
   <div class="tab" id="tab-head" role="tabpanel" hidden>
-    <section class="box"><h2 data-icon="head">Measure your print head</h2>
-      <p class="intro">With the nozzle touching the bed, hold a straight edge against the nozzle tip. On each side, find the steepest
+    <section class="box"><div class="card-h"><h2 data-icon="head">Measure your print head</h2><button type="button" class="i" id="headMore" aria-label="How to measure it" title="How to measure it" aria-expanded="false" aria-controls="headInfo">i</button></div>
+      <p class="info" id="headInfo" hidden>With the nozzle touching the bed, hold a straight edge against the nozzle tip. On each side, find the steepest
         line that still clears the heater block, sock, fan duct and anything else, and read its angle from the bed
         (90° = flush with the nozzle). Every mode is checked against this shape.</p>
-      <div class="figure"><div><svg id="headX" class="preview" viewBox="0 0 240 150" role="img" aria-label="Front view of the head"></svg><p class="cap">From the front: left (−X) and right (+X)</p></div>
-        <div><svg id="headY" class="preview" viewBox="0 0 240 150" role="img" aria-label="Side view of the head"></svg><p class="cap">From the right side: front (−Y) and back (+Y)</p></div></div>
+      <div class="figure"><div><svg id="headX" class="preview" viewBox="0 0 240 150" role="img" aria-label="Front view of the head"></svg><p class="cap">Front: left (−X), right (+X)</p></div>
+        <div><svg id="headY" class="preview" viewBox="0 0 240 150" role="img" aria-label="Side view of the head"></svg><p class="cap">Right side: front (−Y), back (+Y)</p></div></div>
+      <p class="note" id="headFrom"></p>
+      <h3>Slopes your head follows</h3>
+      <div id="headSummary"></div>
     </section>
-    <section class="box"><h2 data-icon="limits">Clearance</h2><div id="headFields"></div>
+    <section class="box"><h2 data-icon="limits">Clearance</h2><div id="angleFields"></div>
       <details id="sidesBox"><summary>One angle per side</summary><div id="sideFields"></div></details>
-      <div class="head" id="headSummary">Measure with the nozzle on the bed: the steepest line from the tip that clears the head on each side.</div></section>
+      <div id="headFields"></div></section>
+  </div>
+
+  <div class="tab" id="tab-groups" role="tabpanel" hidden>
+    <section class="box"><h2 data-icon="groups">Print by group</h2>
+      <p class="intro">Prints the plate group after group, not all parts layer by layer: several colors on one plate with only a
+        few filament changes. The head and the gantry keep clear of finished parts, and travels go round them. Where one group
+        would be in the way of another, they take turns in steps as tall as the head clears.</p>
+      <div id="groupFields"></div></section>
+    <section class="box"><h2 data-icon="ring">Groups</h2>
+      <div class="modes" id="groupBy" role="group" aria-label="Group by"></div>
+      <div class="gview" id="groupView"><canvas id="plateCanvas"></canvas><svg id="plateView" role="group" aria-label="The parts on the plate"></svg>
+        <div class="vbtns"><button type="button" data-view="iso" class="on">3D</button><button type="button" data-view="front">Front</button><button type="button" data-view="side">Side</button><button type="button" data-view="top">Top</button></div></div>
+      <div class="gruns" id="groupRuns" hidden></div>
+      <p class="gstep" id="groupStep" hidden></p>
+      <p class="cap" id="groupHint"></p>
+      <div class="gbar" id="groupBar" hidden><button type="button" class="plain small" id="groupMake">Make group</button>
+        <button type="button" class="plain small" id="groupTake">Take out of its group</button>
+        <button type="button" class="plain small" id="groupClear">Select none</button></div>
+    </section>
+    <section class="box" id="groupAnswer"><div id="groupCheck" role="status"></div></section>
+    <section class="box" id="groupOrder"><h2 data-icon="order">Order: first to print on top</h2>
+      <ol class="glist" id="groupList"></ol>
+      <div class="gbar" id="groupFind" hidden><button type="button" class="plain small" id="groupBest" title="Goes back to the plugin's order: fewest filament changes and turns, light colors before dark ones, tall thin parts last">Best order</button>
+        <button type="button" class="plain small" id="groupPlace" title="Where the parts would have to stand for each group to print in one go">Where to put the parts</button></div>
+      <p class="cap" id="groupFound" role="status" hidden></p>
+      <ol class="gmoves" id="groupMoves" hidden></ol>
+    </section>
+    <section class="box" id="groupNumbers" hidden><h2 data-icon="time">Last slice</h2><div class="gbars" id="groupBars"></div><table class="gnums"><thead><tr><th>Group</th><th>Time</th><th>Parts</th><th>Flushed</th></tr></thead><tbody></tbody></table></section>
+    <section class="box" style="margin-top:12px"><p class="note">Checked with the head on the Print head tab and the gantry of your printer profile. Supports and brims are added at
+        the export, which checks again. Print by group needs Orca's Print sequence at By layer. Prototype: watch the first print.</p></section>
   </div>
 
   <div class="tab" id="tab-tool" role="tabpanel" hidden>
-    <details class="help" id="toolHelp"><summary>Explanation: cut planes and settings for one object</summary>
+    <details class="help" id="toolHelp"><summary>Guide: cut planes and settings for one object</summary>
     <section class="box"><h2 data-icon="cut">Cut planes tool</h2><p class="intro">Tilted layers where you want them: a plane through the part, and everything above it leans.</p>
       <div class="figure"><div><svg id="pvPlanes" class="preview outline" viewBox="0 0 240 136" role="img" aria-label="A cut plane"></svg>
         <p class="cap">Everything above a plane prints in its own tilted layers, after the part below.</p></div>
@@ -308,11 +440,11 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
             <b>Find leaning branches</b> places planes for you.</li>
           <li>Place it with <b>Move X</b>, <b>Move Y</b>, <b>Move Z</b>, <b>φ (phi)</b>: tilt left / right, and <b>θ (theta)</b>:
             tilt towards / away from you. The two tilts never change each other. Or drag it in the panel: blue arrows raise it,
-            the green ring changes φ, the red ring θ, the grey ball slides it.</li>
+            the green ring changes φ, the red ring θ, the gray ball slides it.</li>
           <li><b>Save</b>, then <b>Slice plate</b>. With the mode Off, saving switches it to <b>Tilted layers</b>.</li>
         </ol></div></div>
       <p class="note">Each separate piece above a plane is a part with its own build direction (the plane's, flat, its own lean or
-        custom). Planes are stored in the process preset (and so in the project) by object name, and turn with the object
+        custom). Planes are stored in the process preset (and so in the project) for each object, and turn with the object
         about Z; a resized, tipped or mirrored object prints without them, with a warning.</p>
       <p class="callout">Only cut planes? Pick <b>Tilted layers</b>. Objects with planes print in tilted layers whatever the mode,
         unless the mode is Off or an <code>np:</code> modifier on the object says otherwise.</p>
@@ -321,7 +453,8 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     <section class="box"><h2 data-icon="object">Settings for one object</h2>
       <p class="intro">The easy way: switch <b>Global / Object</b> at the top of this window to <b>Object</b>, pick the object
         and change what you want, then <b>Save</b>. Only what you change is its own (marked); the rest follows Global, and
-        <b>Reset to global</b> clears it. Settings are kept by object name, so objects that share a name share them.</p>
+        <b>Reset to global</b> clears it. Objects that share a name have settings each (“clip #1”, “clip #2”). Orca slices
+        exact copies once, so those print alike: to print one its own way, turn it by 0.1° in Orca. A part you delete and import again is a new part: it follows Global, and the old settings are one click away here.</p>
       <h3><code>np:</code> modifiers</h3>
       <p class="intro">For more control (a cut plane or an area), right-click the object → <b>Add modifier</b> → a box, place it with Orca's gizmos, then right-click it →
         <b>Rename</b> to one of these names. The modifier changes no Orca setting; the plugin reads its name, place and size,
@@ -341,9 +474,13 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       <p class="note">For copying settings between computers, or for anything the form doesn't show.</p>
       <textarea id="raw" spellcheck="false" aria-label="All settings as JSON"></textarea>
       <button class="plain" id="applyRaw">Apply JSON</button></section>
+    <section class="box"><h2 data-icon="info">About</h2><p class="note" id="build"></p>
+      <p class="note">The official version, its source and its guide: <b id="home"></b></p>
+      <button class="plain" type="button" id="homeCopy">Copy</button></section>
   </div>
 </main>
-<footer><button class="primary" id="save">Save</button><button class="primary" id="toolSave" disabled>Save</button><button class="plain" id="defaults">Restore defaults</button><span id="status" role="status"></span><span id="toolStatus" role="status"></span></footer>
+<footer><button class="primary" id="save">Save</button><button class="primary" id="toolSave" disabled>Save</button><button class="plain" id="defaults" title="The global settings go back to the plugin's defaults. The mode, cut planes, groups, print head and the parts' own settings stay.">Restore defaults</button><span id="status" role="status"></span><span id="toolStatus" role="status"></span><span id="where"></span></footer>
+<div class="info" id="whereInfo" hidden></div>
 <script>
 // The toggle boxes sit on whole device pixels. At a fractional screen scale (Windows 125 / 150 / 175 %) a 15 px box is
 // 18.75 device pixels and its place is rarely a whole pixel, so its edges blur unevenly: not a perfect square, as
@@ -370,11 +507,12 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
 })();
 </script>
 <script id="boot" type="application/json">__BOOT__</script>
+<script src="view3d.js"></script>
 <script>
 (function () {
   "use strict";
   var boot = JSON.parse(document.getElementById("boot").textContent || "{}");
-  var cfg = boot.config || {}, defaults = boot.defaults || {}, host = window.orca || {};
+  var cfg = boot.config || {}, stored = JSON.parse(JSON.stringify(cfg)), defaults = boot.defaults || {}, host = window.orca || {};
   var MODES = [
     ["off", "Off", "No changes."],
     ["curved_tops", "Curved tops", "Top shells follow sloped and curved tops."],
@@ -461,13 +599,17 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       ["overhangs.nozzle_drop", "Layers above: nozzle cooler by (°C)", "num", "In the overhang's layer and the layers above, the nozzle prints this much under the filament's temperature (M104), then goes back: the hanging lines and the lines on them set before they curl (the wave-overhang authors print PLA hanging lines at 170-180 °C). 0: the filament's temperature.", 0, 60, 5],
       ["overhangs.skin", "Curved layers: skin (mm)", "num", "How much of the overhang's bottom is printed in curved layers. 0: Orca's bottom shells.", 0, 5, 0.1]],
     planar: [], planar_more: [], off: [], off_more: [],
-    head: [["clearance.all", "Clearance angle (°)", "num", "One angle for every side, measured up from the bed.", 1, 90, 0.5],
-      ["head_check", "Head check", "sel", "Warn: slice as set and say where the head may touch. Avoid: keep those areas flat (conformal layers: rise no faster than the head clears).", 0, 0, 0, [["warn", "Warn"], ["avoid", "Avoid"], ["off", "Off"]]],
-      ["clearance.envelope_radius", "Envelope radius (mm)", "num", "Nothing on the head is further than this from the tip. 0: no check.", 0, 200, 1],
+    angles: [["clearance.all", "Clearance angle (°)", "num", "One angle for every side, measured up from the bed.", 1, 90, 0.5]],
+    head: [["#", "Size"], ["clearance.envelope_radius", "Envelope radius (mm)", "num", "Nothing on the head is further than this from the tip. 0: no check.", 0, 200, 1],
       ["clearance.gantry_height", "Gantry height (mm)", "num", "From the tip to the gantry above it. 0: not measured.", 0, 200, 0.5],
-      ["clearance.nozzle_height", "Nozzle length (mm)", "num", "Below the heater block; the sloped sides start there.", 0, 20, 0.1]],
+      ["clearance.nozzle_height", "Nozzle length (mm)", "num", "Below the heater block; the sloped sides start there.", 0, 20, 0.1],
+      ["#", "When slicing"], ["head_check", "Head check", "sel", "Warn: slice as set and say where the head may touch. Avoid: keep those areas flat (conformal layers: rise no faster than the head clears).", 0, 0, 0, [["warn", "Warn"], ["avoid", "Avoid"], ["off", "Off"]]]],
     sides: [["clearance.angle_xpos", "Right (+X)", "num", "", 1, 90, 0.5], ["clearance.angle_xneg", "Left (−X)", "num", "", 1, 90, 0.5],
       ["clearance.angle_ypos", "Back (+Y)", "num", "", 1, 90, 0.5], ["clearance.angle_yneg", "Front (−Y)", "num", "", 1, 90, 0.5]],
+    groups: [["by_group.on", "Print by group", "bool", "Off: Orca prints all parts of the plate layer by layer."],
+      ["by_group.pause", "Pause after each group", "bool", "The printer stops when a group is finished, as with Orca's Add Pause, and goes on when you press Resume on it. Groups that take turns: when all of the group is printed. No pause after the last one."],
+      ["by_group.first_layers", "Print all first layers first", "bool", "The first layer of every part goes on the bed before the first group goes on, group after group in the order below. With groups of different colors that is one more filament change for each group."],
+      ["by_group.by_object", "By object (Orca's own)", "bool", "Orca's own Print sequence, By object (Process, Others), switched here: Orca prints one part after the other, in the order of its object list, and checks the room for the head itself. Nothing else on this tab applies then."]],
     supports: [["supports.real_shape", "Plan on the real shape", "bool", "Orca supports only real overhangs, not a cut plane's gap."],
       ["supports.interleave", "Flat supports between the layers", "bool", "Cut planes: normal and tree supports as Orca plans them without the planes, printed flat; each piece goes in just before the tilted layers reach it."],
       ["supports.reslice", "Re-slice tree supports", "bool", "When the one above is off: trees printed in the tilted layers above a plane."],
@@ -486,7 +628,7 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       ["waves.direction", "Direction (°)", "num", "The way the waves travel, seen from above (0 = +X).", -360, 360, 5],
       ["waves.start_height", "Layers start at (mm)", "num", "Whole object: layers below this stay flat.", 0, 2000, 0.5],
       ["waves.max_thickness_ratio", "Thickest layer (× height)", "num", "Whole object.", 1.1, 3, 0.1]],
-    helical: [["helical.vase", "Single wall (as Orca's Spiral vase)", "bool", "On: what Orca's Spiral vase prints, with Orca's settings left as they are. Above the bottom shells only the outline's outer wall, one loop rising one layer, with no retraction or lift between layers: inner walls, infill and the top are left out. Orca's Spiral vase settings (Others > Special mode: smooth, starting and finishing flow) are used. The object must print alone in its layers (one object, or Print sequence: By object). Off: woven walls (every wall spirals; the nozzle weaves through them)."],
+    helical: [["helical.vase", "Single wall (as Orca's Spiral vase)", "bool", "On: what Orca's Spiral vase prints, with Orca's settings left as they are. Above the bottom shells only the outline's outer wall, one loop rising one layer, with no retraction or lift between layers: inner walls, infill and the top are left out. Where the rim splits into points the spiral ends and each point goes on as a single wall in flat layers. Orca's Spiral vase settings (Others > Special mode: smooth, starting and finishing flow) are used. The object must print alone in its layers (one object, or Print sequence: By object). Off: woven walls (every wall spirals; the nozzle weaves through them)."],
       ["helical.vase_width", "Single wall: width (mm)", "num", "0: Orca's outer wall width. A wider wall is stiffer and stronger: up to about twice the nozzle (0.8 mm on a 0.4 nozzle). Its outside stays where it is; it grows inward, with the plastic for the wider bead, and its speed is held to the filament's flow limit.", 0, 2, 0.01],
       ["helical.change_length", "Woven walls: lane change (mm)", "num", "With Single wall off every wall spirals and the nozzle steps from one wall to the next beside the seam, easing across over this length of the outer wall and going down a layer. Longer: a gentler change; shorter: a smaller mark.", 1, 20, 0.5],
       ["helical.scarf", "Woven walls: scarf seam", "bool", "On (standard): where the path leaves or reaches the outer wall it stays on that wall's spiral and eases across, so the outer face is one unbroken spiral. Off: it crosses straight over the whole lane change."]],
@@ -504,10 +646,27 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     ["np:conformal max_angle=20", "Conformal layers."], ["np:overhangs arc", "Overhangs as arcs (wave: as waves; curved: curved layers)."], ["np:planar", "Flat layers (with the extras)."],
     ["np:cut", "A cut plane: a thin box whose thinnest side is the plane's normal; its shadow bounds the cut."],
     ["np:block", "No curved tops inside the box's shadow."], ["np:enforce", "Curved tops only inside the box's shadow."]];
+  // a number that stands for something else: what it means, in the box where its unit is
+  var MEANS = {"curved_tops.line_width": [0, "as Orca"], "curved_tops.speed": [0, "as Orca"], "conical.angle": [0, "by the head"], "spherical.radius": [0, "automatic"],
+    "spherical.max_slope": [0, "by the head"], "conformal.top_shells": [0, "off"], "conformal.top_max_angle": [0, "as Curved tops"], "contouring.wall_slope": [0, "off"],
+    "contouring.tip_diameter": [0, "2.5 \u00d7 nozzle"], "overhangs.fan": [-1, "as Orca"], "overhangs.travel_speed": [0, "as Orca"], "overhangs.min_time": [0, "off"],
+    "overhangs.arc_radius": [0, "automatic"], "overhangs.arc_density": [0, "none"], "overhangs.arc_offset": [0, "on the edge"], "overhangs.arc_back": [0, "on the front"], "overhangs.taper": [0, "off"],
+    "overhangs.spacing": [0, "automatic"], "overhangs.min_width": [0, "one line width"], "overhangs.line_width": [0, "as Orca"], "overhangs.above_height": [0, "off"],
+    "overhangs.above_max_speed": [0, "no limit"], "overhangs.above_fan": [-1, "as Orca"], "overhangs.nozzle_drop": [0, "off"], "overhangs.skin": [0, "as Orca"],
+    "clearance.envelope_radius": [0, "no check"], "clearance.gantry_height": [0, "not measured"], "curved_bottoms.interface_gap": [-1, "as Orca"], "helical.vase_width": [0, "as Orca"],
+    "helical.start_height": [-1, "automatic"], "helical.stop_below_top": [-1, "automatic"], "max_tilt": [0, "no warning"], "max_print_height": [0, "the printer's"]};
+  // slopes the print head has to follow: their rows say when the head doesn't clear them
+  var SLOPES = ["curved_tops.max_angle", "slant.angle", "conical.angle", "spherical.max_slope", "conformal.max_angle", "conformal.top_max_angle"];
+  var WARNS = ["tilted", "conical", "spherical", "overhangs", "helical", "planar"];  // modes whose tip says what to set first
+  var BENDS = ["tilted", "conical", "spherical", "conformal"];
   function $(id) { return document.getElementById(id); }
   // Global / Object: "" edits the global settings, a name edits that object's own (what differs from global)
   var scope = "", plate = (boot.plate || []).slice(), pendingObj = {}, resetObj = {};
-  var GLOBAL_ONLY = ["clearance", "head_check", "max_print_height", "travel_lift", "max_segment", "cut_planes", "objects"];
+  var labels = boot.labels || {};  // an object's name as shown, where it isn't its key (two objects of one name)
+  function label(n) { return typeof labels[n] === "string" ? labels[n] : n; }
+  // what an earlier part of a name had (deleted and imported again: a new part, it follows Global)
+  var earlier = boot.earlier || {};
+  var GLOBAL_ONLY = ["clearance", "heads", "head_check", "max_print_height", "travel_lift", "max_segment", "cut_planes", "objects", "by_group"];
   function own() { return scope ? (((cfg.objects || {})[scope]) || {}) : {}; }
   function view() { return scope ? merge(cfg, own()) : cfg; }  // what the fields show
   function dig(o, path) { return path.split(".").reduce(function (x, k) { return x == null ? undefined : x[k]; }, o); }
@@ -518,7 +677,9 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   }
   // Save sends only what changed: the Cut planes tool may have stored planes (and switched Off to Tilted)
   // since this page opened, and a whole copy would undo that
-  var DOCKED = !boot.dialog, pending = {}, stale = false, rawPending = null;
+  var DOCKED = !boot.dialog, pending = {}, stale = false, rawPending = false;
+  if (DOCKED) put(defaults, "by_group.by_object", false);  // Orca's own setting, not the plugin's: only beside the plate
+  else F.groups = F.groups.filter(function (f) { return f[0] !== "by_group.by_object"; });
   function put(o, path, v) {
     var ks = path.split(".");
     for (var i = 0; i < ks.length - 1; i++) { if (typeof o[ks[i]] !== "object" || o[ks[i]] === null) o[ks[i]] = {}; o = o[ks[i]]; }
@@ -542,15 +703,33 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       var v = get(inp.getAttribute("data-key"));
       if (inp.type === "checkbox") inp.checked = !!v; else if (v != null) inp.value = String(v);
     });
+    rows().forEach(dress);
   }
   function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+  function same(a, b) { return a === b || (a != null && b != null && typeof a !== "object" && String(a) === String(b)); }
+  var SIDES = ["xpos", "xneg", "ypos", "yneg"];
+  function standard(key) { return scope ? dig(cfg, key) : dig(defaults, key === "clearance.all" ? "clearance.angle_xpos" : key); }  // what the arrow goes back to
+  function isFar(key) {  // not the standard value; for an object: a value of its own
+    if (scope) return isOwn(key);
+    if (key === "clearance.all") return SIDES.some(function (q) { return isFar("clearance.angle_" + q); });
+    return standard(key) !== undefined && !same(get(key), standard(key));
+  }
+  function said(f, v) {  // a value as its row shows it
+    if (f[2] === "bool") return v ? "on" : "off";
+    if (f[2] === "sel") { var o = f[7].filter(function (q) { return String(q[0]) === String(v); })[0]; return o ? o[1] : String(v); }
+    var u = /\(([^()]*)\)$/.exec(f[1]), m = MEANS[f[0]];
+    if (u && /^[+\u2212-][XY]$/.test(u[1])) return v + "\u00b0 (" + u[1] + ")";
+    return m && Number(v) === m[0] ? v + " (" + m[1] + ")" : v + (u ? (u[1] === "°" ? "" : " ") + u[1] : "");
+  }
+  function make(tag, cls, text, parent) { var e = document.createElement(tag); if (cls) e.className = cls; if (text) e.textContent = text; if (parent) parent.appendChild(e); return e; }
   function field(f) {
     var key = f[0], kind = f[2], id = "f_" + key.replace(/\./g, "_"), v = get(key), input;
+    if (key === "#") return make("div", "sub-h", f[1]);
     var row = document.createElement("div"); row.className = "row";
     var um = (kind === "num" || kind === "int") && /^(.*\S)\s*\(([^()]*)\)$/.exec(f[1]);  // Orca: the unit inside the box
     var lab = document.createElement("label"); lab.htmlFor = id; lab.textContent = um ? um[1] : f[1];
     if (kind === "bool") { input = document.createElement("input"); input.type = "checkbox"; input.checked = !!v;
-      input.onchange = function () { set(key, input.checked); changed(); }; }
+      input.onchange = function () { set(key, input.checked); if (key === "by_group.by_object") alone(input.checked); changed(); groupBox(key); }; }
     else if (kind === "sel") { input = document.createElement("select");
       f[7].forEach(function (o) { var op = document.createElement("option"); var val = Array.isArray(o) ? o[0] : o;
         op.value = val; op.textContent = Array.isArray(o) ? o[1] : o; input.appendChild(op); });
@@ -558,18 +737,93 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       if (input.selectedIndex < 0) input.selectedIndex = 0;
       input.onchange = function () { var val = input.value; set(key, /^-?\d+$/.test(val) && typeof get(key) !== "string" ? parseInt(val, 10) : val); changed(); }; }
     else { input = document.createElement("input"); input.type = "number"; input.min = f[4]; input.max = f[5]; input.step = f[6];
-      input.value = v == null ? "" : v; input.oninput = function () {
-        if (input.value === "" || !input.checkValidity()) { status("Check " + f[1].toLowerCase() + ": " + f[4] + " to " + f[5], "bad"); return; }
-        set(key, kind === "int" ? parseInt(input.value, 10) : parseFloat(input.value)); status(""); changed(); }; }
+      input.value = v == null ? "" : v; numberBox(input, f, key); }
     var cell = input;
     if (kind === "bool") { cell = document.createElement("span"); cell.className = "cbcell"; cell.appendChild(input); }  // (R103)
     if (kind === "num" || kind === "int") { cell = document.createElement("span"); cell.className = "num"; cell.appendChild(input);
-      if (um) { var u = document.createElement("span"); u.className = "unit"; u.textContent = um[2]; cell.appendChild(u); } }
-    input.id = id; input.setAttribute("data-key", key); row.appendChild(lab); row.appendChild(cell);
-    var tip = (isOwn(key) ? "Set for this object only. " : "") + (f[3] || "");  // Orca: a setting's explanation on hover
-    if (tip) { lab.title = tip; input.title = tip; }
-    if (isOwn(key)) row.classList.add("own");
+      if (um || MEANS[key]) make("span", "unit", "", cell); }
+    input.id = id; input.setAttribute("data-key", key);
+    var back = document.createElement("button"); back.type = "button"; back.className = "back"; back.onclick = function () { goBack(key); };
+    make("span", "lab", "", row).appendChild(lab); make("span", "slot", "", row).appendChild(back); row.appendChild(cell);
+    row.__f = f; row.__unit = um ? um[2] : ""; dress(row);
     return row;
+  }
+  // (R151) a number outside its limits is not taken digit by digit (200 was stored as 20): the setting keeps what it had
+  // while it is typed, and when the box is left it shows, and has, the nearest one that fits
+  function numberBox(input, f, key) {
+    var lo = f[4], hi = f[5], whole = f[2] === "int", undo = null, name = f[1].replace(/\s*\([^()]*\)$/, "");
+    function fits(n) { return input.value !== "" && isFinite(n) && n >= lo && n <= hi && (!whole || n === Math.round(n)); }
+    input.onfocus = function () { undo = holding(key); };
+    input.oninput = function () {
+      var n = Number(input.value), ok = fits(n);
+      input.classList.toggle("off", !ok);
+      if (ok) { set(key, n); status(""); changed(); return; }
+      if (undo) undo();
+      changed(); status(name + ": " + lo + " to " + hi, "bad");
+    };
+    input.onchange = function () {
+      var n = Number(input.value);
+      if (fits(n)) return;
+      input.classList.remove("off");
+      if (input.value === "" || !isFinite(n)) { input.value = get(key); changed(); if (!unsaved()) status(""); return; }
+      n = Math.max(lo, Math.min(hi, whole ? Math.round(n) : n)); set(key, n); input.value = n; changed();
+      status(name + " takes " + lo + " to " + hi + ": set to " + n, "bad");
+    };
+    commaIsPoint(input);
+  }
+  function commaIsPoint(input) {  // a decimal comma where the system's numbers have a point: the browser drops it (12,5 -> 125)
+    input.addEventListener("keydown", function (ev) {
+      if (ev.key !== "," || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      var took = false, saw = function () { took = true; };
+      input.addEventListener("input", saw);
+      setTimeout(function () { input.removeEventListener("input", saw); if (!took && input === document.activeElement) document.execCommand("insertText", false, "."); }, 0);
+    });
+  }
+  function holding(key) {  // gives back what a setting had, and what waited for Save
+    var sc = scope && GLOBAL_ONLY.indexOf(key.split(".")[0]) < 0 ? scope : "";
+    if (sc) {
+      var mine = clone((cfg.objects || {})[sc]), waits = clone(pendingObj[sc]);
+      return function () {
+        if (mine) cfg.objects[sc] = clone(mine); else if (cfg.objects) delete cfg.objects[sc];
+        if (waits) pendingObj[sc] = clone(waits); else delete pendingObj[sc];
+      };
+    }
+    var was = (key === "clearance.all" ? SIDES.map(function (q) { return "clearance.angle_" + q; }) : [key]).map(function (k) { return [k, clone(dig(cfg, k)), k in pending, pending[k]]; });
+    return function () { was.forEach(function (w) { put(cfg, w[0], w[1]); if (w[2]) pending[w[0]] = w[3]; else delete pending[w[0]]; }); };
+  }
+  function rows() { return [].slice.call(document.querySelectorAll(".row")).filter(function (r) { return !!r.__f; }); }
+  function dress(row) {  // what follows the value: the dot and the arrow, what a 0 stands for, what the head clears
+    var f = row.__f, key = f[0], v = get(key), mine = isOwn(key), far = isFar(key), back = row.querySelector(".back"), u = row.querySelector(".unit"), m = MEANS[key], lab = row.querySelector("label");
+    row.classList.toggle("own", mine); row.classList.toggle("far", far); back.hidden = !far;
+    if (far) { back.title = scope ? "Follow Global again (" + said(f, standard(key)) + ")" : "Back to the standard value (" + said(f, standard(key)) + ")"; back.setAttribute("aria-label", lab.textContent + ": " + back.title); }
+    if (u) { var word = m && Number(v) === m[0]; u.textContent = word ? m[1] : row.__unit; u.classList.toggle("word", !!word); }
+    var tip = (mine ? "Set for this object only. " : "") + (f[3] || "");  // Orca: a setting's explanation on hover
+    lab.title = tip; row.querySelector("[data-key]").title = tip;
+    if (SLOPES.indexOf(key) < 0) return;
+    var h = lastHead, t = row.querySelector(".tell"), top = h ? Math.max(h.slope_xpos, h.slope_xneg, h.slope_ypos, h.slope_yneg) : 0, over = !!h && Number(v) > top;
+    if (t) t.parentNode.removeChild(t);
+    if (over) { var says = (h.slope_min < top ? h.slope_min + "° to " : "") + top + "°"; t = make("span", "tell", "Steeper than your head clears ", row.querySelector(".lab")); make("i", "", "(" + says + ")", t); t.title = "Your head clears " + says + ", by direction. Lower the slope, or measure your head on the Print head tab: it may clear more."; }
+  }
+  function goBack(key) {  // one setting back to the standard value; an object's: back to what Global has
+    if (key === "clearance.all") SIDES.forEach(function (q) { goBackTo("clearance.angle_" + q); });
+    else if (scope) {  // Save knows "set" and "start over": the object starts over with what is left of its own
+      var left = {}, o = {};
+      leaves(own(), "", function (k, v) { if (k !== key) { left[k] = v; put(o, k, v); } });
+      if (Object.keys(left).length) { cfg.objects[scope] = o; pendingObj[scope] = left; } else { delete cfg.objects[scope]; delete pendingObj[scope]; }
+      resetObj[scope] = true;
+      var was = {}; leaves((stored.objects || {})[scope], "", function (k, v) { was[k] = v; });
+      if (Object.keys(merge(was, left)).every(function (k) { return JSON.stringify(was[k]) === JSON.stringify(left[k]); })) { delete pendingObj[scope]; delete resetObj[scope]; }  // as stored: nothing to save
+    } else goBackTo(key);
+    if (key === "by_group.by_object") alone(!!get(key));
+    render(); changed(); groupBox(key);
+    var el = $("f_" + key.replace(/\./g, "_")); if (el && el.offsetParent) el.focus();
+  }
+  function goBackTo(key) {
+    set(key, clone(dig(defaults, key)));
+    if (JSON.stringify(pending[key]) === JSON.stringify(dig(stored, key))) delete pending[key];  // as stored: nothing to save
+  }
+  function leaves(o, at, fn) {
+    Object.keys(o || {}).forEach(function (k) { if (k.charAt(0) === "_") return; if (isObj(o[k])) leaves(o[k], at + k + ".", fn); else fn(at + k, o[k]); });
   }
   function fill(id, list) { var el = $(id); el.textContent = ""; (list || []).forEach(function (f) { el.appendChild(field(f)); }); }
   // the support's top bends only under curved bottom shells: with those Off its settings do nothing (R76)
@@ -594,6 +848,23 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     Object.keys(OH_ONLY).forEach(function (k) {
       var el = $("f_overhangs_" + k), off = OH_ONLY[k].split(" ").indexOf(style) < 0;
       if (el) { el.disabled = off; el.closest(".row").classList.toggle("dim", off); } });
+  }
+  function syncGroups() {
+    var object = byObject(), off = object || !get("by_group.on");
+    [["on", object], ["pause", off], ["first_layers", off]].forEach(function (q) {
+      var el = $("f_by_group_" + q[0]); if (el) { el.disabled = q[1]; el.closest(".row").classList.toggle("dim", q[1]); } });
+    ["groupBy", "groupBar", "groupOrder"].forEach(function (id) { $(id).classList.toggle("aside", object); $(id).inert = object; });
+  }
+  function byObject() { return DOCKED && !!get("by_group.by_object"); }  // Orca's own Print sequence
+  var groupsWere = false;
+  function alone(object) {  // one or the other: Print by group goes off with By object, and comes back as it was
+    if (object) { groupsWere = !!get("by_group.on"); if (groupsWere) set("by_group.on", false); }
+    else if (groupsWere && !get("by_group.on")) set("by_group.on", true);
+    syncInputs();
+  }
+  function groupBox(key) {  // one of the tab's check boxes has changed
+    if (key === "by_group.on") sayGroups();
+    else if (key === "by_group.by_object" || key === "by_group.first_layers") { plateCheck = null; drawPlate(); sayGroups(); askGroups(); }
   }
   function syncHelical() {  // Single wall: Orca's vase rules; the woven walls' settings don't apply
     var off = !!get("helical.vase");
@@ -1088,14 +1359,16 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     $("toolSave").disabled = !b || b.disabled;
     var t = st ? st.textContent : "", c = st ? st.className : "";
     $("toolStatus").textContent = /dirty/.test(c) ? "Unsaved changes: press Save" : t;
-    $("toolStatus").className = /dirty|bad/.test(c) ? "bad" : /ok/.test(c) ? "ok" : "";
+    $("toolStatus").className = (/dirty|bad|ok/.exec(c) || [""])[0];
   }
   function linkToolSave() {
     var d = toolDoc();
     if (!d) return;
     var css = d.createElement("style");
-    css.textContent = "footer { display: none !important; } .app { padding-bottom: 12px !important; }";
+    // its title is the tab's name, its left edge this page's
+    css.textContent = "html { scrollbar-gutter: stable; } footer, .ttl { display: none !important; } .app { padding: 4px 12px 12px !important; max-width: none !important; }";
     (d.head || d.documentElement).appendChild(css);
+    d.addEventListener("keydown", findKey); d.addEventListener("pointerdown", closePops);
     var foot = d.querySelector("footer");
     if (foot) try { new MutationObserver(syncToolSave).observe(foot, {subtree: true, childList: true, characterData: true, attributes: true}); } catch (e) {}
     syncToolSave();
@@ -1104,36 +1377,563 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
   window.addEventListener("resize", sizeTool);
   // banners above the tabs come and go: the tool's frame keeps fitting the window (its Save stays in view)
   try { new ResizeObserver(function () { sizeTool(); }).observe(document.querySelector("main")); } catch (e) {}
+  function toView(b) {  // five tabs can be wider than a narrow panel
+    var nav = b.parentElement, left = b.getBoundingClientRect().left - nav.getBoundingClientRect().left, over = left + b.offsetWidth - nav.clientWidth;
+    if (over > 0) nav.scrollLeft += over + 12; else if (left < 0) nav.scrollLeft += left - 12;
+  }
   function showTab(t) {
     tab = t;
     var tool = t === "tool" && DOCKED;  // Orca's config dialog has no way to talk to the tool: the explanation only
-    document.body.classList.toggle("tool-open", tool);
+    // the tool's own scroll bar takes the place of the page's: this page gives up the room it keeps for one (nothing moves)
+    if (!document.body.classList.contains("tool-open")) document.documentElement.style.setProperty("--sb", Math.max(0, window.innerWidth - document.body.offsetWidth) + "px");
+    document.documentElement.classList.toggle("tool-open", tool); document.body.classList.toggle("tool-open", tool);
     if (tool) { if (!toolFrame) send({cmd: "tool_page"}); else setTimeout(sizeTool, 0); }
-    document.querySelectorAll("nav.tabs button").forEach(function (b) { b.setAttribute("aria-selected", b.getAttribute("data-tab") === t ? "true" : "false"); });
+    document.querySelectorAll("nav.tabs button").forEach(function (b) { var on = b.getAttribute("data-tab") === t; b.setAttribute("aria-selected", on ? "true" : "false");
+      if (on) toView(b); });
     document.querySelectorAll(".tab").forEach(function (p) { p.hidden = p.id !== "tab-" + t; });
+    if (t === "groups") askGroups(true);
     try { localStorage.setItem("np-tab", t); } catch (e) {}
   }
   document.querySelectorAll("nav.tabs button").forEach(function (b) { b.onclick = function () { showTab(b.getAttribute("data-tab")); }; });
+  // ---- find: every setting of every tab, the modes and the objects; with nothing typed, what isn't at its standard
+  var index = [], hits = [], hitAt = 0, wanted = null;
+  function modeName(m) { return (MODES.filter(function (d) { return d[0] === m; })[0] || [m, m])[1]; }
+  function buildIndex() {
+    index = [];
+    function add(list, tab, path, modes, more) { list.forEach(function (f) { if (f[0] === "#") return;
+      index.push({f: f, name: f[1].replace(/\s*\([^()]*\)$/, "").replace(/^Single wall$/, f[1]), path: path, tab: tab, modes: modes, text: (f[1] + " " + path + " " + (more || "")).toLowerCase(),
+        more: (f[3] + " " + (f[7] || []).map(function (o) { return o[1]; }).join(" ")).toLowerCase()}); }); }
+    MODES.forEach(function (d) {
+      index.push({name: d[1], path: "Layers, mode", mode: d[0], modes: [d[0]], tab: "layers", text: (d[1] + " mode layer shape").toLowerCase(), more: (d[2] + " " + CAPS[d[0]]).toLowerCase()});
+      add(F[d[0]], "layers", "Layers, " + d[1], [d[0]]); add(F[d[0] + "_more"], "layers", "Layers, " + d[1], [d[0]]); });
+    add(F.contouring, "layers", "Layers, Z contouring", BENDS, "z anti-aliasing");
+    [["bottoms", "Curved bottoms"], ["waves", "Waves"], ["bridges", "Catenary bridges"]].forEach(function (q) { add(F[q[0]], "layers", "Layers, Flat + extras, " + q[1], ["planar"]); });
+    add(F.angles, "head", "Print head"); add(F.sides, "head", "Print head, one angle per side", null, "clearance angle"); add(F.head, "head", "Print head");
+    add(F.groups, "groups", "By group", null, "color shape manual filament changes purge flush"); add(F.supports, "advanced", "Advanced, supports", null, "support"); add(F.limits, "advanced", "Advanced, limits and travel");
+    [["Groups: Color, Shape or Manual", "groups", "groupBy", "filament make group"], ["Best order", "groups", "groupBest", "which group first"], ["Where to put the parts", "groups", "groupPlace", "move arrange place"], ["Cut planes tool", "tool", "toolHost", "add plane face branches tilt phi theta"],
+      ["np: modifiers", "tool", "mods", "area box np:cut np:block np:enforce np:off"], ["Messages", "advanced", "msgs", "warnings notes log"], ["All settings as JSON", "advanced", "raw", "copy export import json backup"]].forEach(function (q) {
+      if (DOCKED || q[1] !== "groups") index.push({name: q[0], path: {groups: "By group", tool: "Cut planes", advanced: "Advanced"}[q[1]], tab: q[1], el: q[2], text: q[0].toLowerCase(), more: q[3]}); });
+    if (DOCKED) plate.forEach(function (n) { index.push({name: label(n), path: "Object", obj: n, text: (label(n) + " object").toLowerCase(), more: ""}); });
+  }
+  function look() {
+    var q = $("find").value.trim().toLowerCase(), words = q.split(/\s+/), all = SIDES.every(function (n) { return same(dig(cfg, "clearance.angle_" + n), dig(cfg, "clearance.angle_xpos")); });
+    if (!q) {
+      hits = index.filter(function (e) { return e.f && isFar(e.f[0]) && !(scope && GLOBAL_ONLY.indexOf(e.f[0].split(".")[0]) >= 0) && (all ? !/^clearance\.angle/.test(e.f[0]) : e.f[0] !== "clearance.all"); });
+      $("hitsCap").textContent = hits.length ? (scope ? "This object's own settings:" : "Not at their standard value:") : (scope ? "This object has no settings of its own." : "Everything is at its standard value.") + " Type to search every tab.";
+    } else {
+      hits = index.map(function (e, k) { var at = 0;
+        words.forEach(function (w) { if (at < 0) return; var a = e.name.toLowerCase().indexOf(w); at = a === 0 ? at + 9 : a > 0 ? at + 6 : e.text.indexOf(w) >= 0 ? at + 4 : e.more.indexOf(w) >= 0 ? at + 1 : -1; });
+        return [at > 0 && e.f && e.modes && e.modes.indexOf(get("mode")) >= 0 ? at + 2 : at, k]; })  // those of the mode in use first
+        .filter(function (h) { return h[0] > 0; }).sort(function (a, c) { return c[0] - a[0] || a[1] - c[1]; }).map(function (h) { return index[h[1]]; });
+      $("hitsCap").textContent = hits.length ? hits.length + (hits.length === 1 ? " result" : " results") : "Nothing found. Try another word, such as slope, fan or width.";
+    }
+    var ul = $("hits"); ul.textContent = "";
+    hits.forEach(function (e, k) { var li = make("li", "", "", ul); li.id = "hit" + k; li.setAttribute("role", "option"); li.onclick = function () { jump(e); };
+      make("b", "", e.name, li); make("span", "val", e.f ? said(e.f, get(e.f[0])) : e.obj ? modeName(modeOf(e.obj)) : "", li); make("span", "in", e.path, li); });
+    mark(0);
+  }
+  function mark(k) {
+    var li = $("hits").children; hitAt = Math.max(0, Math.min(k, li.length - 1)); [].forEach.call(li, function (e, n) { e.setAttribute("aria-selected", n === hitAt ? "true" : "false"); });
+    if (li[hitAt]) { $("find").setAttribute("aria-activedescendant", "hit" + hitAt); li[hitAt].scrollIntoView({block: "nearest"}); } else $("find").removeAttribute("aria-activedescendant");
+  }
+  function openFind(on) {
+    $("findBox").hidden = !on; $("findBtn").setAttribute("aria-expanded", on ? "true" : "false");
+    if (on) { buildIndex(); $("find").value = ""; look(); $("find").focus(); }
+  }
+  function flash(el) { el.classList.remove("found"); void el.offsetWidth; el.classList.add("found"); }
+  var again = null;
+  function jump(e) {  // to the setting, wherever it is: its tab, its fold; one of another mode: to that mode's card
+    openFind(false); wanted = null;
+    if (e.obj) { setScope(e.obj); $("scopeObj").focus(); return; }
+    if (scope && ["head", "advanced", "groups"].indexOf(e.tab) >= 0) setScope("");
+    showTab(e.tab);
+    if (e.modes && e.modes.indexOf(get("mode") || "off") < 0) {  // the page never changes the mode by itself
+      var cards = e.modes.map(function (m) { return document.querySelector('.mode[data-mode="' + m + '"]'); });
+      $("modes").scrollIntoView({block: "center"}); cards.forEach(flash); cards[0].focus({preventScroll: true});
+      if (!e.mode) { wanted = e; status("\u201c" + e.name + "\u201d belongs to " + e.modes.map(modeName).join(", ").replace(/, ([^,]*)$/, " and $1") + ": pick " + (cards.length > 1 ? "one of them" : "it") + " to change it"); }
+      return;
+    }
+    var el = e.mode ? document.querySelector('.mode[data-mode="' + e.mode + '"]') : $(e.el || "f_" + e.f[0].replace(/\./g, "_"));
+    if (!el) return;
+    if (e.tab === "groups" && !plateData && DOCKED) again = e;
+    for (var d = el.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
+    var row = el.closest(".row") || el; row.scrollIntoView({block: "center"}); flash(row);
+    if (el.disabled) status("Not used with what is chosen above it");
+    if (el.focus) el.focus({preventScroll: true});
+  }
+  function findKey(ev) { if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && !ev.shiftKey && String(ev.key).toLowerCase() === "f") { ev.preventDefault(); openFind(true); } }
+  function closePops(ev) {  // a press anywhere else closes Find and the note over the Save bar
+    var at = ev && ev.target.closest ? ev.target : null;
+    if (!$("findBox").hidden && !(at && at.closest("#findBox, #findBtn"))) openFind(false);
+    if (!$("whereInfo").hidden && !(at && at.closest("#whereInfo, #where"))) { $("whereInfo").hidden = true; $("where").setAttribute("aria-expanded", "false"); }
+  }
+  $("findBtn").onclick = function () { openFind($("findBox").hidden); };
+  $("find").oninput = look;
+  $("findBox").addEventListener("keydown", function (ev) {
+    if (ev.key === "ArrowDown" || ev.key === "ArrowUp") { ev.preventDefault(); mark(hitAt + (ev.key === "ArrowDown" ? 1 : -1)); }
+    else if (ev.key === "Enter" && hits[hitAt]) { ev.preventDefault(); jump(hits[hitAt]); }
+    else if (ev.key === "Escape") { openFind(false); $("findBtn").focus(); }
+  });
+  document.addEventListener("keydown", findKey); document.addEventListener("pointerdown", closePops);
+  document.addEventListener("keydown", function (ev) { if (ev.key === "Escape") closePops(); });
+  // ---- which modes the objects on this plate print with: a card another object uses gets a blue outline
+  function modeOf(n) {
+    var m = ((cfg.objects || {})[n] || {}).mode || cfg.mode || "off", c = (cfg.cut_planes || {})[n];
+    return m !== "off" && c && (c.planes || []).some(function (q) { return q.enabled !== false; }) ? "tilted" : m;
+  }
+  function markModes() {
+    var by = {}, kinds = {}, on = DOCKED ? plate : [];
+    on.forEach(function (n) { kinds[modeOf(n)] = 1; });
+    if (Object.keys(kinds).length > 1) on.forEach(function (n) { var m = modeOf(n); if (n !== scope) (by[m] = by[m] || []).push(label(n)); });
+    document.querySelectorAll("#modes .mode").forEach(function (c) {
+      var who = by[c.getAttribute("data-mode")]; c.classList.toggle("used", !!who && c.getAttribute("aria-pressed") !== "true");
+      if (who) c.title = "Used by " + who.join(", "); else c.removeAttribute("title"); });
+  }
+  // ---- By group: which parts print together, and which group first
+  var GROUP_BY = [["color", "Color", "Parts of one filament together."], ["shape", "Shape", "Copies of one part together."],
+    ["manual", "Manual", "Groups you make yourself."]];
+  // the Cut planes tool's colours for its pieces: a group's own, unless the groups are filaments
+  var GROUP_INK = ["#26a69a", "#ef8a3c", "#5b8def", "#d6588c", "#8bbf3f", "#a57be0", "#e8b931", "#45b6e6"];
+  var plateData = null, plateCheck = null, picked = {}, groupSeq = 0, hot = "";
+  var places = null, found = "", finding = "", findSeq = 0;  // where to put the parts; what a search said
+  function byGroup() {
+    var g = cfg.by_group || {};
+    var order = Array.isArray(g.order) ? g.order.map(String) : [];
+    return {on: !!g.on, first_layers: !!g.first_layers, by: ["shape", "manual"].indexOf(g.by) >= 0 ? g.by : "color", order: order, best_order: typeof g.best_order === "boolean" ? g.best_order : !order.length,
+      groups: Array.isArray(g.groups) ? g.groups : []};
+  }
+  function askGroups(read) {  // the parts from Orca (read: look at the plate again), grouped as the page has it now
+    if (DOCKED) send({cmd: "groups", by_group: byGroup(), by_object: byObject(), clearance: cfg.clearance || {}, page: pageNow(), read: !!read, seq: ++groupSeq});
+  }
+  // back from Orca's plate with the pointer: parts may have moved. The answer comes only if they have.
+  var lookedAt = 0;
+  function lookAgain() {
+    if (!DOCKED || tab !== "groups" || !plateData || Date.now() - lookedAt < 700) return;
+    lookedAt = Date.now();
+    send({cmd: "groups", by_group: byGroup(), by_object: byObject(), clearance: cfg.clearance || {}, page: pageNow(), read: "changed", seq: groupSeq + 1});
+  }
+  document.documentElement.addEventListener("mouseenter", lookAgain); window.addEventListener("focus", lookAgain);
+  function setGroups(path, v) { places = null; found = finding = ""; set("by_group." + path, v); changed(); }
+  function groupsNow() { return (plateData && plateData.groups) || []; }
+  function partGroup(k) { var at = -1; groupsNow().forEach(function (g, n) { if (g.parts.indexOf(k) >= 0) at = n; }); return at; }
+  function filColour(t) { var c = String((plateData && plateData.colours[t]) || ""); return /^#[0-9a-fA-F]{6}/.test(c) ? c.slice(0, 7) : "#888888"; }
+  function groupTool(n) { var g = groupsNow()[n]; return g && g.tool != null ? g.tool : -1; }
+  function ink(n) { var t = groupTool(n); return t >= 0 ? filColour(t) : GROUP_INK[n % GROUP_INK.length]; }
+  function numberOf(n) { var t = groupTool(n); return String((t >= 0 ? t : n) + 1); }  // a filament's as in Orca, else the place in the order
+  function bright(hex) { return 0.299 * parseInt(hex.slice(1, 3), 16) + 0.587 * parseInt(hex.slice(3, 5), 16) + 0.114 * parseInt(hex.slice(5, 7), 16); }
+  function onInk(hex) { return bright(hex) > 150 ? "#000000" : "#ffffff"; }  // as Orca and the Cut planes tool
+  function chip(text, hex) {
+    var c = document.createElement("span"); c.className = "chip" + (bright(hex) > 225 ? " pale" : ""); c.textContent = text; c.style.background = hex; c.style.color = onInk(hex); return c;
+  }
+  // a text with its filaments as Orca shows them: the number on its colour, then the material. "Filament 2" stands for
+  // the filament in what the plugin says about groups of one filament; \u0001 and its number, in this page's own texts
+  function rich(el, text, filaments) {
+    if (filaments) text = text.replace(/\bFilament (\d+)\b/g, "\u0001$1\u0001");
+    text.split("\u0001").forEach(function (q, i) {
+      if (i % 2) { el.appendChild(chip(q, filColour(q - 1))); q = "\u00a0" + (material(q - 1) || "Filament " + q); }
+      el.appendChild(document.createTextNode(q)); });
+  }
+  function svgEl(tag, attrs, parent) {
+    var e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    Object.keys(attrs || {}).forEach(function (k) { e.setAttribute(k, attrs[k]); });
+    if (parent) parent.appendChild(e);
+    return e;
+  }
+  function groupPicture(by) {  // three cards, drawn as the mode cards are
+    function sq(x, y, cls, fill) { return '<rect class="mi ' + cls + '" x="' + x + '" y="' + y + '" width="13" height="13" rx="1"' + (fill ? ' style="fill:' + fill + '"' : "") + "/>"; }
+    function dot(x, y, cls) { return '<circle class="mi ' + cls + '" cx="' + x + '" cy="' + y + '" r="7"/>'; }
+    if (by === "color") return sq(18, 8, "", "var(--accent)") + sq(18, 28, "", "var(--accent)") + sq(44, 8, "", "#5b8def") + sq(44, 28, "", "#5b8def") + sq(70, 8, "", "#ef8a3c") + sq(70, 28, "", "#ef8a3c") + sq(90, 18, "", "#ef8a3c");
+    if (by === "shape") return sq(18, 8, "np") + sq(18, 28, "np") + sq(37, 18, "np") + dot(75, 14, "") + dot(75, 35, "") + dot(95, 24.5, "");
+    return '<path class="mi np" style="stroke-dasharray:3 3" d="M14 25C14 6 34 2 52 5S72 20 60 34 14 46 14 25Z"/>' + sq(22, 18, "") + sq(42, 14, "") + sq(80, 8, "") + sq(80, 28, "") +
+      '<path class="mi" style="fill:var(--bg)" d="M56 26l0 15 4-3.5 3 6 3-1.5-3-6 5-.5Z"/>';
+  }
+  function renderGroups() {
+    fill("groupFields", F.groups); syncGroups();
+    var g = byGroup(), box = $("groupBy"); box.textContent = "";
+    GROUP_BY.forEach(function (d) {
+      var b = document.createElement("button"); b.type = "button"; b.className = "gmode"; b.setAttribute("aria-pressed", d[0] === g.by ? "true" : "false"); b.setAttribute("data-by", d[0]);
+      var pic = svgEl("svg", {viewBox: "0 0 120 50", "aria-hidden": "true"}); pic.innerHTML = groupPicture(d[0]);
+      var t = document.createElement("b"); t.textContent = d[1]; var s = document.createElement("span"); s.textContent = d[2];
+      b.appendChild(pic); b.appendChild(t); b.appendChild(s);
+      b.onclick = function () { picked = {}; hot = ""; setGroups("by", d[0]); setGroups("best_order", true); renderGroups(); askGroups(); };
+      box.appendChild(b);
+    });
+    drawPlate(); listGroups(); sayGroups();
+  }
+  function drawPlate() {
+    var P = plateData, manual = byGroup().by === "manual" && !byObject(), left = movesLeft(), hint = $("groupHint");
+    $("groupBar").hidden = !manual;
+    if (!DOCKED) { $("groupView").hidden = true; hint.textContent = "The parts show beside the plate: press Space and run Non-planar settings."; return; }
+    if (!P) { $("groupView").hidden = true; hint.textContent = "Reading the plate\u2026"; return; }
+    $("groupView").hidden = false; drawView();
+    var n = Object.keys(picked).length;
+    $("groupMake").disabled = $("groupClear").disabled = !n;
+    $("groupTake").disabled = !Object.keys(picked).some(function (k) { var a = partGroup(+k); return a >= 0 && groupsNow()[a].key !== "rest"; });
+    hint.textContent = !P.parts.length ? "No parts on this plate yet." : (byObject() ? "" : manual ? (n ? n + " selected. Make group puts them together." :
+      "Click parts to select them, or drag a box round them with Shift held. Double-click: every part of that name.") : left.length ? "Dashed: where to put the parts, numbered as in the list." : byGroup().by === "color" ? "The number at a part is its filament, as in Orca." : "The number at a part is its group's place in the order.") +
+      (P.elsewhere ? " " + P.elsewhere + " more on other plates or off the bed." : "");
+  }
+  // the plate in 3D, as the Cut planes tool shows a part. On the canvas the parts; over it their numbers and the places to put them
+  var G = {view: {}, cam: null, fit: null, raf: 0}, painter = View3D.painter(), shapes = {}, inks = {};
+  View3D.look(G.view, "iso");
+  function drawView() { if (!G.raf) G.raf = (window.requestAnimationFrame || setTimeout)(function () { G.raf = 0; paintPlate(); }); }
+  function isDark() { var t = document.documentElement.getAttribute("data-orca-theme") || document.documentElement.getAttribute("data-theme"); return t ? t === "dark" : !!window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
+  function mix(a, b, k) { return "#" + [1, 3, 5].map(function (i) { return ("0" + Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - k) + parseInt(b.slice(i, i + 2), 16) * k).toString(16)).slice(-2); }).join(""); }
+  function shadesOf(t, faint, dk) {  // a filament's colour under the view's light; near black it is lifted, or its faces are one blot
+    var key = filColour(t) + faint + dk, c = filColour(t);
+    if (!inks[key]) { if (bright(c) < 60) c = mix(c, "#8c8c96", 0.45 * (1 - bright(c) / 60)); inks[key] = View3D.shades(faint ? mix(c, dk ? "#2a2f33" : "#e9eef0", 0.72) : c); }
+    return inks[key];
+  }
+  function askShapes() {  // the parts' meshes, those that aren't here yet
+    var want = {}, had = shapes; shapes = {};
+    ((plateData && plateData.parts) || []).forEach(function (p) { if (had[p.shape]) shapes[p.shape] = had[p.shape]; else if (p.shape) want[p.shape] = 1; });
+    if (Object.keys(want).length) send({cmd: "groups_shapes", names: Object.keys(want)});
+  }
+  function onShapes(m) {
+    Object.keys(m.shapes || {}).forEach(function (k) { var s = m.shapes[k]; if (s && s.v) { s = {v: new Float32Array(s.v), f: new Uint32Array(s.f)}; s.n = View3D.normals(s); shapes[k] = s; } });
+    drawView();
+  }
+  function fitPlate(W, H) {  // how large the view shows the bed and what stands on it
+    var P = plateData, b = P.bed, k = View3D.camera(G.view, 1, 0, 0, [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2, 0]).P, x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+    function see(x, y, z) { var q = k(x, y, z); x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+    [0, 2].forEach(function (i) { [1, 3].forEach(function (j) { see(b[i], b[j], 0); }); });
+    P.parts.forEach(function (p) { [-0.5, 0.5].forEach(function (i) { [-0.5, 0.5].forEach(function (j) { see(p.x + i * p.size[0], p.y + j * p.size[1], p.size[2]); }); }); });
+    var s = Math.min((W - 24) / (x1 - x0), (H - 62) / Math.max(y1 - y0, 1));
+    return {s: s, x: W / 2 - s * (x0 + x1) / 2, y: H / 2 + 8 - s * (y0 + y1) / 2, W: W, H: H};
+  }
+  function paintPlate() {
+    var P = plateData, on = P && View3D.canvas($("plateCanvas")), svg = $("plateView"); if (!on) return;
+    var ctx = on[0], W = on[1], H = on[2], b = P.bed, dk = isDark(), left = movesLeft(), groups = groupsNow(), v = G.view;
+    if (!G.fit || G.fit.W !== W || G.fit.H !== H) G.fit = fitPlate(W, H);
+    var k = G.cam = View3D.camera(v, G.fit.s * v.zoom, G.fit.x + v.px, G.fit.y + v.py, [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2, 0]), at = k.P;
+    var size = Math.max(b[2] - b[0], b[3] - b[1]), far = Math.hypot(b[2] - b[0], b[3] - b[1]), step = size > 120 ? 20 : 10;
+    View3D.plate(ctx, at, b[0], b[1], b[2], b[3], step, [b[0], b[1]], dk);
+    var over = at(b[0], b[1], 0)[2] < 0, axes = function () { View3D.axes(ctx, at, b[0], b[1], 0.16 * size); };
+    if (!over) axes();
+    var moving = {}, focus = document.activeElement && svg.contains(document.activeElement) ? +document.activeElement.getAttribute("data-part") : -1;
+    left.forEach(function (q) { moving[q.k] = 1; });
+    var drawn = P.parts.map(function (p, n) {
+      var g = partGroup(n), faint = moving[n] || (hot && (g < 0 || groups[g].key !== hot)), s = shapes[p.shape], ink = shadesOf(p.tool, !!faint, dk);
+      if (!s) {  // not here yet: where it stands
+        ctx.beginPath(); p.rings.forEach(function (r) { r.forEach(function (c, i) { var q = at(c[0], c[1], 0); if (i) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.closePath(); });
+        ctx.fillStyle = filColour(p.tool); ctx.globalAlpha = 0.5; ctx.fill("evenodd"); ctx.globalAlpha = 1;
+      }
+      return {mesh: s || {v: [], f: [], n: []}, at: [p.x, p.y], ink: function () { return ink; }, phi: true, runs: [[0, 0, 1, 0]], band: 3.9 / G.fit.s,
+        rim: picked[n] ? (dk ? "#00b8a5" : "#009688") : n === focus ? (dk ? "#efeff0" : "#262e30") : ""};
+    });
+    painter.paint(ctx, W, H, on[3], k, far, drawn);
+    if (over) axes();
+    View3D.cornerAxes(ctx, H, k, dk);
+    // over the picture
+    svg.setAttribute("viewBox", "0 0 " + W + " " + H);
+    var els = svg.querySelectorAll(".part");
+    if (els.length !== P.parts.length) { els = P.parts.map(function (p, n) { return svgEl("g", {"class": "part", "data-part": n, tabindex: "0", role: "button"}); }); svg.textContent = ""; els.forEach(function (e) { svg.appendChild(e); }); }
+    [].slice.call(svg.childNodes).forEach(function (e) { if (!e.classList.contains("part") && !e.classList.contains("band")) svg.removeChild(e); });
+    var near = P.parts.map(function (p, n) {  // its number: on a large part, over a small one, which it would hide
+      var w = p.size[0] * k.s, d = p.size[1] * k.s, q = Math.min(w, d) > 44 ? at(p.spot[0], p.spot[1], p.size[2]) : at(p.x, p.y, p.size[2]);
+      q[1] -= Math.min(w, d) > 44 ? 12 * k.cp : 10 + k.sp * (w * Math.abs(k.sy) + d * Math.abs(k.cy)) / 2;
+      return [q, n]; }).sort(function (p, q) { return q[0][2] - p[0][2]; });
+    near.forEach(function (q) {
+      var n = q[1], p = P.parts[n], g = partGroup(n), e = els[n], sel = !!picked[n], y = q[0][1];
+      e.setAttribute("class", "part" + (sel ? " sel" : "") + (moving[n] || (hot && (g < 0 || groups[g].key !== hot)) ? " away" : "")); e.setAttribute("aria-pressed", sel ? "true" : "false");
+      e.setAttribute("aria-label", p.name + (g < 0 ? "" : ", group " + (g + 1)));
+      if (g < 0 || moving[n]) return;
+      var c = svgEl("g", {"class": "num"}, svg); if (hot && groups[g].key !== hot) c.setAttribute("opacity", "0.35");
+      svgEl("rect", {"class": "badge", x: q[0][0] - 8, y: y - 8, width: 16, height: 16, fill: ink(g), "stroke-width": 1}, c);
+      svgEl("text", {x: q[0][0], y: y, "font-size": 11, style: "fill:" + onInk(ink(g))}, c).textContent = numberOf(g);
+    });
+    function ring(p, dx, dy) { return p.rings.map(function (r) { return "M" + r.map(function (c) { var q = at(c[0] + dx, c[1] + dy, 0); return q[0].toFixed(1) + " " + q[1].toFixed(1); }).join("L") + "Z"; }).join(""); }
+    left.forEach(function (q, n) {  // where to put it, and the way there: a faint curve, strong for the part you point at in the list
+      var p = P.parts[q.k], a = p.spot, z = [a[0] + q.dx, a[1] + q.dy], D = Math.hypot(q.dx, q.dy), e = svgEl("g", {"class": "mv" + (pointed < 0 ? "" : n === pointed ? " hotmove" : " coldmove"), "data-mv": n}, svg);
+      svgEl("path", {"class": "ghost", d: ring(p, q.dx, q.dy), "fill-rule": "evenodd", fill: filColour(p.tool), "stroke-width": 1.2}, e);
+      var f = at(a[0], a[1], 0), t = at(z[0], z[1], 0), c = at((a[0] + z[0]) / 2 - q.dy * 0.16, (a[1] + z[1]) / 2 + q.dx * 0.16, 0);
+      if (D * k.s > 26) {
+        var w = Math.atan2(t[1] - c[1], t[0] - c[0]), ex = t[0] - Math.cos(w) * 11, ey = t[1] - Math.sin(w) * 11, h = 6;
+        svgEl("path", {"class": "way", "stroke-width": 1.8, "stroke-linecap": "round", d: "M" + f[0] + " " + f[1] + "Q" + c[0] + " " + c[1] + " " + ex + " " + ey +
+          "M" + (ex - h * Math.cos(w - 0.5)) + " " + (ey - h * Math.sin(w - 0.5)) + "L" + ex + " " + ey + "L" + (ex - h * Math.cos(w + 0.5)) + " " + (ey - h * Math.sin(w + 0.5))}, e);
+      }
+      svgEl("circle", {"class": "stop", cx: t[0], cy: t[1], r: 8, "stroke-width": 1}, e);
+      svgEl("text", {x: t[0], y: t[1], "font-size": 11}, e).textContent = String(n + 1);
+    });
+  }
+  function runsNow() { return (plateCheck && plateCheck.runs) || []; }
+  function drawRuns() {  // the steps in their order, as long as each prints
+    var runs = $("groupRuns"), el = $("groupStep"), rs = runsNow(), all = 0, at = 0; runs.textContent = "";
+    runs.hidden = el.hidden = rs.length < 2;
+    if (rs.length < 2) return;
+    rs.forEach(function (r) { all += r[5]; });
+    var firsts = plateCheck.firsts || 0;
+    rs.forEach(function (r, n) {
+      var i = document.createElement("i"), g = groupsNow()[r[0]] || {}; i.style.background = ink(r[0]);
+      i.style.left = (100 * at / all).toFixed(3) + "%"; i.style.width = (100 * r[5] / all).toFixed(3) + "%"; at += r[5];
+      i.title = (g.tool != null ? filamentName(g.tool) : g.name) + ": " + (n < firsts ? "first layer" : r[1] + " to " + r[2] + " mm");
+      i.onmouseenter = function () { hot = g.key; shade(); }; i.onmouseleave = function () { hot = ""; shade(); }; runs.appendChild(i); });
+    el.textContent = "What prints when" + (plateCheck.sliced ? " in the sliced file" : "") + ", from left to right: " + (firsts ? "all first layers, then " : "") + (rs.length - firsts) + " steps.";
+  }
+  // ---- where to put the parts, and the best order
+  function movesLeft() {  // the parts that aren't there yet
+    if (!places || !plateData) return [];
+    var out = [];
+    places.moves.forEach(function (m) { plateData.parts.forEach(function (p, k) {
+      if (p.id === m.id && Math.hypot(m.x - p.x, m.y - p.y) > 3) out.push({k: k, dx: m.x - p.x, dy: m.y - p.y, at: m.at}); }); });
+    return out;
+  }
+  function find(what) {
+    if (!plateData || groupsNow().length < 2) return;
+    places = null; finding = what; found = ""; drawPlate(); sayFound();
+    send({cmd: what, by_group: byGroup(), clearance: cfg.clearance || {}, seq: ++findSeq});
+  }
+  // the best order comes with the head check, as long as you don't set one of your own with the arrows
+  $("groupBest").onclick = function () { setGroups("best_order", true); plateCheck = null; sayGroups(); askGroups(); };
+  function takeBest(best) {
+    var gs = groupsNow(), rank = {}, say = places ? found : ""; found = say;  // (the places keep their line)
+    if (best.order.join("\n") === gs.map(function (g) { return g.key; }).join("\n")) return;
+    best.order.forEach(function (k, n) { rank[k] = n; }); gs.sort(function (p, q) { return rank[p.key] - rank[q.key]; });
+    var order = byGroup().order.filter(function (o) { return best.order.indexOf(o) < 0; });
+    // (an order alone would be the user's own; found again at every slice, so there is nothing to save)
+    put(cfg, "by_group.best_order", true); put(cfg, "by_group.order", best.order.concat(order)); showRaw();
+    found = say || best.text || ""; listGroups();
+  }
+  $("groupPlace").onclick = function () { if (places) { places = null; found = ""; drawPlate(); sayFound(); } else find("groups_place"); };
+  function putOrder(keys) {
+    var had = groupsNow().map(function (g) { return g.key; });
+    if (keys.join("\n") === had.join("\n")) return;
+    setGroups("order", keys.concat(byGroup().order.filter(function (o) { return keys.indexOf(o) < 0; })));
+    askGroups();
+  }
+  function onFound(m) {
+    if (m.type !== finding || m.seq !== findSeq) return;  // the groups or the parts changed meanwhile (finding is off then)
+    var f = m.found || {}; finding = "";
+    if (f.error) { found = f.error; sayFound(); return; }
+    if (f.order && !byGroup().best_order) putOrder(f.order);
+    found = f.text || "";
+    if (f.moves && f.moves.length) {
+      places = {moves: f.moves.map(function (q) { var p = plateData.parts[q.part]; return {id: p.id, x: p.x + q.dx, y: p.y + q.dy, at: q.at}; })}; }
+    drawPlate(); sayFound();
+  }
+  function sayFound() {
+    var el = $("groupFound"), ol = $("groupMoves"), left = movesLeft(); ol.textContent = "";
+    $("groupFind").hidden = !DOCKED || groupsNow().length < 2;
+    $("groupPlace").disabled = !!finding; $("groupBest").disabled = byGroup().best_order;
+    $("groupPlace").textContent = places ? "Hide the places" : "Where to put the parts";
+    el.textContent = "";
+    rich(el, finding ? "Trying places\u2026" : places && !left.length ? "All parts are where they should be." : found ? found + (/[.\u2026]$/.test(found) ? "" : ".") :
+      byGroup().best_order && plateCheck ? "The best order. The arrows change it; Best order brings it back." : "", byGroup().by === "color");
+    el.hidden = !el.textContent; ol.hidden = !left.length;
+    left.forEach(function (q, n) {
+      var li = document.createElement("li"); li.onmouseenter = function () { point(n); }; li.onmouseleave = function () { point(-1); };
+      var p = plateData.parts[q.k], s = document.createElement("span"), way = [];
+      if (Math.abs(q.dx) >= 0.5) way.push(Math.abs(q.dx).toFixed(0) + " mm " + (q.dx > 0 ? "right" : "left"));
+      if (Math.abs(q.dy) >= 0.5) way.push(Math.abs(q.dy).toFixed(0) + " mm " + (q.dy > 0 ? "back" : "forward"));
+      li.textContent = p.name + ": " + way.join(", ") + " "; s.textContent = "(to X " + q.at[0] + ", Y " + q.at[1] + ")"; li.appendChild(s); ol.appendChild(li);
+    });
+  }
+  var pointed = -1;
+  function point(n) { pointed = n; drawView(); }
+  function grams(g) { return Math.ceil(g * 10 - 0.01) / 10 + " g"; }
+  function sayNumbers(n) {  // each group of the last slice, beside Orca's order
+    var box = $("groupNumbers"), body = box.querySelector("tbody"); body.textContent = ""; box.hidden = !DOCKED || !n || !n.rows;
+    if (box.hidden) return;
+    var bars = $("groupBars"); bars.textContent = "";
+    [["Time", n.seconds, n.seconds_before, clock], ["Flushed", n.flush, n.flush_before, grams]].forEach(function (q) {  // beside Orca's order, as bars
+      if (q[1] == null || q[2] == null || !(q[2] > 0)) return;
+      var most = Math.max(q[1], q[2]), h = document.createElement("h3"); h.textContent = q[0]; bars.appendChild(h);
+      [["By group", q[1], "us"], ["Layer by layer", q[2], ""]].forEach(function (w) { var a = document.createElement("span"), i = document.createElement("i"), v = document.createElement("b"), t = document.createElement("div");
+        a.textContent = w[0]; i.className = w[2]; i.style.width = (100 * w[1] / most).toFixed(1) + "%"; v.textContent = q[3](w[1]); t.appendChild(i); [a, t, v].forEach(function (e) { bars.appendChild(e); }); }); });
+    function row(cls, cells) { var tr = document.createElement("tr"); tr.className = cls; cells.forEach(function (c, i) { var td = document.createElement("td"); rich(td, String(c), !i && n.by === "color"); tr.appendChild(td); }); body.appendChild(tr); }
+    function time(s) { return s == null ? "\u2013" : clock(s); }
+    function changes(k) { return k + (k === 1 ? " change" : " changes"); }
+    var all = 0, rest = n.seconds; n.rows.forEach(function (r) { all += r.grams; rest -= r.seconds; row("", [r.name, time(r.seconds), grams(r.grams), grams(r.flush)]); });
+    if (n.seconds != null && rest > 60) row("", ["Start and end", time(rest), "", ""]);
+    row("sum", ["By group, " + changes(n.changes), time(n.seconds), grams(all), grams(n.flush)]);
+    row("orca", ["Layer by layer, " + changes(n.before), time(n.seconds_before), grams(all), grams(n.flush_before)]);
+  }
+  function material(t) { return String((plateData && plateData.filaments[t]) || ""); }
+  function filamentName(t) { return material(t) ? (t + 1) + " " + material(t) : "Filament " + (t + 1); }  // where there is no colour to show
+  function moveGroup(at, by) {
+    var keys = groupsNow().map(function (g) { return g.key; }), k = keys.splice(at, 1)[0];
+    keys.splice(at + by, 0, k);
+    // the other ways of grouping keep their own order
+    setGroups("order", keys.concat(byGroup().order.filter(function (o) { return keys.indexOf(o) < 0; }))); setGroups("best_order", false);
+    var gs = groupsNow(); gs.splice(at + by, 0, gs.splice(at, 1)[0]); plateCheck = null;
+    drawPlate(); listGroups(); sayGroups(); askGroups();
+    var b = $("groupList").querySelectorAll("li")[at + by]; b = b && b.querySelectorAll("button")[by < 0 ? 0 : 1]; if (b && !b.disabled) b.focus();
+  }
+  function placeOf(k) { var p = plateData.parts[k]; return [p.name, p.id, p.x, p.y]; }
+  function storeGroups(list) {  // manual groups, as the page shows them: [{key, name, parts: [index]}]
+    setGroups("groups", list.filter(function (g) { return g.parts.length; }).map(function (g) { return {key: g.key, name: g.name, parts: g.parts.map(placeOf)}; }));
+  }
+  function manualNow() { return groupsNow().filter(function (g) { return g.key !== "rest"; }).map(function (g) { return {key: g.key, name: g.name, parts: g.parts.slice()}; }); }
+  function regroup(add) {
+    var sel = Object.keys(picked).map(Number), list = manualNow(), best = byGroup().best_order;
+    if (!sel.length || !plateData) return;
+    list.forEach(function (g) { g.parts = g.parts.filter(function (k) { return !picked[k]; }); });
+    if (add) {
+      var n = 1; while (list.some(function (g) { return g.key === "g" + n; })) n++;
+      list.push({key: "g" + n, name: "Group " + n, parts: sel});
+      var order = byGroup().order.filter(function (k) { return k !== "g" + n; }), rest = order.indexOf("rest");
+      var keys = groupsNow().map(function (g) { return g.key; }).filter(function (k) { return k !== "rest" && order.indexOf(k) < 0; });
+      if (rest < 0) order = order.concat(keys, ["g" + n]); else Array.prototype.splice.apply(order, [rest, 0].concat(keys, ["g" + n]));
+      set("by_group.best_order", best); set("by_group.order", order);  // (as in takeBest)
+    }
+    storeGroups(list); picked = {}; askGroups();
+  }
+  $("groupMake").onclick = function () { regroup(true); };
+  $("groupTake").onclick = function () { regroup(false); };
+  $("groupClear").onclick = function () { picked = {}; drawPlate(); };
+  function listGroups() {
+    var ol = $("groupList"), gs = groupsNow(), g = byGroup(), a = document.activeElement;
+    if (a && a.tagName === "INPUT" && ol.contains(a)) return;  // a name being typed
+    ol.textContent = ""; $("groupOrder").hidden = !gs.length;
+    gs.forEach(function (it, n) {
+      var li = document.createElement("li"), name, many = document.createElement("span");
+      li.setAttribute("data-key", it.key); if (hot === it.key) li.className = "hot";
+      li.appendChild(chip(numberOf(n), ink(n)));
+      if (g.by === "manual" && it.key !== "rest") {
+        name = document.createElement("input"); name.type = "text"; name.value = it.name; name.setAttribute("aria-label", "Name of group " + (n + 1)); name.maxLength = 40;
+        name.onchange = function () { var list = manualNow(); list.forEach(function (q) { if (q.key === it.key) q.name = name.value.trim() || it.name; }); storeGroups(list); askGroups(); };
+      } else { name = document.createElement("span"); name.textContent = it.tool != null ? material(it.tool) || "Filament " + (it.tool + 1) : it.name; name.title = name.textContent; }
+      name.className = "name"; li.appendChild(name);
+      many.className = "many"; many.textContent = it.parts.length + (it.parts.length === 1 ? " part" : " parts"); li.appendChild(many);
+      [[-1, "\u2191", "Print earlier", n === 0], [1, "\u2193", "Print later", n === gs.length - 1]].forEach(function (d) {
+        var b = document.createElement("button"); b.type = "button"; b.textContent = d[1]; b.title = d[2]; b.setAttribute("aria-label", d[2] + ": " + (it.tool != null ? filamentName(it.tool) : it.name)); b.disabled = d[3];
+        b.onclick = function () { moveGroup(n, d[0]); }; li.appendChild(b); });
+      li.onmouseenter = function () { hot = it.key; shade(); }; li.onmouseleave = function () { hot = ""; shade(); };
+      ol.appendChild(li);
+    });
+  }
+  function shade() {  // the group under the pointer stands out on the plate and in the list
+    drawView();
+    document.querySelectorAll("#groupList li").forEach(function (e) { e.classList.toggle("hot", !!hot && e.getAttribute("data-key") === hot); });
+  }
+  function clock(s) {  // as Orca writes times: 2h 26m 14s
+    s = Math.ceil(s - 0.001); var h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return (h ? h + "h " : "") + (h || m ? m + "m " : "") + s % 60 + "s";
+  }
+  function sayGroups() {
+    var el = $("groupCheck"), P = plateData, c = plateCheck, g = byGroup(), gs = groupsNow(), top = "", t = "", warn = false;
+    drawRuns(); sayFound();
+    $("groupAnswer").hidden = !DOCKED || !P || !P.parts.length;
+    if ($("groupAnswer").hidden) return;
+    if (byObject()) { callout(el, "Orca prints by object", "This is Orca's own Print sequence: one part after the other, in the order of its object list. Nothing else on this tab applies then.", false); return; }
+    else if (gs.length < 2) { top = "One group"; t = "Nothing to print one after the other, so the plate prints as Orca sliced it."; }
+    else if (!c) top = g.best_order ? "Finding the best order\u2026" : "Checking the head and the gantry\u2026";
+    else if (c.error || c.cant) { warn = true; top = "Not possible yet"; t = c.error || c.cant + "."; }
+    else {
+      top = c.ok ? "The head clears: each group prints in one go." : c.blocked ? "Something is in the head's way" : "The groups take turns";
+      t = (c.blocked ? c.blocked + ". " : "") + (c.ok ? "" : c.text + ".");
+      var turns = /^(The groups take turns in \d+ steps, as tall as the head clears)[:.] (.*)$/.exec(t); if (turns) { top = turns[1]; t = turns[2].charAt(0).toUpperCase() + turns[2].slice(1); }
+      warn = !!c.blocked || (!c.ok && !(c.before > c.after));
+      if (c.shaky) { warn = true; t += " " + c.shaky + "."; }
+      if (c.inside) t += " " + c.inside + ".";
+      if (c.first != null) t += " Orca starts with \u0001" + (c.first + 1) + "\u0001, which adds one change at the start.";
+      if (c.mixed) t += " Some parts have several filaments, which change within their group.";
+    }
+    if (!g.on) { t = "Orca's order stays. With it on: " + top.charAt(0).toLowerCase() + top.slice(1) + (/[.\u2026]$/.test(top) ? " " : ". ") + t; top = "Print by group is off"; }
+    callout(el, top, t, warn && g.on);
+  }
+  function callout(el, top, t, warn) {
+    el.textContent = ""; el.classList.toggle("warn", warn);
+    var box = make("div", "callout" + (warn ? " warn tri" : ""), "", el); make("b", "", top + " ", box);
+    if (t.trim()) rich(make("span", "", "", box), t.trim() + " ", byGroup().by === "color");
+  }
+  (function () {  // the mouse on the plate, as in the Cut planes tool: drag turns it, the other buttons shift it, the wheel zooms.
+    // Groups made by hand: a click, a double click, or a box dragged with Shift (as in Orca) picks parts
+    var cv = $("plateCanvas"), svg = $("plateView"), drag = null, box = null;
+    function local(ev) { var r = cv.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; }
+    function manual() { return byGroup().by === "manual" && plateData && !byObject(); }
+    function toggle(k) { if (picked[k]) delete picked[k]; else picked[k] = true; drawPlate(); }
+    function views(name) { document.querySelectorAll("#groupView .vbtns button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-view") === name); }); }
+    function setView(name) { View3D.look(G.view, name); G.fit = null; views(name); drawView(); }
+    document.querySelectorAll("#groupView .vbtns button").forEach(function (b) { b.onclick = function () { setView(b.getAttribute("data-view")); }; });
+    cv.addEventListener("pointerdown", function (ev) {
+      drag = {x: ev.clientX, y: ev.clientY, from: local(ev), moved: false, box: ev.button === 0 && ev.shiftKey && manual(), pan: ev.shiftKey || ev.button === 1 || ev.button === 2};
+      try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+    cv.addEventListener("pointermove", function (ev) {
+      var m = local(ev);
+      if (!drag) {
+        var k = painter.at(m[0], m[1]), p = plateData && plateData.parts[k]; cv.classList.toggle("over", !!p && !!manual());
+        var what = p ? p.name + "\n" + p.size.join(" \u00d7 ") + " mm\n" + filamentName(p.tool) + (p.mixed ? " and others" : "") : ""; if (cv.title !== what) cv.title = what;
+        return;
+      }
+      if (!drag.moved && Math.hypot(m[0] - drag.from[0], m[1] - drag.from[1]) < 4) return;
+      if (!drag.moved) { drag.moved = true; cv.classList.toggle("drag", !drag.box); if (drag.box) box = svgEl("rect", {"class": "band", "stroke-width": 1}, svg); else views(""); }
+      if (box) {
+        box.setAttribute("x", Math.min(m[0], drag.from[0])); box.setAttribute("y", Math.min(m[1], drag.from[1]));
+        box.setAttribute("width", Math.abs(m[0] - drag.from[0])); box.setAttribute("height", Math.abs(m[1] - drag.from[1])); return;
+      }
+      var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y; drag.x = ev.clientX; drag.y = ev.clientY;
+      if (drag.pan) { G.view.px += dx; G.view.py += dy; } else View3D.turn(G.view, dx, dy);
+      drawView();
+    });
+    function done(ev) {
+      var d = drag, m = local(ev); drag = null; cv.classList.remove("drag");
+      if (box) {
+        svg.removeChild(box); box = null;
+        if (ev.type === "pointerup" && G.cam) plateData.parts.forEach(function (p, k) { var q = G.cam.P(p.x, p.y, p.size[2] / 2);  // the part's middle inside the box
+          if (q[0] >= Math.min(m[0], d.from[0]) && q[0] <= Math.max(m[0], d.from[0]) && q[1] >= Math.min(m[1], d.from[1]) && q[1] <= Math.max(m[1], d.from[1])) picked[k] = true; });
+        drawPlate();
+      } else if (d && !d.moved && ev.type === "pointerup" && ev.button === 0 && manual()) d.click = true;
+      if (!d || !d.click) clicked = -2;
+      else {
+        var k = painter.at(m[0], m[1]), again = k >= 0 && k === clicked && Date.now() - when < 400; clicked = again ? -2 : k; when = Date.now();
+        if (k < 0) { if (Object.keys(picked).length) { picked = {}; drawPlate(); } }
+        else if (again) { plateData.parts.forEach(function (q, n) { if (q.name === plateData.parts[k].name) picked[n] = true; }); drawPlate(); }
+        else toggle(k);
+      }
+    }
+    var clicked = -2, when = 0;
+    cv.addEventListener("pointerup", done); cv.addEventListener("pointercancel", done);
+    cv.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
+    cv.addEventListener("wheel", function (ev) { ev.preventDefault(); View3D.zoom(G.view, ev.deltaY); drawView(); }, {passive: false});
+    cv.addEventListener("dblclick", function (ev) { var m = local(ev); if (painter.at(m[0], m[1]) < 0) setView("iso"); });
+    svg.addEventListener("keydown", function (ev) { var e = ev.target.closest ? ev.target.closest(".part") : null; if (e && manual() && (ev.key === " " || ev.key === "Enter")) { ev.preventDefault(); toggle(+e.getAttribute("data-part")); } });
+    svg.addEventListener("focusin", drawView); svg.addEventListener("focusout", drawView);
+    if (window.ResizeObserver) new ResizeObserver(drawView).observe($("groupView")); else window.addEventListener("resize", drawView);
+    if (window.matchMedia) try { window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawView); } catch (e) {}
+    if (window.MutationObserver) new MutationObserver(drawView).observe(document.documentElement, {attributes: true, attributeFilter: ["data-orca-theme", "data-theme"]});
+  })();
+  function onPlate(m) {
+    if (m.seq != null && m.seq < groupSeq) return;  // an answer to an older question
+    if (m.seq != null) groupSeq = m.seq;
+    if (again) { var to = again; again = null; setTimeout(function () { if (tab === "groups") jump(to); }, 0); }
+    if (m.type === "groups_check") { plateCheck = m.check; if (m.best && byGroup().best_order) takeBest(m.best); sayGroups(); drawPlate(); return; }
+    function ids(d, place) { return ((d && d.parts) || []).map(function (p) { return p.id + (place ? "@" + p.x + "," + p.y : ""); }).join(); }
+    var was = ids(plateData), now = ids(m.plate), moved = ids(plateData, true) !== ids(m.plate, true);
+    if (JSON.stringify(plateData && plateData.bed) !== JSON.stringify(m.plate.bed) || was !== now) G.fit = null;
+    plateData = m.plate; plateCheck = null; askShapes();
+    if (was !== now) picked = {};
+    if (was !== now) places = null;
+    if (moved && !places) found = "";
+    if (moved) finding = "";  // (a search asked before knows another plate)
+    drawPlate(); listGroups(); sayGroups();
+  }
   function renderScope() {
     var bar = $("scopeBar"); bar.hidden = !DOCKED;
     bar.querySelectorAll("[data-scope]").forEach(function (b) { b.setAttribute("aria-pressed", (b.getAttribute("data-scope") === "object") === !!scope ? "true" : "false"); });
     var names = plate.slice(); Object.keys(cfg.objects || {}).forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
     var sel = $("scopeObj"); sel.hidden = !scope; sel.textContent = ""; $("objRow").hidden = !scope;
     names.forEach(function (n) { var o = document.createElement("option"); o.value = n;
-      o.textContent = n + (plate.indexOf(n) < 0 ? " (not on the plate)" : "") + ((cfg.objects || {})[n] ? " •" : ""); sel.appendChild(o); });
+      o.textContent = label(n) + (plate.indexOf(n) < 0 ? " (not on the plate)" : "") + ((cfg.objects || {})[n] ? " •" : ""); sel.appendChild(o); });
     if (scope) sel.value = scope;
     var mine = Object.keys(own()).length;
     $("scopeReset").hidden = !scope || !mine;
+    $("defaults").hidden = !!scope;  // it is about the global settings (R131); a part has Reset to global
     var note = $("scopeNote"); note.hidden = !scope;
-    if (scope) note.textContent = (mine ? "Settings for “" + scope + "” only; the marked ones are its own, the rest follow Global." :
-      "“" + scope + "” follows Global: change anything here to give it its own setting.") +
+    if (scope) note.textContent = (mine ? "Settings for “" + label(scope) + "” only; the marked ones are its own, the rest follow Global." :
+      "“" + label(scope) + "” follows Global: change anything here to give it its own setting.") +
       " The print head and limits are the same for every object." + (Object.keys(cfg.objects || {}).length ? "" : "");
-    ["head", "advanced"].forEach(function (t) { document.querySelector('nav.tabs button[data-tab="' + t + '"]').hidden = !!scope; });
-    if (scope && (tab === "head" || tab === "advanced")) showTab("layers");
+    var was = scope && !mine && !resetObj[scope] ? earlier[scope] : null, has = !!was && !!Object.keys(was.own || {}).length;
+    $("scopeWas").hidden = !was; $("scopeEarlier").hidden = !has;
+    if (was) $("scopeWas").firstElementChild.textContent = "An earlier part named “" + label(scope) + "” had settings of its own (" + was.text +
+      "). This one is new, so they aren't used." + (was.planes ? " Its cut planes: Cut planes tab." : "");
+    ["groups", "head", "advanced"].forEach(function (t) { document.querySelector('nav.tabs button[data-tab="' + t + '"]').hidden = !!scope; });
+    if (scope && ["groups", "head", "advanced"].indexOf(tab) >= 0) showTab("layers");
+    markModes();
   }
   function setScope(name) {
     scope = name || "";
-    try { localStorage.setItem("np-scope", scope); } catch (e) {}
+    try { if (scope) localStorage.setItem("np-scope", scope); } catch (e) {}  // (Object comes back to the last one)
     render();
   }
   function render() {
@@ -1141,23 +1941,26 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     var m = get("mode") || "off";
     var box = $("modes"); box.textContent = "";
     MODES.forEach(function (d) {
-      var b = document.createElement("button"); b.type = "button"; b.className = "mode"; b.setAttribute("aria-pressed", d[0] === m ? "true" : "false");
+      var b = document.createElement("button"); b.type = "button"; b.className = "mode"; b.setAttribute("data-mode", d[0]); b.setAttribute("aria-pressed", d[0] === m ? "true" : "false");
       var pic = document.createElementNS("http://www.w3.org/2000/svg", "svg"); pic.setAttribute("viewBox", "0 0 120 50"); pic.setAttribute("aria-hidden", "true");
       pic.innerHTML = modeIcon(d[0]); pic.setAttribute("data-scene", {planar: "bridge", helical: "vase"}[d[0]] || d[0]);
       var t = document.createElement("b"); t.textContent = d[1]; var s = document.createElement("span"); s.textContent = d[2];
-      b.appendChild(pic); b.appendChild(t); b.appendChild(s); b.onclick = function () { set("mode", d[0]); render(); changed(); }; box.appendChild(b);
+      b.appendChild(pic); b.appendChild(t); b.appendChild(s); b.onclick = function () { var next = wanted; set("mode", d[0]); render(); changed(); if (next && next.modes.indexOf(d[0]) >= 0) jump(next); wanted = null; }; box.appendChild(b);
     });
+    var h = $("shapeTitle"); h.textContent = "Layer shape";
+    if (isOwn("mode")) { make("i", "dot", "", h); var back = make("button", "back", "", h); back.type = "button"; back.title = "Follow Global again (" + modeName(cfg.mode || "off") + ")"; back.setAttribute("aria-label", "Layer shape: " + back.title); back.onclick = function () { goBack("mode"); }; }
+    markModes();
     var on = m !== "off";
     $("modeBox").hidden = !on; $("pickBox").hidden = on;
-    if (on) { $("modeCap").textContent = modeCaption(m); $("modeTip").textContent = TIPS[m] || "";
+    if (on) { $("modeCap").textContent = modeCaption(m); $("modeTip").textContent = TIPS[m] || ""; $("modeTip").classList.toggle("tri", WARNS.indexOf(m) >= 0);
       $("modeTitle").textContent = (MODES.filter(function (d) { return d[0] === m; })[0] || [m, m])[1]; }
     fill("modeFields", on ? F[m] : []); fill("moreFields", on ? F[m + "_more"] : []); $("moreBox").hidden = !on || !(F[m + "_more"] || []).length;
-    var bends = ["tilted", "conical", "conformal", "spherical"].indexOf(m) >= 0;
+    var bends = BENDS.indexOf(m) >= 0;
     fill("contourFields", bends ? F.contouring : []); $("contourBox").hidden = !bends;
-    fill("headFields", F.head); fill("sideFields", F.sides); fill("supportFields", F.supports); fill("limitFields", F.limits);
+    fill("angleFields", F.angles); fill("headFields", F.head); fill("sideFields", F.sides); fill("supportFields", F.supports); fill("limitFields", F.limits);
     fill("bottomFields", F.bottoms); fill("waveFields", F.waves); fill("bridgeFields", F.bridges); syncBottoms(); syncOverhangs(); syncHelical();
     var cp = cfg.cut_planes || {}, objs = Object.keys(cp).filter(function (k) { return cp[k] && (cp[k].planes || []).length; }), n = objs.length;
-    var pn = n ? "Cut planes saved for " + objs.length + " object(s) (" + objs.join(", ") + "): they print in tilted layers unless the mode is Off or an np: modifier says otherwise." : "";
+    var pn = n ? "Cut planes saved for " + objs.map(label).join(", ") + ": " + (n > 1 ? "they print" : "it prints") + " in tilted layers unless the mode is Off or an np: modifier says otherwise." : "";
     $("planesNote").textContent = pn; $("guidePlanes").textContent = pn || "No cut planes saved in this process preset yet.";
     $("extrasBox").hidden = m !== "planar";
     $("ohFig").hidden = m !== "overhangs";
@@ -1168,9 +1971,13 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       if (get("bridges.enabled")) on.push("catenary bridges");
       if (on.length) $("modeTip").textContent = TIPS[m] + " Also on (set under Flat + extras): " + on.join(", ") + ".";
     }
-    drawPictures();
-    $("raw").value = JSON.stringify(cfg, null, 2);
+    renderGroups();
+    drawPictures(); sayPrinter();
+    showRaw();
   }
+  var rawTyped = false;
+  function showRaw() { if (!rawTyped) $("raw").value = JSON.stringify(cfg, null, 2); }  // (not over a text being edited)
+  $("raw").addEventListener("input", function () { rawTyped = true; });
   // the tilted mode is mostly cut planes: its picture is the old "segments" one
   var lastHead = boot.head || null;
   function drawPictures() {
@@ -1200,63 +2007,112 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       var tr = document.createElement("tr"), a = document.createElement("td"), b = document.createElement("td"), c = document.createElement("td");
       var code = document.createElement("code"); code.textContent = r[0]; a.appendChild(code); b.textContent = r[1];
       var btn = document.createElement("button"); btn.className = "plain"; btn.type = "button"; btn.textContent = "Copy";
-      btn.onclick = function () { copy(r[0]); }; c.appendChild(btn);
+      btn.onclick = function () { copy(r[0], btn); }; c.appendChild(btn);
       tr.appendChild(a); tr.appendChild(b); tr.appendChild(c); t.appendChild(tr);
     });
   }
-  function copy(text) {
-    var done = function () { status("Copied “" + text + "”: paste it as the modifier's name", "ok"); };
+  function copy(text, btn, then) {
+    var done = function () { btn.textContent = "Copied"; btn.title = then || "Paste it as the modifier's name"; setTimeout(function () { btn.textContent = "Copy"; }, 1600); };
     try { if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done, function () { fallback(); }); return; } } catch (e) {}
     fallback();
     function fallback() { var ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta); ta.select();
-      try { document.execCommand("copy"); done(); } catch (e) { status("Select and copy: " + text); } document.body.removeChild(ta); }
+      try { document.execCommand("copy"); done(); } catch (e) { btn.title = "Couldn't copy: select the name and press Ctrl+C"; } document.body.removeChild(ta); }
   }
   var headTimer = null;
   function unsaved() { return !!(Object.keys(pending).length || rawPending || Object.keys(pendingObj).length || Object.keys(resetObj).length); }
   function changed() {
-    $("raw").value = JSON.stringify(cfg, null, 2); drawPictures(); syncBottoms(); syncOverhangs(); syncHelical(); clearTimeout(headTimer); headTimer = setTimeout(askHead, 250);
-    if (DOCKED && unsaved()) { status("Unsaved changes: press Save", "bad"); $("save").disabled = false; }
+    showRaw(); drawPictures(); sayPrinter(); syncBottoms(); syncOverhangs(); syncHelical(); syncGroups(); rows().forEach(dress); clearTimeout(headTimer); headTimer = setTimeout(askHead, 250);
+    if (DOCKED && unsaved()) { status("Unsaved changes: press Save", "bad"); $("save").disabled = false; } else if (/^Unsaved/.test($("status").textContent)) status("");
     renderScope();
   }
+  var sent = null;  // what the last Save sent: it waits for Save again if Orca couldn't store it
+  function takeBack() {
+    var was = sent; sent = null; if (!was) return;
+    pending = Object.assign({}, was.pending, pending); rawPending = rawPending || was.raw; resetObj = Object.assign({}, was.resets, resetObj);
+    Object.keys(was.objects).forEach(function (n) { pendingObj[n] = Object.assign({}, was.objects[n], pendingObj[n]); });
+    takeStored(clone(stored));
+  }
   function flush() {
-    if (rawPending) { send({cmd: "save", config: rawPending}); rawPending = null; pending = {}; pendingObj = {}; resetObj = {}; return true; }
     if (!unsaved()) return false;
-    var msg = {cmd: "save"};
+    sent = {raw: rawPending, pending: pending, objects: pendingObj, resets: resetObj};
+    send(Object.assign({cmd: "save"}, pageNow())); rawPending = false; pending = {}; pendingObj = {}; resetObj = {};
+    return true;
+  }
+  function pageNow() {  // what isn't saved yet
+    if (rawPending) return {config: clone(cfg)};
+    var msg = {};
     if (Object.keys(pending).length) msg.changes = pending;
     var names = Object.keys(pendingObj).concat(Object.keys(resetObj).filter(function (n) { return !pendingObj[n]; }));
     if (names.length) {
       msg.objects = {};
       names.forEach(function (n) { msg.objects[n] = {changes: pendingObj[n] || {}}; if (resetObj[n]) msg.objects[n].reset = true; });
     }
-    send(msg); pending = {}; pendingObj = {}; resetObj = {};
-    return true;
+    return msg;
   }
   function typing() { var a = document.activeElement; return !!a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName); }
   function takeStored(c) {  // what is stored now, from Orca, with the changes not sent yet on top
     if (!c) return;
-    cfg = c;
-    Object.keys(pending).forEach(function (k) { put(cfg, k, pending[k]); });
+    stored = clone(c);
+    if (rawPending) c = cfg; else cfg = c;  // (applied JSON stands for all of it until it is saved)
+    Object.keys(pending).forEach(function (k) { if (JSON.stringify(pending[k]) === JSON.stringify(dig(stored, k))) delete pending[k]; else put(cfg, k, pending[k]); });
+    Object.keys(pendingObj).forEach(function (n) {  // stored meanwhile (the Cut planes tool turns the mode on): nothing left to save
+      var o = (stored.objects || {})[n];
+      if (!resetObj[n] && Object.keys(pendingObj[n]).every(function (k) { return JSON.stringify(pendingObj[n][k]) === JSON.stringify(dig(o, k)); })) delete pendingObj[n];
+    });
+    if (!unsaved() && /^Unsaved/.test($("status").textContent)) status("");
     if (typeof cfg.objects !== "object" || cfg.objects === null) cfg.objects = {};
     Object.keys(resetObj).forEach(function (n) { delete cfg.objects[n]; });
     Object.keys(pendingObj).forEach(function (n) { var o = cfg.objects[n] = cfg.objects[n] || {};
       Object.keys(pendingObj[n]).forEach(function (k) { put(o, k, pendingObj[n][k]); }); });
-    $("raw").value = JSON.stringify(cfg, null, 2);
+    showRaw();
     if (typing()) { syncInputs(); stale = true; } else { stale = false; render(); }
   }
-  function askHead() { send({cmd: "head", clearance: cfg.clearance || {}}); }
-  function showHead(h) {
-    lastHead = h; drawPictures();
-    if (!h) { $("headSummary").textContent = "Envelope radius 0: no head check."; return; }
-    $("headSummary").textContent = "Your head follows slopes up to " + h.slope_xpos + "° to the right, " + h.slope_xneg + "° to the left, " +
-      h.slope_ypos + "° to the back, " + h.slope_yneg + "° to the front, " + h.slope_min + "° on the diagonals (1° safety on each angle)." +
-      (h.gantry ? " Gantry at " + h.gantry + " mm." : "");
+  // the print head's numbers are the printer's until the user changes one (heads.py): the arrow goes back to them
+  var printer = {};
+  function takePrinter(p) {
+    if (!p || !p.clearance) return;
+    var other = p.model !== printer.model; printer = p; defaults.clearance = clone(p.clearance);
+    if (other) { sidesOpen(); clearTimeout(headTimer); headTimer = setTimeout(askHead, 50); }
   }
-  function status(t, cls) { var s = $("status"); s.textContent = t; s.className = cls || ""; }
+  function sidesOpen() { $("sidesBox").open = SIDES.some(function (q) { return !same(dig(cfg, "clearance.angle_" + q), get("clearance.all")); }); }  // four angles that differ: one number wouldn't say it
+  function sayPrinter() {
+    var own = Object.keys(defaults.clearance || {}).some(function (k) { return isFar("clearance." + k); }), el = $("headFrom"); el.textContent = "";
+    if (boot.dialog) { el.textContent = own ? "These numbers are used for every printer." : "Each printer's own numbers are used until you change these."; return; }
+    if (printer.model) make("b", "", printer.model, el);
+    el.appendChild(document.createTextNode((printer.model ? ": " : "") + (own ? "your own numbers. The arrow beside one goes back to the printer's." :
+      (printer.from || "a stock Bambu Lab A1 head") + ". Not measured on your printer: measure it and change the numbers below.")));
+  }
+  function askHead() { send({cmd: "head", clearance: cfg.clearance || {}}); }
+  function factList(list) {  // [name, value, what it compares to]
+    var dl = make("dl", "facts");
+    list.forEach(function (f) { var d = make("div", "", "", dl), v; make("dt", "", f[0] + " ", d); v = make("dd", "", f[1] + " ", d); if (f[2]) make("small", "", f[2] + " ", v); });
+    return dl;
+  }
+  function showHead(h) {
+    lastHead = h; drawPictures(); rows().forEach(dress); sayPrinter();
+    var box = $("headSummary"); box.textContent = "";
+    if (!h) { make("p", "note", "Envelope radius 0: no head check.", box); return; }
+    box.appendChild(factList([["Left", h.slope_xneg + "°"], ["Right", h.slope_xpos + "°"], ["Front", h.slope_yneg + "°"], ["Back", h.slope_ypos + "°"], ["Diagonal", h.slope_min + "°"]]));
+    make("p", "note", "1° safety on each angle." + (h.gantry ? " Gantry at " + h.gantry + " mm." : ""), box);
+  }
+  function status(t, cls) { var s = $("status"); s.title = ""; s.textContent = t; s.className = cls || ""; }
   function send(m) { try { if (host.postMessage) host.postMessage(m); } catch (e) {} }
+  // (R150) what Orca sends while a button is held down waits for the click: drawing it would replace the card or box
+  // under the pointer, and a click needs the same one under press and release
+  var held = false, waiting = [];
+  function release() {
+    if (held) setTimeout(function () { held = false; waiting.splice(0).forEach(onMessage); freshen(); }, 0);  // (after the click)
+  }
+  window.addEventListener("pointerdown", function (e) { held = !(e.target.closest && e.target.closest("select, canvas, input[type=range]")); }, true);
+  window.addEventListener("pointermove", function (e) { if (!e.buttons) release(); }, true);
+  ["pointerup", "pointercancel", "blur"].forEach(function (n) { window.addEventListener(n, function (e) { if (n !== "blur" || e.target === window) release(); }, true); });
+  function freshen() { if (stale && !held && !typing()) { stale = false; render(); } }
   function onMessage(m) {
     if (typeof m === "string") { try { m = JSON.parse(m); } catch (e) { return; } }
     if (!m) return;
-    if (m.type === "slice_status") { showRun(m.status); if (m.selected != null) $("pipe").hidden = !DOCKED || m.selected !== false; return; }
+    if (held) { waiting.push(m); return; }
+    if (m.type === "slice_status") { showRun(m.status); if (m.selected != null) $("pipe").hidden = !DOCKED || m.selected !== false;
+      if (m.pushed && DOCKED) send({cmd: "refresh"}); return; }
     if (m.type === "pipeline") {
       $("pipe").hidden = !DOCKED || m.selected !== false; setTimeout(sizeTool, 0);
       if (m.message) status(m.message, m.ok === false ? "bad" : "ok");
@@ -1264,12 +2120,21 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     }
     if (m.type === "stored" && m.selected != null) $("pipe").hidden = !DOCKED || m.selected !== false;
     if (m.type === "stored") {
-      status(m.ok ? m.message + ". Press Slice plate." : "Not saved: " + m.message, m.ok ? "ok" : "bad");
-      if (m.ok && m.config) takeStored(m.config);
+      if (!m.ok) takeBack();
+      status(m.ok ? String(m.message).replace(/^Stored in the process preset( \u201c[^\u201d]*\u201d)?/, "Saved") + ". Press Slice plate." : "Not saved: " + m.message, m.ok ? "ok" : "bad");
+      if (m.ok) { sent = null; $("status").title = m.message || ""; }
+      if (m.ok && m.config) { earlier = m.earlier || {}; takeStored(m.config); takePrinter(m.printer); sayPrinter(); if (unsaved()) status("Unsaved changes: press Save", "bad"); }  // changed while it was saving
     }
-    else if (m.type === "config") takeStored(m.config);
+    else if (m.type === "config") { if (m.preset) sayWhere(m.preset); earlier = m.earlier || {}; takePrinter(m.printer); takeStored(m.config); if (tab === "groups") askGroups(true); }
+    else if (m.type === "groups" || m.type === "groups_check") onPlate(m);
+    else if (m.type === "groups_place") onFound(m);
+    else if (m.type === "groups_shapes") onShapes(m);
     else if (m.type === "head") showHead(m.summary);
-    else if (m.type === "plate_objects") { plate = (m.names || []).slice(); renderScope(); }
+    else if (m.type === "plate_objects") {
+      var gone = scope && plate.indexOf(scope) >= 0 && (m.names || []).indexOf(scope) < 0 ? scope : "", goneAs = label(scope);
+      plate = (m.names || []).slice(); labels = m.labels || {};
+      if (gone) { delete pendingObj[gone]; delete resetObj[gone]; setScope(""); status("\u201c" + goneAs + "\u201d is no longer on the plate: back to Global"); } else renderScope();
+    }
     else if (m.type === "tool_page") { if (!toolFrame) openTool(String(m.html || "")); }
     else if (m.type === "tool") toolListeners.slice().forEach(function (cb) { try { cb(m.msg); } catch (e) {} });
     else if (m.type === "messages") $("msgs").textContent = (m.messages || []).slice().reverse().join("\n\n") || "No messages yet.";
@@ -1284,6 +2149,16 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     };
   });
   $("scopeObj").onchange = function () { setScope($("scopeObj").value); };
+  $("scopeEarlier").onclick = function () {  // as if the user had set them again: saved with Save, for this part
+    var was = earlier[scope];
+    if (!scope || !was) return;
+    (function put(o, at) {
+      Object.keys(o).forEach(function (k) {
+        if (o[k] && typeof o[k] === "object" && !Array.isArray(o[k])) put(o[k], at + k + "."); else set(at + k, o[k]);
+      });
+    })(was.own || {}, "");
+    render(); changed();
+  };
   $("scopeReset").onclick = function () {
     if (!scope) return;
     if (cfg.objects) delete cfg.objects[scope];
@@ -1294,46 +2169,61 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
     conical: "conical", spherical: "spherical", conformal: "conformal", waves: "waves"};
   function showRun(st) {  // what the last slice did, so it's clear whether the plugin ran
     setTimeout(sizeTool, 0);
+    sayNumbers(st && st.gcode && st.gcode.groups);
     var el = $("lastRun"); if (!DOCKED || !st) { el.hidden = true; return; }
-    var objs = st.objects || [];
-    el.hidden = false;
-    if (!objs.length) { el.className = "lastrun none"; el.textContent = "Last slice: Orca hasn't run Non-planar since it started. Press Slice plate."; return; }
-    el.className = "lastrun";
+    var objs = st.objects || [], t, k;
+    el.hidden = false; el.textContent = ""; t = make("span", "runtext", "", el);
+    if (!objs.length) { el.className = "lastrun none"; t.textContent = "Last slice: none yet. Press Slice plate."; t.title = "Orca hasn't run Non-planar since it started"; return; }
+    el.className = "lastrun" + (runOpen ? " open" : "");
     // only the file name, then "Show more"; open, the whole of it and "Show less" (stays open on a new slice)
-    var text = runOpen ? "Last slice: " + objs.map(function (o) {
-      return o.name + " — " + (MODE_NAMES[o.mode] || o.mode) + (o.mode === "tilted" && o.planes ? ", " + o.planes + " cut plane" + (o.planes > 1 ? "s" : "") : "");
-    }).join("; ") + (st.gcode ? ". G-code done at " + st.gcode.time + " (" + st.gcode.summary + ")." : ".")
-      : "Last slice: " + objs.map(function (o) { return o.name; }).join(", ");
-    var t = document.createElement("span"), b = document.createElement("button");
-    t.className = "runtext"; t.textContent = text;
-    b.type = "button"; b.className = "runmore"; b.setAttribute("aria-expanded", runOpen ? "true" : "false");
-    b.textContent = runOpen ? "Show less" : "\u2026 Show more";
-    b.onclick = function () { runOpen = !runOpen; showRun(st); };
-    el.textContent = ""; el.appendChild(t); el.appendChild(document.createTextNode(" ")); el.appendChild(b);
+    t.textContent = "Last slice" + (runOpen ? "" : ": " + objs.map(function (o) { return label(o.name); }).join(", "));
+    if (runOpen) {
+      var list = make("div", "runs", "", t);
+      objs.forEach(function (o) { make("b", "", label(o.name) + " ", list); make("i", "", (MODE_NAMES[o.mode] || o.mode) + (o.mode === "tilted" && o.planes ? ", " + o.planes + " cut plane" + (o.planes > 1 ? "s" : "") : "") + " ", list); });
+      if (st.gcode) t.appendChild(document.createTextNode("G-code done at " + st.gcode.time + " (" + st.gcode.summary + ")."));
+    }
+    el.appendChild(document.createTextNode(" ")); k = make("button", "runmore", runOpen ? "Show less" : "Show more", el); k.type = "button"; k.setAttribute("aria-expanded", runOpen ? "true" : "false");
+    k.onclick = function () { runOpen = !runOpen; showRun(st); el.querySelector("button").focus(); };
   }
   var runOpen = false;
   $("pipeSelect").onclick = function () { send({cmd: "select"}); status("Selecting…"); };
   $("save").onclick = function () {
-    if (host.saveConfig && boot.dialog) { host.saveConfig(cfg); status("Saved", "ok"); return; }
+    if (host.saveConfig && boot.dialog) { host.saveConfig(cfg); stored = clone(cfg); status("Saved", "ok"); return; }
     status(flush() ? "Saving…" : "Nothing changed since the last save", "");
   };
-  document.addEventListener("focusout", function () { setTimeout(function () { if (stale && !typing()) { stale = false; render(); } }, 0); });
+  document.addEventListener("focusout", function () { setTimeout(freshen, 0); });
   document.addEventListener("visibilitychange", function () { if (!document.hidden && DOCKED) send({cmd: "refresh"}); });
   window.addEventListener("focus", function () { if (DOCKED) send({cmd: "refresh"}); });
+  // it stores at once and there is no way back: the button asks once more, and goes back by itself
+  var armed = 0, KEPT = ["mode", "cut_planes", "objects", "by_group", "clearance", "heads", "max_tilt", "max_print_height"];
+  function disarm() { clearTimeout(armed); armed = 0; $("defaults").textContent = "Restore defaults"; $("defaults").classList.remove("sure"); }
+  $("defaults").onblur = function () { if (armed) disarm(); };
   $("defaults").onclick = function () {
-    if (boot.dialog) { var keep = {mode: cfg.mode, cut_planes: cfg.cut_planes, clearance: cfg.clearance}; cfg = JSON.parse(JSON.stringify(defaults));
+    if (!armed) { var d = $("defaults"); d.style.width = d.offsetWidth + "px"; armed = setTimeout(disarm, 5000); d.textContent = "Sure? Restore"; d.classList.add("sure"); return; }
+    disarm();
+    if (boot.dialog) { var keep = {};
+      KEPT.forEach(function (k) { keep[k] = cfg[k]; }); cfg = JSON.parse(JSON.stringify(defaults));
       Object.keys(keep).forEach(function (k) { if (keep[k] !== undefined) cfg[k] = keep[k]; }); render(); status("Defaults restored; press Save"); return; }
+    Object.keys(pending).forEach(function (k) { if (KEPT.indexOf(k.split(".")[0]) < 0) delete pending[k]; }); rawPending = false; rawTyped = false;
     send({cmd: "defaults"});
   };
   $("applyRaw").onclick = function () {
-    try { cfg = JSON.parse($("raw").value); render(); pending = {};
-      if (DOCKED) rawPending = JSON.parse(JSON.stringify(cfg));
-      changed(); status("JSON applied; press Save", "ok");
+    try {
+      var got = JSON.parse($("raw").value);
+      if (!got || typeof got !== "object" || Array.isArray(got)) throw new Error("the settings are one { } object");
+      cfg = got; rawTyped = false; pending = {}; pendingObj = {}; resetObj = {}; rawPending = DOCKED;
+      render(); changed(); status("JSON applied; press Save", "ok");
     } catch (e) { status("JSON: " + e.message, "bad"); }
   };
-  $("where").textContent = boot.preset ? "Save stores them in the process preset “" + boot.preset + "” (and with the project). " +
-    "To keep them for new projects too, save the preset in Orca (the disk icon beside its name)." :
-    (boot.dialog ? "Saved as the plugin's default settings." : "");
+  function sayWhere(preset) {  // where Save puts them, in the Save bar; the rest on hover or a click
+    var w = document.createElement(preset ? "button" : "span"), more = "Save stores them in the process preset “" + preset + "” (and with the project). To keep them for new projects too, save the preset in Orca (the disk icon beside its name).";
+    w.id = "where"; $("where").parentNode.replaceChild(w, $("where"));
+    if (!preset) { w.textContent = boot.dialog ? "Saved as the plugin's defaults." : ""; return; }
+    w.type = "button"; w.title = $("whereInfo").textContent = more; w.setAttribute("aria-expanded", "false"); w.setAttribute("aria-controls", "whereInfo");
+    w.appendChild(document.createTextNode("Saves to ")); make("span", "", preset, w);
+    w.onclick = function () { var i = $("whereInfo"); i.hidden = !i.hidden; w.setAttribute("aria-expanded", i.hidden ? "false" : "true"); };
+  }
+  sayWhere(boot.preset);
   if (host.onMessage) host.onMessage(onMessage);
   if (boot.dialog && host.getConfig) {  // Orca's config dialog: its own bridge has the settings being edited
     try {
@@ -1342,15 +2232,19 @@ svg text { font-family: var(--orca-font, system-ui, sans-serif); }
       if (got && typeof got.then === "function") got.then(use); else use(got);
     } catch (e) {}
   }
-  $("build").textContent = boot.build || "";
+  $("build").textContent = boot.build ? "Version " + boot.build : "";
+  $("home").textContent = boot.home || ""; $("homeCopy").onclick = function () { copy(boot.home || "", this, "Paste it in your browser"); };
+  if (boot.printer) { printer = boot.printer; defaults.clearance = clone(printer.clearance); }
   buildMods(); render(); showHead(boot.head);
+  $("headMore").onclick = function () { var i = $("headInfo"); i.hidden = !i.hidden; this.setAttribute("aria-expanded", i.hidden ? "false" : "true"); };
+  sidesOpen();
   $("pipe").hidden = !DOCKED || boot.selected !== false;
   if (!DOCKED) $("toolLoading").textContent = "The Cut planes tool itself runs beside the plate: press Space and run Non-planar settings (its Cut planes tab) or Cut planes.";
   $("toolHelp").addEventListener("toggle", function () { setTimeout(sizeTool, 0); });
-  showTab(["layers", "head", "tool", "advanced"].indexOf(tab) >= 0 ? tab : "layers");
+  showTab(["layers", "head", "tool", "groups", "advanced"].indexOf(tab) >= 0 ? tab : "layers");
   if (boot.messages) onMessage({type: "messages", messages: boot.messages});
   send({cmd: "hello"});
-  window.__np = {cfg: function () { return cfg; }, onMessage: onMessage, set: set, render: render, showTab: showTab};
+  window.__np = {plate: function () { return {cam: G.cam, at: painter.at, box: $("plateCanvas").getBoundingClientRect()}; }, cfg: function () { return cfg; }, onMessage: onMessage, set: set, render: render, showTab: showTab};
 })();
 </script>
 </body></html>

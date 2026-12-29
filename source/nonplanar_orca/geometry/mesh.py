@@ -7,6 +7,7 @@ slower polygonize path when chaining the section fails.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 
 import numpy as np
@@ -222,13 +223,50 @@ def _by_winding(polys: list, turns: list[int]):
                 break
         else:
             return None
-    lines = shapely.union_all([shapely.boundary(p) for p in polys])
+    # (on a 1e-6 mm grid, Orca's own unit: a wall two bodies share is one line, not two that differ in the last digit)
+    lines = shapely.union_all([shapely.boundary(p) for p in polys], grid_size=1e-6)
     keep = []
     for face in shapely.polygonize([lines]).geoms:
         pt = face.point_on_surface()
         if sum(t for p, t in zip(polys, turns) if p.contains(pt)) != 0:
             keep.append(face)
     return as_multipolygon(shapely.make_valid(shapely.union_all(keep))) if keep else MultiPolygon()
+
+
+#: the grid outlines are joined and cut on (mm): Orca's own. Without one GEOS can go wrong in silence where three lines
+#: cross in one point but for the last digit, as two cut planes and a layer do in every layer: a piece just cut out was
+#: there again (R143)
+GRID = 1e-6
+
+
+def less(a, b) -> MultiPolygon:
+    """What of ``a`` is outside ``b``. Areas only, in and out, as in the two below: outlines that touch leave a line
+    beside the area, and on a grid GEOS takes no such mix."""
+    return as_multipolygon(shapely.difference(as_multipolygon(a), as_multipolygon(b), grid_size=GRID))
+
+
+def common(a, b) -> MultiPolygon:
+    return as_multipolygon(shapely.intersection(as_multipolygon(a), as_multipolygon(b), grid_size=GRID))
+
+
+def joined(polys) -> MultiPolygon:
+    return as_multipolygon(shapely.union_all([as_multipolygon(p) for p in polys], grid_size=GRID))
+
+
+def nudged(cut):
+    """A slicer's ``slice(height)`` that GEOS can't stop: where it trips over edges that differ in the last digit only
+    (two bodies' common wall, cut pieces side by side), the layer is cut a hair higher or lower instead."""
+
+    @functools.wraps(cut)
+    def wrapped(self, z):
+        for d in (0.0, 1e-4, -1e-4, 2.7e-4, -2.7e-4):
+            try:
+                return cut(self, z + d)
+            except shapely.errors.GEOSException as exc:
+                error = exc
+        raise error
+
+    return wrapped
 
 
 class MeshSlicer:
@@ -245,6 +283,7 @@ class MeshSlicer:
         self.edges = e
         self.edge_keys = np.minimum(e[..., 0], e[..., 1]) * nv + np.maximum(e[..., 0], e[..., 1])
 
+    @nudged
     def slice(self, z: float) -> MultiPolygon:
         v = self.v
         sel = np.nonzero((self.zmin <= z) & (self.zmax > z))[0]
@@ -267,7 +306,7 @@ class MeshSlicer:
         rows = np.arange(len(sel))
 
         def edge_point(i_edge):
-            ce = e[rows, i_edge]
+            ce = np.sort(e[rows, i_edge], axis=1)  # the same way round from each of its triangles: the same point, bit for bit
             pa, pb = v[ce[:, 0]], v[ce[:, 1]]
             dz = pb[:, 2] - pa[:, 2]
             t = (z - pa[:, 2]) / np.where(dz == 0, 1e-30, dz)
@@ -299,10 +338,11 @@ class MeshSlicer:
 
 
 def _chain(start_k, end_k, start_p):
+    """The closed loops of the cut's pieces, each from one edge to the next; None when they don't close (an open mesh)."""
     nxt = {}
     for i, (s, en) in enumerate(zip(start_k.tolist(), end_k.tolist())):
         if s in nxt:
-            return None
+            return _chain_shared(start_k, end_k, start_p)
         nxt[s] = (en, i)
     loops, seen = [], set()
     for s0 in list(nxt):
@@ -321,6 +361,35 @@ def _chain(start_k, end_k, start_p):
             s, i = item
             idx.append(i)
         loops.append(start_p[idx])
+    return loops
+
+
+def _chain_shared(start_k, end_k, start_p):
+    """``_chain`` where bodies touch along an edge (R142): more than one piece starts there. Whichever goes on with
+    which, the loops wind the same way round every point; back at an edge, what lies between is a loop of its own."""
+    nxt: dict = {}
+    for i, (s, en) in enumerate(zip(start_k.tolist(), end_k.tolist())):
+        nxt.setdefault(s, []).append((en, i))
+    loops = []
+    for s0, out in nxt.items():
+        while out:
+            way, idx, at, s = [], [], {}, s0  # the edges passed, the pieces after them, where each edge is in ``way``
+            while True:
+                k = at.get(s)
+                if k is not None:
+                    loops.append(start_p[idx[k:]])
+                    for q in way[k:]:
+                        del at[q]
+                    del way[k:], idx[k:]
+                    if not way:
+                        break
+                more = nxt.get(s)
+                if not more:
+                    return None
+                at[s] = len(way)
+                way.append(s)
+                s, i = more.pop()
+                idx.append(i)
     return loops
 
 

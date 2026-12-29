@@ -43,9 +43,12 @@ Real slices, played back with the layer slider of OrcaSlicer's preview.
 </tr>
 <tr>
 <td width="50%" valign="top"><img src="images/overhangs.gif" alt="Orca preview: arcs growing outward from a post into a round cap"><br><b>Overhangs</b><br>Wide overhangs without support, as arcs, waves or curved layers.</td>
-<td width="50%" valign="top"><img src="images/flat-extras.gif" alt="Orca preview: a block growing in wavy layers"><br><b>Flat + extras</b><br>Waves, curved bottoms and catenary bridges in a flat print.</td>
+<td width="50%" valign="top"><img src="images/flat-extras.gif" alt="Orca preview: a bridge with an arched underside growing on support, with one curved interface layer between them"><br><b>Flat + extras</b><br>A flat print with a curved underside, on support with a curved interface layer. Also waves and catenary bridges.</td>
 </tr>
 </table>
+
+**By group** (prototype) prints a plate group after group (by color, by shape or your own groups), so several colours need
+only a few filament changes: see [By group](#by-group-prototype). [How it differs from Orca's *By object*](#by-group-or-orcas-by-object).
 
 The plugin's layers can also be **Z contoured**, and Orca's own Z contouring works in them.
 These parts were sliced for an A1 **without** its part fan, ducts and silicone sock (about 44° of clearance). A stock A1
@@ -103,13 +106,14 @@ go on at step 4. **Or by hand:**
 1. OrcaSlicer **2.5.0 or newer**, in **Advanced** mode.
 2. Download [`nonplanar_orca_plugin.py`](nonplanar_orca_plugin.py) (on GitHub: *Download raw file*).
 3. **Plugins → Install local plugin**, pick the file. Orca installs `numpy` and `shapely` for it and asks
-   once whether the plugin may start threads (for its notifications): answer Yes.
+   once whether the plugin may start threads (for its notifications) and read Orca's own folder of sliced files (for the
+   *Non-planar preview* tab; it only reads there): answer Yes. No stops the plugin from loading.
 4. Orca runs the plugin only when it is selected under **Process → Others → Slicing pipeline plugin** (shown
    in **Advanced** mode). Saving in the plugin's windows selects it for you; when it isn't selected, both
    windows show a red banner with a **Select it** button.
-5. Press **Space** and run **Non-planar settings**: the settings dock beside the plate, on four tabs:
-   **Layers** (the mode; the extras show under *Flat + extras*), **Print head**, **Cut planes** (the Cut planes
-   tool itself, with an explanation of cut planes and `np:` modifiers above it) and **Advanced**.
+5. Press **Space** and run **Non-planar settings**: the settings dock beside the plate, on five tabs:
+   **Layers** (the mode; the extras show under *Flat + extras*), **Cut planes** (the Cut planes tool itself, with an
+   explanation of cut planes and `np:` modifiers above it), **By group**, **Print head** and **Advanced**.
 
 **Updating** (the same on Windows, macOS and Linux):
 
@@ -118,16 +122,18 @@ go on at step 4. **Or by hand:**
 3. Orca asks *Plugin "Non-planar" is already installed*: click **Overwrite** (Cancel is the default button,
    so pressing Enter keeps the old one).
 4. **Orca switches the plugin off after overwriting**: tick **Activate** in the Plugins list again, and answer
-   **Yes** when it asks whether the plugin may create a thread (No stops it loading).
-5. Open *Non-planar settings*: the title shows the build (e.g. `0.1.0 · build b5fe535`), so you can see that the
-   new one is running.
+   **Yes** when it asks for the plugin's permissions (threads, and reading Orca's sliced files; No stops it loading).
+5. Open *Non-planar settings*: the end of the *Advanced* tab shows the build (e.g. `Version 0.1.0 · build b5fe535`), so you
+   can see that the new one is running.
 
 ## Quick start
 
+<img src="images/settings-window.jpg" width="720" alt="The Non-planar settings window docked in OrcaSlicer, Curved tops picked for a wavy plate">
+
 1. **Measure your print head** (below) and enter it on the *Print head* tab, then press **Save**: the settings go
    into the process preset (and with the project); to keep them for new projects, save the preset in Orca.
-   Until you do, the plugin assumes a **stock Bambu Lab A1** head (10° right, left and front, 8° back), which
-   allows only gentle curved tops.
+   Until you do, the plugin uses the [numbers it has for your printer](#the-printer-you-picked-in-orca), which
+   allow only gentle curved tops.
 2. Pick a mode on the *Layers* tab. The default is **Off** (the plugin changes nothing, and says so once when
    you slice); a mode's settings show once you pick it.
 
@@ -139,11 +145,13 @@ go on at step 4. **Or by hand:**
 | **Conical** | mushrooms, flared rims (*Outward*), domes over a cavity (inward) | Cone-shaped layers. *Layer slope* 0 = what your head clears; they ramp in from *Layers start at*. |
 | **Spherical** | bells, lamp shades, domed tops (*Outward*); domes over a cavity (inward) | Dome- or bowl-shaped layers, no point in the middle. *Sphere radius* 0 fits the part; past *Steepest layer slope* they continue as a cone. |
 | **Conformal** | wavy or domed tops on a tall part | Layers morph into the top, flat tops stay flat. *Finish with curved top shells* gives one continuous top surface. |
-| **Helical** | vases, cups, round parts | No seam step. *Single wall* (default): Orca's Spiral vase, done by the plugin. Off: **woven walls**, every wall a spiral, the nozzle weaving in and out (*lane change*, *scarf seam*). Print the object alone (or By object). |
+| **Helical** | vases, cups, round parts | No seam step. *Single wall* (default): Orca's Spiral vase, done by the plugin; where a rim splits into points (scallops, a crown) the spiral ends and every point still prints. Off: **woven walls**, every wall a spiral, the nozzle weaving in and out (*lane change*, *scarf seam*). Print the object alone (or By object). |
 | **Overhangs** | shelves, flanges, caps over air, **no support** | *Arcs* grow from start points on the supported edge; *Waves* follow the edge; *Curved* bends the layers under a shallow underside. Lines print at 2 mm/s, Round flow; the layers above print slower and 20 °C cooler. Turn Support off. |
 | **Flat + extras** | flat prints with extras | *Waves* (top or infill), *Curved bottoms* (need support; one curved piece on a curved interface layer), *Catenary bridges*, *Helical walls*. Also work with Curved tops. |
 
 3. **Slice plate**. Warnings show in Orca's notification area: read them, they say what to change.
+4. Look at the bent layers. On Bambu printers Orca's own *Preview* shows them; on every printer the
+   **Non-planar preview** tab does, in Orca's top bar.
 
 **Overhangs, compared:** the same cap with tree supports and in the Overhangs mode.
 
@@ -158,6 +166,8 @@ about 1 mm on Bambu nozzles). Orca's own Z contouring works in every mode.
 <img src="images/print-head.gif" width="520" alt="Animation: the clearance cone of a stock A1 head, 9 degrees, and without part fan and ducts, 44 degrees">
 
 A stock A1 head, then the same head without its part fan, ducts and silicone sock.
+
+<img src="images/print-head-tab.jpg" width="400" alt="The Print head tab with the numbers for a Bambu Lab A1">
 
 With the nozzle touching the bed, hold a straight edge against the nozzle tip and, on each side (+X right,
 −X left, +Y back, −Y front), find the steepest line that still clears the heater block, sock, fan duct or
@@ -183,6 +193,36 @@ Both: envelope radius 60 mm, nozzle length 4.8 mm, gantry height 25 mm. See the 
 The head is a four-sided pyramid from the tip, clipped at the envelope radius. Its only safety allowance is
 1° on each angle; the panel shows what the check uses (about 1.5° under each angle, less on the diagonals).
 
+### The printer you picked in Orca
+
+The *Print head* tab starts with numbers for the printer picked in Orca and says where they come from. Numbers you change
+are kept for that printer only; pick another printer and its own come up. Nobody measured them on your printer: measure.
+
+| Where the numbers come from | Printers |
+|---|---|
+| Stock A1 head, measured | Bambu Lab A1, A1 mini, A2L (the last two: the A1's numbers, not measured) |
+| The maker's CAD of the head | Prusa MK3S, MK3.5, MK4, MK4S, MINI, CORE One, CORE One L, XL; Creality Ender-3, Ender-3 Pro, Ender-3 V2, Ender-5, CR-10; Sovol SV06, SV06 ACE, SV08; Voron 2.4, 0.1; RatRig V-Core 3, 4 |
+| Users' CAD of the head | Creality Ender-3 V3, V3 KE, K1, K1 Max, K2; Anycubic Kobra 2, Kobra 3; Elegoo Centauri, Neptune 4; Flashforge Adventurer 5M; Qidi 3 series |
+| Photos and the maker's clearances | Bambu Lab P1P, P1S, P2S, X1, X1 Carbon, X1E, H2S, H2D, H2C, X2D; Snapmaker U1 |
+| An estimate from Orca's printer profile | every other printer |
+
+Angles are rounded down to half a degree and never over 15°. Most heads clear less than the A1's, so on other printers the
+same part may now get a head warning it didn't get before. Much of the data was gathered by
+[PancakeSlicer](https://github.com/ZimengXiong/PancakeSlicer), which names its sources one by one.
+
+## Non-planar preview
+
+<img src="images/non-planar-preview.jpg" width="720" alt="The Non-planar preview tab in OrcaSlicer: a bridge on curved support, colored by line type, with print time and notes">
+
+A tab in Orca's top bar with the layers as they will print, on every printer. Orca's own *Preview* shows them only on Bambu
+printers; on the others it stays flat until you export.
+
+- Open it once, before or after slicing; from then on each slice shows there a few seconds after Orca is done. It shows
+  the last slice of the plate you're on: after a change, slice again.
+- Layer slider, *3D / Front / Side / Top*, colors by line type or by filament, the plugin's time, its warnings.
+- It only looks: it changes neither the plate nor the exported file.
+- Orca versions without tabs for plugins don't show it; everything else works.
+
 ## Cut planes tool
 
 | The tool | The sliced part in Orca |
@@ -203,14 +243,22 @@ Open the **Cut planes** tab of *Non-planar settings*, or press **Space** and run
 - **Filament per part** (2+ filaments): pick one in the part's list and add a modifier in that filament inside the
   part (Orca prints a filament only where the object has a region of it). Fewest changes: one plane through
   the whole object.
-- **Save** stores the planes in the process preset and project, by object name; with the mode Off it switches to
+- **Save** stores the planes in the process preset and project, for each object; with the mode Off it switches to
   Tilted layers. Planes follow a turn about Z; a resized, tipped or mirrored object prints without them (warned).
 
 ## Per-object settings
 
 **In the plugin window**: switch **Global / Object** at the top to **Object**, pick the object, change its mode or
 settings and press **Save**. Only what you change becomes its own; the rest follows Global (the print head and
-limits are always global). **Reset to global** clears it. Settings are kept by object name.
+limits are always global). **Reset to global** clears it.
+
+- Objects that share a name have settings and cut planes each: "clip #1", "clip #2", with their X and Y. A new copy starts
+  with what the others have, if they agree.
+- Orca slices **exact copies** (copy, paste) once, so they print alike, and the plugin says so. To print one its own way,
+  turn it a little in Orca: select it, **R**, 0.1° about Z.
+- A part you delete and import again is a new part and follows Global. **Use them** brings the old settings back (its
+  cut planes: in the Cut planes tool). Undo, copies and saved projects keep theirs.
+- A part imported again from a **3MF** still gets them: Orca shows it to the plugin exactly like a reopened project.
 
 **With `np:` modifiers** (they win over the window's settings): add a modifier to the object (right click →
 *Add modifier*) and rename it:
@@ -224,6 +272,95 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
 | `np:conformal max_angle=20` | conformal layers |
 | `np:cut` | a cut plane: a thin box whose thinnest axis is the plane's normal; its shadow bounds the cut |
 | `np:block` / `np:enforce` | no curved tops inside / curved tops only inside the modifier's shadow |
+
+## By group (prototype)
+
+| The parts, in the order they print | The *By group* tab |
+|:---:|:---:|
+| <img src="images/by-group.gif" width="480" alt="Orca preview: eight parts in three colors, all teal parts printed first, then the orange ones, then the blue ones"> | <img src="images/by-group-tab.jpg" width="320" alt="The By group tab: Color, Shape or Manual, the plate in 3D and what prints when"> |
+
+Two teal, three orange and three blue parts on one plate: Orca changes filament in every layer. *By group* prints
+the teal ones first, then the orange ones, then the blue ones. It works with every mode, and with the mode Off.
+
+- **Turn it on**: *By group* tab → *Print by group*, pick how to group, **Save**, **Slice plate**.
+- **Pause after each group** (right under it): the printer stops when a group is finished, to take its parts off, look at them or
+  change the spool, and goes on when you press Resume on it. It writes what Orca's *Add Pause* writes (the printer's own
+  *Pause G-code*), with the filament pulled back and the nozzle above everything printed. No pause after the last group. Groups
+  that take turns pause once all of a group is printed. Orca's layer slider doesn't mark these pauses: it only marks those added by
+  hand. The message after slicing says how many there are.
+- **Print all first layers first** (off): the first layer of every part goes on the bed before the first group goes on, group
+  after group in the order of the list. You see at once whether everything sticks. With groups of different colors that is one more
+  filament change for each group.
+- **By object (Orca's own)**: Orca's *Print sequence*, switched here too, so it is there to compare. It prints one part after the other;
+  everything else on the tab is gray then. On an A1 Orca asks about timelapse first: that question is Orca's.
+- **Color**: parts of one filament. **Shape**: copies of one part, in whatever mode. **Manual**: click parts on the plate (drag a box with
+  *Shift* held, double-click for every part of that name), then *Make group*.
+- **The plate in 3D**, as in the *Cut planes* tool: drag to turn it, scroll to zoom, *3D / Front / Side / Top*.
+- **Order**: the list prints from the top. The plugin puts the **best order** there by itself: the fewest filament changes and
+  turns, light colors before dark ones, tall thin parts last. Every slice looks for it again, so a part you moved counts without
+  another *Save*. The arrows set an order of your own, which stays until you press *Best order* or pick a way to group.
+- **The first filament** (Bambu Lab, one nozzle): the start G-code loads the first group's filament, so the calibration line is in
+  its color and no change is wasted. Filaments of different kinds start with Orca's pick, one change more.
+- **Where to put the parts**: draws where the parts would have to stand for every group to print in one go, moving as few as
+  it can, and lists the way (*32 mm left, 40 mm back*). Drag them in Orca; the tab follows. A plate full of low parts is
+  sorted into rows, color by color. If it finds no room, it says which group to leave for another plate.
+- **The bar under the plate** shows what prints when, from left to right: in the filaments' own colors when grouped by color,
+  otherwise in the *Cut planes* colors; after a slice these are the file's own steps. Point at a piece to see its heights. The numbers at the parts are the
+  filaments' as in Orca (*Color*), or each group's place in the order.
+- **Colors inside a group** (*Shape*, *Manual*) print one after the other too, as far as the head clears.
+- **Last slice**: each group's print time, grams and flushed filament, beside what Orca's order takes.
+- **The head and the gantry are checked** with your measured head and the gantry of Orca's printer profile. A group prints
+  in one go when they clear it; otherwise the groups **take turns in steps as tall as the head clears**, still with
+  far fewer filament changes. The tab says which, and why. Room between the parts helps (stock A1: about 60 mm); parts
+  taller than the gantry's height (A1: 25 mm) need rows of their own, front to back.
+- **Low parts can fill the plate**: only the nozzle's tip gets beside them. Stock A1: up to 4.4 mm high, 6 mm apart (from the
+  edge of a brim) is enough for each group to print in one go. *Nozzle length* on the *Print head* tab sets how high.
+- **Tilted, conical, spherical and conformal layers, cut planes**: they come down beside what already stands higher, so the
+  steeper they are, the more room the parts need. Too close, and the groups take turns in small steps; the tab says so.
+- **Travels go round finished parts**, never over them; if there is no way round, above everything printed, with a note.
+- **What it needs**: Print sequence *By layer*, *Label objects* on, no pause or custom G-code of your own at a layer, no draft
+  shield.
+- **Prime tower**: on Bambu Lab printers it is left out, and each filament change purges all its colors need out the back (or into the
+  chute): 72 mm of filament or more. You can turn the tower off to use its place; turn it on again for prints without *By group*, Orca
+  purges next to nothing without it. More purge: *Flushing volumes* in Orca. Other printers change filament on it (Snapmaker U1, Prusa
+  XL, one-nozzle printers with a filament box): they get a **small tower** on the same spot, one layer per change, raised only
+  where the parts beside it grow taller. A part in several filaments still prints as Orca sliced it there.
+- **Supports and rafts** print in their own part's filament (with Orca's *Support filament* at *Default*; Orca itself uses
+  whatever is loaded, which costs changes in every layer). A filament you choose for them stays.
+- **Tall, thin parts** (over 40 mm and 5 times as high as their foot) shouldn't stand finished while the bed still moves under
+  them (A1, Enders): the tab warns, and *Best order* prints them last.
+- Timelapse pictures are left out: there is no layer of the whole plate to take them at.
+- Orca's side panel and the suggested file name keep Orca's own time and filament changes; the message after slicing, the file and the
+  printer have the real ones.
+- Checked on G-code of real OrcaSlicer 2.5.3 to 2.5.5 (A1, P1S, H2S, Snapmaker U1, Prusa XL, Voron): watch the first print.
+
+### By group or Orca's By object?
+
+Orca can already print one part after the other: *Print sequence → By object*. By group takes that idea further, for plates with
+several colors.
+
+| | Orca's *By layer* | Orca's *By object* | *By group* |
+|---|---|---|---|
+| **Prints** | every part, layer by layer | one part from bottom to top, then the next | all parts of a group layer by layer, then the next group |
+| **Order** | set by the layers | the object list, sorted by you | the fewest filament changes, found by itself; or your own |
+| **Room between parts** (A1) | any | 73 mm; less if every part is under 4.76 mm high | about 60 mm to print each group in one go; less if the parts are low |
+| **Parts too close** | no problem | Orca doesn't slice | the groups take turns, in steps as tall as the head clears |
+| **Small parts** | cool while the others print | each prints alone: little time to cool | cool while the rest of their group prints |
+| **All first layers first** | yes | – | *Print all first layers first* |
+| **Pause to take parts off** | – | – | *Pause after each group* |
+| **Where parts should stand** | – | Orca's *Arrange* spreads them out | *Where to put the parts* moves as few as it can |
+
+Two plates in real OrcaSlicer 2.5.4, A1, parts 8 mm high:
+
+| Filament changes | *By layer* | *By object* | *By group* |
+|---|---|---|---|
+| The eight parts in the picture above, three colors | 80 | not sliced: "too close to others" | 2 |
+| Four parts in the corners, two colors, mixed in the list | 40 | 3 (1 with the list sorted by color) | 1 |
+
+- **Take *By object*** when each part should be finished before the next one starts (if a print fails, the finished parts are good), or
+  for one color with much room.
+- **Take *By group*** for several colors, for more parts on the plate, and for small parts.
+- Only one of them at a time: the *By group* tab has a check box for each, and *By object* there is Orca's own *Print sequence*.
 
 ## Supports
 
@@ -314,6 +451,8 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
 - **Linux:** OrcaSlicer 2.5.3 can close while exporting (seen twice here, before the plugin's step had started): for
   post-processing it writes its settings into environment variables while its window reads them. Export again.
   If it closes on Windows, please open an issue with Orca's log (*Help → Show Configuration Folder*, `log`).
+- **Linux:** if a part comes out flat and slicing is suddenly much slower, Orca didn't finish loading the plugin (seen in a
+  nightly of December 2026: its installer step can hang at the start). Close Orca and open it again.
 
 </details>
 
@@ -321,8 +460,8 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
 
 - **Bambu Lab printer profiles**: Orca's own preview shows the non-planar result (its statistics and filament
   change count are those of the flat plan).
-- **Other printers**: Orca's preview shows the flat plan; open the exported file in
-  [`viewer/gcode-viewer.html`](viewer/gcode-viewer.html) (download it and open it in a browser; works offline).
+- **Other printers**: Orca's own preview shows the flat plan. Use the [Non-planar preview](#non-planar-preview) tab, or open
+  the exported file in [`viewer/gcode-viewer.html`](viewer/gcode-viewer.html) (download it and open it in a browser; works offline).
 - [`test-kit/`](test-kit/): twenty-six small test parts, from safest to boldest, with the settings to use and
   what to look for.
 
@@ -336,7 +475,8 @@ limits are always global). **Reset to global** clears it. Settings are kept by o
   rename them.
 - Tilted, conical and conformal layers keep parts, modifiers and painted colours to about 0.3 mm.
   Interlocking beams are not rebuilt.
-- Time estimates are those of the flat plan.
+- Orca's preview adds up the print time from its flat layers. The plugin's message after slicing gives the real one, and
+  the file and the printer's countdown follow it (an overhang printed as arcs can take an hour where Orca says 15 min).
 - No part fan? Thick tilted layers sag on overhangs: print them slower.
 - Strength: curved layers improve the surface and save support, not strength (a 2025 study found planar domes
   16–24 % stiffer).

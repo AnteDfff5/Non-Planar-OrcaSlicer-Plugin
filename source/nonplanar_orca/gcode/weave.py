@@ -37,7 +37,7 @@ import numpy as np
 import shapely
 
 from .scan import annotate, fmt, parse_words, scan_moves
-from .vase import _Loop, _Out, _area, _feeds, _loop_of, _nearest_on
+from .vase import _Loop, _Out, _area, _feeds, _is, _loop_of, _nearest_on
 
 _LANE = ("outer wall", "overhang wall", "inner wall")
 
@@ -50,6 +50,7 @@ class WeaveParams:
     z_from: float  # G-code Z: the lowest layer top that may weave
     z_to: float  # the highest
     change: float = 6.0  # mm of the outer wall over which the walls change lanes
+    labels: set | None = None  # its labels in the file, (name, label id); None: every label of that name
     scarf: bool = True  # the seam as a scarf: the path stays on the outer wall's spiral into and out of a change
     travel_feed: float = 12000.0  # mm/min
     z_feed: float = 720.0
@@ -59,6 +60,16 @@ class WeaveParams:
     lift: float = 0.4  # mm, over travels to and from the rest of a layer
     min_travel: float = 1.0  # shorter travels go without retraction
     max_segment: float = 0.5
+    max_volumetric: float = 0.0  # mm3/s, the filament's limit (0: none)
+    filament_area: float = math.pi * 0.875 ** 2
+
+    def held(self, e_mm, feed):
+        """``feed`` (mm/s) of lines with ``e_mm`` of filament per mm: a wall that carries the gap fill beside it too
+        slows to the filament's limit, in 5 % steps, as every line the plugin makes thicker (R138)."""
+        if self.max_volumetric <= 0:
+            return feed
+        cap = self.max_volumetric / np.maximum(np.asarray(e_mm, dtype=float) * self.filament_area, 1e-9)
+        return np.where(cap >= 0.97 * feed, feed, np.floor(cap / (0.05 * feed)) * 0.05 * feed)
 
 
 @dataclass
@@ -130,9 +141,10 @@ def _closed_runs(ann, mv, ks):
 
     for k in ks:
         a = ann[int(mv.line[k])]
-        xy = abs(mv.end[k][0] - mv.start[k][0]) > 1e-9 or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9
-        if not xy and mv.de[k] >= 0:
-            continue
+        d = math.hypot(mv.end[k][0] - mv.start[k][0], mv.end[k][1] - mv.start[k][1])
+        xy = d > 1e-9
+        if mv.de[k] >= 0 and (not xy or (mv.de[k] == 0 and d < 0.05)):
+            continue  # (also a step so short that its plastic rounds to nothing)
         if mv.de[k] > 0 and xy and a.feature.lower() in _LANE:
             cur.append(k)
         else:
@@ -155,6 +167,14 @@ def _inside(P: np.ndarray, Q: np.ndarray) -> np.ndarray:
 def _dist(P: np.ndarray, Q: np.ndarray) -> np.ndarray:
     """Distance from each point ``Q`` to the closed polygon ``P``."""
     return shapely.distance(shapely.linestrings(np.vstack([P, P[:1]])), shapely.points(Q))
+
+
+def _over(P: np.ndarray, Q: np.ndarray) -> bool:
+    """Do two closed outlines cover some ground in common (one island over the other)?"""
+    if _inside(P, Q[:1])[0] or _inside(Q, P[:1])[0]:
+        return True
+    a, b = (shapely.linestrings(np.vstack([R, R[:1]])) for R in (P, Q))
+    return bool(shapely.distance(a, b) < 1e-6)
 
 
 def _reversed(lp: _Loop) -> _Loop:
@@ -197,15 +217,17 @@ def _ring(lp: _Loop, q) -> _Ring:
     return _Ring(X, S, np.asarray(e_mm, dtype=float), np.asarray(feed, dtype=float), lp.width, lp.first_line)
 
 
-def _lanes_of(loops, reach: float = 1.75):
+def _lanes_of(loops, reach: float = 1.75, below: np.ndarray | None = None):
     """The outline's walls, outside first: the biggest loop, then each loop just inside the last (within ``reach``
     wall widths of it). A hollow part's walls round its hole come after its outline's when they touch (no infill
-    between): the innermost is the one facing the hole."""
+    between): the innermost is the one facing the hole. ``below``: the outer wall woven in the layer under it; the
+    weave stays on that island (two branches of one size: it went from one to the other and back, R146)."""
     if not loops:
         return []
     order = sorted(range(len(loops)), key=lambda i: -abs(_area(loops[i].pts)))
-    first = loops[order[0]]
-    lanes, used = [first], {order[0]}
+    top = order[0] if below is None else next((i for i in order if _over(below, loops[i].pts)), order[0])
+    first = loops[top]
+    lanes, used = [first], {top}
     while True:
         last = lanes[-1]
         best = None
@@ -279,6 +301,7 @@ def _layers_of(lines, ann, mv, feeds, key, p: WeaveParams):
         if a.obj == key and not mv.relative[k]:
             by_layer.setdefault(a.layer, []).append(k)
     out = []
+    below = None
     for L in sorted(by_layer):
         ks = by_layer[L]
         ext = [k for k in ks if mv.de[k] > 0 and (abs(mv.end[k][0] - mv.start[k][0]) > 1e-9
@@ -294,7 +317,7 @@ def _layers_of(lines, ann, mv, feeds, key, p: WeaveParams):
         # walls up to 2.25 widths apart are neighbours when only gap fill (or nothing) lies between them (the
         # bulb vase: the hole's walls 2.02 widths from the outline's, gap fill between); else within 1.75 widths
         for reach in (2.25, 1.75):
-            lanes = _lanes_of([lp for _, lp in pairs], reach)
+            lanes = _lanes_of([lp for _, lp in pairs], reach, below)
             if not lanes:
                 break
             in_lane = {k for r, lp in pairs if any(lp is ln for ln in lanes) for k in r}
@@ -334,6 +357,7 @@ def _layers_of(lines, ann, mv, feeds, key, p: WeaveParams):
         while first > 0 and ann[first - 1].obj == key:
             first -= 1  # back to its label
         h = ann[int(mv.line[ext[0]])].height or 0.2
+        below = lanes[0].pts
         out.append((L, z, _WLayer(L, z, h, lanes, first, int(mv.line[ext[0]]), int(mv.line[ext[-1]]), chunks)))
     return out
 
@@ -348,7 +372,8 @@ def _spans(layers):
                 spans.append(cur)
             cur = []
             continue
-        if cur and (L != cur[-1].layer + 1 or len(ly.lanes) != len(cur[-1].lanes)):
+        if cur and (L != cur[-1].layer + 1 or len(ly.lanes) != len(cur[-1].lanes)
+                    or not _over(cur[-1].lanes[0].pts, ly.lanes[0].pts)):  # another island: a spiral of its own
             if len(cur) >= 2:
                 spans.append(cur)
             cur = []
@@ -358,13 +383,13 @@ def _spans(layers):
     return spans, why
 
 
-def blocked(text_or_lines, name: str, z_from: float, z_to: float, relative_e: bool = True) -> str | None:
+def blocked(text_or_lines, name: str, z_from: float, z_to: float, relative_e: bool = True, labels: set | None = None) -> str | None:
     """Why the object can't weave (something else prints in its woven layers), or None."""
     lines = text_or_lines.splitlines() if isinstance(text_or_lines, str) else text_or_lines
     ann = annotate(lines)
     mv = scan_moves(lines, relative_e)
     feeds = _feeds(mv)
-    keys = sorted({a.obj for a in ann if a.obj is not None and a.obj[0] == name})
+    keys = sorted({a.obj for a in ann if a.obj is not None and _is(a.obj, name, labels)})
     if not keys:
         return None
     p = WeaveParams(name, z_from, z_to)
@@ -469,7 +494,7 @@ class _Pen:
         pts, ss, seg = R.along(s0, s1)
         lns = np.hypot(*np.diff(pts, axis=0).T)
         zs = zb + h * ss / R.L
-        es, fs = lns * R.e_mm[seg], R.feed[seg]
+        es, fs = lns * R.e_mm[seg], self.p.held(R.e_mm[seg], R.feed[seg])
         for t in np.nonzero(lns >= 1e-7)[0].tolist():
             f = 1.0 if flow is None else max(0.0, flow(0.5 * (ss[t] + ss[t + 1])))
             self.move(pts[t + 1], float(zs[t + 1]), float(es[t]) * f, float(fs[t]))
@@ -510,7 +535,7 @@ class _Pen:
             e_mm = (1.0 - wm) * Ra.e_mm[ia] + wm * Rb.e_mm[ib]
             f = 1.0 if flow is None else max(0.0, flow(tm, wm))
             ln = float(np.hypot(*(P - prev)))
-            self.move(P, z, ln * e_mm * f, min(Ra.feed[ia], Rb.feed[ib]))
+            self.move(P, z, ln * e_mm * f, float(self.p.held(e_mm * f, min(Ra.feed[ia], Rb.feed[ib]))))
             prev = P
 
     def rest(self, ly: _WLayer, mv, feeds, e_before) -> None:
@@ -551,7 +576,8 @@ def _emit_pass(pen: _Pen, sp, q: int, mv, feeds, e_before) -> None:
         Ri = R[i]
         ramp = (lambda s, L=Ri.L: s / L) if first else None
         if j == 0:
-            if first or sp["broken"]:
+            far = math.hypot(Ri.X[0][0] - pen.o.x, Ri.X[0][1] - pen.o.y) > 2.0 * (Ri.width or 0.45)  # a step in the outline
+            if first or sp["broken"] or far:
                 pen.goto(Ri.X[0], zb)  # onto the walls, or back to where the wall left off
             sp["broken"] = False
             pen.turn(Ri, 0.0, Ri.L, zb, h, ramp)  # the wall's second turn in a row: its window too
@@ -671,7 +697,7 @@ def apply(lines: list[str], params: list[WeaveParams], relative_e: bool = True) 
     spans = []
     done = set()
     for p in params:
-        for key in sorted({a.obj for a in ann if a.obj is not None and a.obj[0] == p.name}):
+        for key in sorted({a.obj for a in ann if a.obj is not None and _is(a.obj, p.name, p.labels)}):
             if key in done:  # objects of one name: each of their copies once
                 continue
             done.add(key)

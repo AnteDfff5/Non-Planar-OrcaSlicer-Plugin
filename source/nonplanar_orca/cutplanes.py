@@ -10,6 +10,7 @@ plate::
      "split": true,               # each separate piece above it is its own part
      "shape": "rect", "w": 30, "l": 20,   # optional: a rectangle (w along X, l along Y) or "circle" with "d";
                                           # without it the plane reaches across the whole object
+     "spin": 30,                  # optional: a rectangle's sides turned from X and Y (0-90 deg; it turned with its object)
      "intersect": true,           # optional: goes through other planes (else it stops where it meets one)
      "parts": [{"at": [x, y, z], "build": "plane" | "vertical" | "lean" | {"tilt": t, "dir": d}}]}
 
@@ -364,11 +365,13 @@ SHAPES = ("rect", "circle")  # sized planes; without "shape" a plane reaches acr
 SIZE_MIN, SIZE_MAX = 1.0, 2000.0  # mm
 
 
-def plane_axes(nrm) -> tuple[np.ndarray, np.ndarray]:
-    """The plane's two edge directions as the tool draws it: along X and along Y, lifted onto the plane."""
+def plane_axes(nrm, spin: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """The plane's two edge directions as the tool draws it: along X and along Y (turned by ``spin`` degrees), lifted
+    onto the plane."""
     n = np.asarray(nrm, dtype=float)
     nz = max(1e-6, float(n[2]))
-    u, v = np.array([1.0, 0.0, -n[0] / nz]), np.array([0.0, 1.0, -n[1] / nz])
+    c, s = math.cos(math.radians(spin)), math.sin(math.radians(spin))
+    u, v = np.array([c, s, -(c * n[0] + s * n[1]) / nz]), np.array([-s, c, (s * n[0] - c * n[1]) / nz])
     return u / np.linalg.norm(u), v / np.linalg.norm(v)
 
 
@@ -379,7 +382,7 @@ def shape_outline(p: dict, nrm, org, points: int = 96) -> np.ndarray | None:
         o = np.asarray(org, dtype=float)
         if shape == "rect":
             w, l = float(p.get("w")) / 2.0, float(p.get("l")) / 2.0
-            u, v = plane_axes(nrm)
+            u, v = plane_axes(nrm, float(p.get("spin") or 0.0))
             return np.array([o + a * w * u + b * l * v for a, b in ((1, 1), (1, -1), (-1, -1), (-1, 1))])
         if shape == "circle":
             r = float(p.get("d")) / 2.0
@@ -551,15 +554,22 @@ def _match(stored: list[dict], part: Part, offset=(0.0, 0.0, 0.0)) -> dict | Non
 
 # ------------------------------------------------------------------ display
 def decimate(mesh: Mesh, max_faces: int = 24000) -> Mesh:
-    """Fewer triangles for the tool's 3D view (vertex clustering)."""
+    """Fewer triangles for the tool's 3D view (vertex clustering). Points facing different ways stay apart: the top and
+    the bottom of a thin sheet would become one, with holes in it (R153)."""
     if len(mesh.faces) <= max_faces:
         return mesh
     v, f = mesh.vertices, mesh.faces
     lo, hi = v.min(axis=0), v.max(axis=0)
     diag = float(np.linalg.norm(hi - lo)) or 1.0
     cell = diag / 400.0
+    out = np.zeros_like(v)  # which way each point faces
+    n = np.cross(v[f[:, 1]] - v[f[:, 0]], v[f[:, 2]] - v[f[:, 0]])
+    for k in range(3):
+        np.add.at(out, f[:, k], n)
+    axis = np.argmax(np.abs(out), axis=1)
+    side = 2 * axis + (out[np.arange(len(v)), axis] > 0)
     for _ in range(12):
-        q = np.floor((v - lo) / cell).astype(np.int64)
+        q = np.column_stack([np.floor((v - lo) / cell).astype(np.int64), side])
         keys, inv = np.unique(q, axis=0, return_inverse=True)
         inv = inv.reshape(-1)
         nf = inv[f]
@@ -682,8 +692,15 @@ def reframe(entry: dict | None, linear=None, origin=None, vertices=None) -> tupl
             q["ax"], q["ay"] = (round(v, 4) for v in angles_of((c * n[0] - sn * n[1], sn * n[0] + c * n[1], n[2])))
         if "build" in p:
             q["build"] = _turn_build(p["build"], turn)
-        if p.get("shape") == "rect" and round(turn / 90.0) % 2 and abs(turn / 90.0 - round(turn / 90.0)) < 0.01:
-            q["w"], q["l"] = p.get("l"), p.get("w")  # turned a quarter: its sides along X and Y swap
+        if p.get("shape") == "rect":  # its sides turn too: whole quarters swap them, the rest is its spin
+            quarters, spin = divmod(float(p.get("spin") or 0.0) + turn, 90.0)
+            if spin > 89.95:
+                quarters, spin = quarters + 1, 0.0
+            if int(quarters) % 2:
+                q["w"], q["l"] = p.get("l"), p.get("w")
+            q.pop("spin", None)
+            if spin >= 0.05:
+                q["spin"] = round(spin, 4)
         q["parts"] = [dict(e, at=move(e["at"]), build=_turn_build(e.get("build"), turn))
                       for e in p.get("parts") or [] if isinstance(e, dict) and len(e.get("at") or ()) == 3]
         out.append(q)

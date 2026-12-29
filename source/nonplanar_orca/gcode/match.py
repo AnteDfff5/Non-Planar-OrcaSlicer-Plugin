@@ -23,11 +23,11 @@ def _size_err(b, ob) -> float:
     return max(abs((b[3] - b[1]) - (ob[2] - ob[0])), abs((b[4] - b[2]) - (ob[3] - ob[1])))
 
 
-def first_layer_boxes(mv: Moves, ann: list[Ann], names: set) -> dict:
+def first_layer_boxes(mv: Moves, ann: list[Ann], names: set, moves=None) -> dict:
     """(name, label id) -> {copy: [z, x0, y0, x1, y1]}: the extrusion box of each
-    label's lowest printed layer (labels with nothing measured get an empty dict)."""
+    label's lowest printed layer (labels with nothing measured get an empty dict), or among ``moves`` (indices)."""
     boxes: dict[tuple, list] = {}
-    for k in np.nonzero(mv.de > 0)[0].tolist():
+    for k in (np.nonzero(mv.de > 0)[0] if moves is None else moves).tolist():
         a = ann[int(mv.line[k])]
         if a.obj is None or a.obj[0] not in names or any(t in a.feature.lower() for t in FEATURE_SKIP):
             continue
@@ -56,9 +56,14 @@ class MatchError(ValueError):
     pass
 
 
-def match_labels(labels: dict, by_name: dict[str, list[ObjectTransform]]) -> dict:
+def match_labels(labels: dict, by_name: dict[str, list[ObjectTransform]], ids: dict | None = None,
+                 flat: list[ObjectTransform] = ()) -> dict:
     """(name, label id) -> transform. Raises :class:`MatchError` when objects that
-    share a name can't be told apart (the export must not guess)."""
+    share a name can't be told apart (the export must not guess). ``ids``: each label's
+    instance ids, where the file has them (Bambu's): they say it outright. ``flat``: parts the plugin leaves as Orca
+    sliced them; one of these with the name of a bent one takes its own label, which is left out of the answer."""
+    ids, bent = ids or {}, by_name
+    by_name = {n: objs + [f for f in flat if f.name == n] for n, objs in bent.items()}
     out: dict = {}
     cand: dict = {}  # label -> [(transform, [offset - world position per instance])]
     for key, copies in labels.items():
@@ -99,14 +104,21 @@ def match_labels(labels: dict, by_name: dict[str, list[ObjectTransform]]) -> dic
         if len(keys) == 1 and len(objs) == 1:
             out[keys[0]] = objs[0]
             continue
-        pairs = [(cost(ds), -o.seq, k, o) for k in keys for o, ds in cand[k]]
+        used: set = set()
+        for k in keys:
+            mine = [o for o in objs if o.instance_ids & ids.get(k, set())]
+            if len(mine) == 1 and id(mine[0]) not in used:
+                out[k] = mine[0]
+                used.add(id(mine[0]))
+        if used:  # the ids are the plugin's: a label with others is of a part it didn't see sliced
+            keys = [k for k in keys if k in out or not ids.get(k)]
+        pairs = [(cost(ds), -o.seq, k, o) for k in keys if k not in out for o, ds in cand[k] if id(o) not in used]
         pairs = [p for p in pairs if p[0] == math.inf or p[0] <= 3.0]  # elsewhere on the plate: not this one
         blind = [p for p in pairs if p[0] == math.inf]
         if any(sum(1 for q in blind if q[2] == p[2]) > 1 for p in blind) or \
                 any(sum(1 for q in blind if q[3] is p[3]) > 1 for p in blind):
             refuse(name)  # without plate positions two fitting objects (or labels) can't be told apart
         pairs.sort(key=lambda p: (p[0], p[1]))
-        used: set = set()
         for _c, _s, k, o in pairs:
             if k not in out and id(o) not in used:
                 out[k] = o
@@ -120,7 +132,7 @@ def match_labels(labels: dict, by_name: dict[str, list[ObjectTransform]]) -> dic
             raise MatchError(f"the plugin couldn't match the objects named {name!r} to the G-code (first layer at "
                              "another height or size than it sliced); give them unique names (right click > Rename) "
                              "and slice again")
-    return out
+    return {k: o for k, o in out.items() if not any(o is f for f in flat)}
 
 
 def place(labels: dict, matched: dict) -> list[str]:

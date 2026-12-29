@@ -147,7 +147,7 @@ all three.
 |---|---|---|---|---|
 | V1 | `17-vase-bulb.stl` (62 mm belly, 80 mm high, 1.6 mm wall, rim flaring out a little) | *Sparse infill density* 0 %, *Wall loops* 2, *Seam position* Aligned | Layers: **Helical**, *Walls that spiral*: **All walls** | No seam line outside or in; every slope is gentle, so the layers stay flat. A few wall loops stay flat (about 2 % of the wall moves): the plugin says how many. |
 | V2 | `18-vase-bottle.stl` (52 mm body, a shoulder that closes in 55° from vertical to a 20 mm neck, 71 mm high, 3 mm wall) | defaults | Layers: **Conical**, *Layer slope* `20`, *Outward (mushroom)* **off** | The shoulder prints without support on layers that lean in with it. The plugin warns that the head hits from 13 mm up with the **stock** A1 head; enter your own (fan removed) on the Print head tab first. |
-| V3 | `19-vase-scallop.stl` (tulip vase, 5 scallops round a 4 mm rim, up to about 20° slope) | defaults | Layers: **Curved tops** (defaults) | Each scallop's rim printed as one smooth curved top instead of steps. |
+| V3 | `19-vase-scallop.stl` (tulip vase, 5 scallops round a 4 mm rim, up to about 20° slope) | defaults | Layers: **Curved tops** (defaults) | Each scallop's rim printed as one smooth curved top instead of steps. Also in **Helical** (*Single wall*): all five scallops print, from 54 mm up in flat layers with a lift between them. |
 
 ## The Overhangs mode
 

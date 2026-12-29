@@ -28,7 +28,8 @@ from shapely import contains_xy
 from shapely.geometry import Polygon
 
 from .fields import Field
-from .geometry.mesh import Mesh, MeshSlicer, PlaneSectioner, SolidColumns, as_multipolygon
+from .geometry.mesh import (Mesh, MeshSlicer, PlaneSectioner, SolidColumns, as_multipolygon, common, joined, less,
+                            nudged)
 
 
 @dataclass
@@ -139,8 +140,9 @@ class SegmentField(Field):
 
     segments: list[Segment] = field(default_factory=list)
     eps: float = 1e-6
-    #: the part's solid, with two or more segments: of owners whose layer points
-    #: share one XY, the one in the part wins (sibling regions are open upwards)
+    #: the part's solid: of owners whose layer points share one XY, the one in the part wins (sibling regions are open
+    #: upwards; beside the edge of a sized plane the flat base goes on under a tilted layer that is over the part's
+    #: top there: R145)
     solid: object = field(default=None, repr=False, compare=False)
     #: layers above z0 are compressed by c (1/c times thicker) to fit Orca's layer count
     z0: float = math.inf
@@ -527,10 +529,11 @@ def build_segment_field(cuts: list[Segment], mesh: Mesh, top: float | None = Non
         ox, oy, oz = seg.origin
         seg.parent = int(fld.membership(np.array([ox]), np.array([oy]), np.array([oz]))[0]) if fld.segments else -1
         fld.segments.append(seg)
-    if len(fld.segments) >= 2 and len(mesh.vertices):
+    if fld.segments and len(mesh.vertices):
         lo, hi = mesh.bounds
         fld.solid = SolidColumns(mesh, res=max(float(np.max(hi[:2] - lo[:2])) / 200.0, 0.25))
-        _nest_overlapping_siblings(fld, mesh)
+        if len(fld.segments) >= 2:
+            _nest_overlapping_siblings(fld, mesh)
     return fld.fit(mesh, top=top, max_thickness_ratio=max_thickness_ratio, prefer_ratio=prefer_ratio)
 
 
@@ -626,9 +629,9 @@ def cut_face(mesh: Mesh, seg: Segment):
     sx = PlaneSectioner(mesh, seg.normal)
     d = float(np.dot(seg.normal, seg.origin))
     lo, hi = sx.section(d - FACE_GAP), sx.section(d + FACE_GAP)
-    sec = hi if lo.is_empty else lo if hi.is_empty else as_multipolygon(shapely.union_all([lo, hi]))
+    sec = hi if lo.is_empty else lo if hi.is_empty else as_multipolygon(joined([lo, hi]))
     if seg.footprint is not None and not sec.is_empty:
-        sec = sec.intersection(seg.footprint)
+        sec = common(sec, seg.footprint)
     return sec
 
 
@@ -668,7 +671,7 @@ class SegmentSlicer:
                             Polygon([(x0 - pad, y0 - pad), (x1 + pad, y0 - pad), (x1 + pad, y1 + pad),
                                      (x0 - pad, y1 + pad)]))
         if footprint and plane.footprint is not None and region is not None:
-            region = region.intersection(plane.footprint)
+            region = common(region, plane.footprint)
         return region
 
     def _under_ancestors(self, geom, k: int, owner: int, phi: float):
@@ -680,10 +683,10 @@ class SegmentSlicer:
             sa = self.field.segments[a]
             up = self._above(sa, owner, phi, geom.bounds, footprint=False)
             if sa.footprint is None:
-                geom = geom.intersection(up) if up is not None else None
+                geom = common(geom, up) if up is not None else None
             else:
-                under = sa.footprint if up is None else sa.footprint.difference(up)
-                geom = geom.difference(under)
+                under = sa.footprint if up is None else less(sa.footprint, up)
+                geom = less(geom, under)
         return geom
 
     def _held(self, k: int, owner: int, phi: float, bounds):
@@ -698,9 +701,10 @@ class SegmentSlicer:
             if not geom.is_empty and fld.beats(j, owner):
                 cut = self._held(j, owner, phi, geom.bounds)
                 if cut is not None and not cut.is_empty:
-                    geom = geom.difference(cut)
+                    geom = less(geom, cut)
         return geom
 
+    @nudged
     def slice(self, phi: float):
         fld = self.field
         parts = []
@@ -714,10 +718,10 @@ class SegmentSlicer:
             if sec.is_empty:
                 continue
             if seg.footprint is not None:
-                sec = sec.intersection(seg.footprint)
+                sec = common(sec, seg.footprint)
             if seg.build is not None and not sec.is_empty:  # above its own plane (its layers aren't parallel to it)
                 region = self._above(seg, k, phi, sec.bounds)
-                sec = sec.intersection(region) if region is not None else as_multipolygon(None)
+                sec = common(sec, region) if region is not None else as_multipolygon(None)
             if not sec.is_empty:  # above every ancestor's plane where that ancestor reaches
                 sec = self._under_ancestors(sec, k, k, phi)
                 sec = as_multipolygon(None) if sec is None else sec
@@ -727,18 +731,18 @@ class SegmentSlicer:
         self.last_parts = []
         if not parts:
             return as_multipolygon(None)
-        merged = shapely.union_all([p for _o, p in parts])
+        merged = joined([p for _o, p in parts])
         if sum(p.area for _o, p in parts) - merged.area > 1e-2:
             self.overlaps.append(float(phi))
         out, taken = [], None
         for owner, p in parts:
             if taken is not None:
-                p = p.difference(taken.buffer(self.GAP, join_style="mitre"))
+                p = less(p, taken.buffer(self.GAP, join_style="mitre"))
             if not p.is_empty:
                 out.append(p)
-                taken = p if taken is None else taken.union(p)
+                taken = p if taken is None else joined([taken, p])
             self.last_parts.append((owner, p))
-        return as_multipolygon(shapely.union_all(out) if out else None)
+        return as_multipolygon(joined(out) if out else None)
 
 
 def _halfplane(A, B, C, box: Polygon):

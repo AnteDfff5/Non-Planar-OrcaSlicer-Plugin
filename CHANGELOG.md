@@ -2,6 +2,66 @@
 
 ## Unreleased (since 0.1.0)
 
+**29 Dec 2026**, checked by slicing in real OrcaSlicer 2.5.3 to 2.5.5 and on a stand-in for it:
+
+- **New: By group** (prototype, its own tab): prints the plate group after group, by color, by shape or in groups you make. Eight parts
+  in three colors take 2 filament changes instead of 80. It works with every mode and with the mode Off.
+  - The head and the gantry are checked: groups too close together take turns in steps as tall as the head clears. Travels go
+    round finished parts.
+  - It finds the best order itself, shows the plate in 3D and what prints when, says where to put the parts so each group
+    prints in one go, and lists each group's time, grams and flushed filament.
+  - *Pause after each group*, *Print all first layers first* and *By object (Orca's own)*.
+  - Bambu Lab printers: the prime tower is left out, each change purges all its two colors need out the back. Printers that change
+    filament at the prime tower (Snapmaker U1, Prusa XL, one-nozzle printers) get a small one.
+- **New look**, in Orca's own style: a search box (Ctrl+F), a dot and a reset arrow on every changed setting, *as Orca* and
+  *automatic* beside 0 and -1, a colored outline on the modes other objects use, a warning where a mode is steeper than your head
+  clears, cut planes as a list.
+- **New: Non-planar preview**, a tab in Orca's top bar: the bent layers right after slicing, on every printer (Orca's own *Preview*
+  shows them only on Bambu Lab's). Layer slider, colors by line type or filament, print time and warnings. It only reads Orca's
+  sliced file, so Orca asks for one more permission when the plugin loads: answer Yes.
+- **New: the head of your printer.** The *Print head* tab starts with numbers for the printer picked in Orca and says where they come
+  from: 106 of Orca's 475 printers have data on their head, the rest get an estimate from their profile. Until now every printer
+  got the A1's. Numbers you change are kept for each printer; numbers saved before still count.
+- **New: print time and filament used are the real ones** (R139, R165, R173) in the G-code, the printer's countdown and the message after
+  slicing. They were Orca's, from before the plugin's step: a part with arc overhangs said 15 min and took an hour. Orca's own
+  side panel still shows its flat ones.
+- **New: parts that share a name** have settings and cut planes each (R149): "clip #1", "clip #2", with their X and Y.
+- **Better curved tops** (R134, R135, R136): the visible shell prints with Orca's *Top surface* acceleration, thick pieces keep to the
+  filament's flow limit, and the walls under the shells stand on solid infill, not on sparse infill.
+
+Fixed, any printer:
+
+- **Copied and pasted parts** (R148): the copy of a part in tilted, conical, conformal, spherical or wavy layers came out wrong (a dome
+  5.8 mm tall instead of 8.1).
+- **One cut plane through the part's top** (R145): the flat layers beside the cut could be printed in the air above the part. If the
+  preview shows lines over a part with one plane, update.
+- **Cut planes of 30 to 45 deg with thin layers** (R144): the first two layers over the cut were up to 0.5 mm too high.
+- **Helical, Single wall, on a rim that splits** (R125: scallops, crowns, notches): only one of its points printed, with a line across
+  the opening. Every point prints now. Also: a tiny step in Orca's wall no longer breaks the outline (R126).
+- **Helical, woven walls, on parts with two branches** of the same size (R146): lines were drawn through the air between them.
+- **A part you delete and import again** follows Global (R127, R128, R129); it kept the old part's mode and cut planes, as did a part with
+  the same name on another plate. *Use them* brings the old settings back.
+- **Orca's *Flow ratio* and *Top surface flow ratio*** now count for curved tops and bottoms, arcs, waves and the plugin's support (R133).
+- **The filament's flow limit** also holds for lines the plugin makes thicker: over curved bridges, in waves, in Helical walls (R138).
+- **Curved tops on a square or many-sided sloped top** (R155) printed the top's rings round instead of along its sides.
+- **Bodies that touch along an edge** (R142): some bent layers came out empty or with a hole filled in.
+- **Curved bottoms, arcs and waves** (R141): a wall line could be drawn straight across the area left out for them (fuzzy walls).
+- Several cut planes that meet: a corner printed twice, or the slice stopped with a geometry error (both very rare, R143). A
+  rectangular cut plane turns with its object (R140). A tiny travel 0.17 mm into the last tilted layer (R132).
+- **The window**: a number past its limit was saved by its first digits (200 became 20), 12,5 became 125, changes could get lost after a
+  save Orca refused, a click right after using a box could do nothing (R150, R151, R152). *Restore defaults* keeps the parts'
+  own settings and asks once more (R131). The Cut planes view shows large flat faces right (R153).
+- Slicing is faster (R137), and on Windows the file keeps Orca's line ends and is about 3 % smaller (R130).
+
+Fixed, some printers:
+
+- **X1 and P1** (R177): the filament changes the plugin adds itself (cut planes, support interface) pushed their extra purge out over
+  the back edge of the plate; now into the chute, as Orca does.
+- **Several filaments on one nozzle, *Single extruder multi material* off, *Ooze prevention* on** (R174): the nozzle could be sent to 50 °C
+  for the layers over an arc. Bambu Lab printers were never affected.
+
+**Before 29 Dec 2026:**
+
 - **Fixed** (R117): *Part fan* and *Layers above: part fan* (Overhangs) took only -1, 4, 9... and turned red on
   0, 50 or 100; they now take any whole percent.
 - **Fixed** (R118): when the layers over an overhang reached the part's top, the part fan kept running after

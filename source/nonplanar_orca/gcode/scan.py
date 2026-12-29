@@ -17,6 +17,8 @@ import numpy as np
 
 NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
 _WORD = re.compile(r"([A-Za-z])\s*(" + NUM + ")")
+#: on a travel of the plugin's own that takes the place of Orca's left out lines (it leads to a place in this layer)
+RESUMED = " ; non-planar: on to where Orca goes on"
 LABEL_START = re.compile(r"^;\s*printing object (.*) id:(\d+) copy (\d+)\s*$")
 LABEL_STOP = re.compile(r"^;\s*stop printing object (.*) id:(\d+) copy (\d+)\s*$")
 MOVES = ("G0", "G1", "G2", "G3")

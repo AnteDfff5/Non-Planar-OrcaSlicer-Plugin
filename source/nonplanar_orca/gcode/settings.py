@@ -58,6 +58,8 @@ class MachineSettings:
     #: Orca's support and support interface filaments (1 on; 0: Default, the one loaded; None: not known)
     support_filament: int | None = None
     support_interface_filament: int | None = None
+    #: mm/s2: Orca's acceleration per kind of line ("": any other), empty when it sets none (R134)
+    accel: dict = field(default_factory=dict)
     #: values that differ between filaments or their nozzles (index = tool); ``use_tool`` copies them in
     per_tool: dict = field(default_factory=dict)
 
@@ -118,6 +120,7 @@ class ObjectTransform:
     #: where the slicing frame's origin sits on the plate, per instance (tells same-named objects apart)
     world_xy: list = field(default_factory=list)
     seq: int = 0  # the newer slice wins a tie
+    instance_ids: frozenset = frozenset()  # Orca's ids of its instances, as Bambu's G-code labels them
     #: filled by calibration: copy -> G-code XY of the slicing frame's origin
     offsets: dict[int, tuple[float, float]] = field(default_factory=dict)
     #: curved support interface: (grid, S, layers that bend) with S the height the support's top follows
@@ -153,15 +156,70 @@ class ObjectTransform:
     cool_max: float = 0.0  # mm/s: and no faster than this (0: no cap)
     cool_temp: float = 0.0  # deg C cooler in ``temp_z``: the layers of the arcs or waves and those over them (R115)
     temp_z: set = field(default_factory=set)
+    #: Orca's own flow ratios for this object, per kind of line (``flow_ratios``; "": every line)
+    flow_ratios: dict[str, float] = field(default_factory=dict)
     wave_mode: str = "off"  # "top" | "infill"
     wave: object | None = None
     bridge_air: dict[float, object] = field(default_factory=dict)
     bridge_params: object | None = None
 
+    def flow_ratio(self, role: str) -> float:
+        """What Orca multiplies the plastic of its own ``role`` lines with, beside the filament's flow ratio."""
+        return self.flow_ratios.get(role, self.flow_ratios.get("", 1.0))
+
     @property
     def has_work(self) -> bool:
         return bool(self.z_of is not None or self.shells_after_z or self.obstacles_after_z or self.wave is not None
                     or self.clip_by_z or self.bridge_params is not None or self.cool_by_z)
+
+
+#: Orca's flow ratio of each kind of line the plugin adds: (its setting, only with "Set other flow ratios")
+FLOW_KEYS = {
+    "Top surface": ("top_solid_infill_flow_ratio", False), "Bottom surface": ("bottom_solid_infill_flow_ratio", False),
+    "Internal solid infill": ("internal_solid_infill_flow_ratio", True), "Outer wall": ("outer_wall_flow_ratio", True),
+    "Inner wall": ("inner_wall_flow_ratio", True), "Overhang wall": ("overhang_flow_ratio", True),
+    "Support": ("support_flow_ratio", True), "Support interface": ("support_interface_flow_ratio", True),
+}
+#: every setting they come from
+FLOW_SETTINGS = ("print_flow_ratio", "set_other_flow_ratios", *(k for k, _ in FLOW_KEYS.values()))
+
+
+def flow_ratios(get: Callable[[str], str | None]) -> dict[str, float]:
+    """Orca's flow ratios per kind of line ("": any other). It multiplies them in as it writes the G-code, so the lines
+    the plugin bends have them; the ones it makes itself need them too (R133; checked in real Orca 2.5.3)."""
+
+    def num(key):
+        try:
+            v = float(str(get(key)).split(",")[0].strip().rstrip("%"))
+        except (TypeError, ValueError):
+            return 1.0
+        return v if math.isfinite(v) and v >= 0 else 1.0
+
+    every = num("print_flow_ratio")
+    other = str(get("set_other_flow_ratios") or "").strip().lower() in ("1", "true")
+    return {"": every, **{role: every * num(key) for role, (key, extra) in FLOW_KEYS.items() if other or not extra}}
+
+
+def accelerations(get: Callable[[str], str | None], nozzle: int = 0) -> dict[str, float]:
+    """Orca's acceleration for each kind of line the plugin adds (``GCode::_extrude``: a setting at 0 is the default
+    one, a % is of the default one, bridges' of the outer walls'); {} when it sets none."""
+
+    def val(key, of=0.0):
+        parts = [p.strip() for p in str(get(key) or "").split(",") if p.strip()]
+        raw = parts[nozzle if nozzle < len(parts) else 0] if parts else "0"
+        try:
+            v = float(raw.rstrip("%")) * (of / 100.0 if raw.endswith("%") else 1.0)
+        except ValueError:
+            return 0.0
+        return v if math.isfinite(v) and v > 0 else 0.0
+
+    every = val("default_acceleration")
+    if every <= 0:
+        return {}
+    outer = val("outer_wall_acceleration", every) or every
+    return {"": every, "Outer wall": outer, "Top surface": val("top_surface_acceleration", every) or every,
+            "Internal solid infill": val("internal_solid_infill_acceleration", every) or every,
+            "Overhang wall": val("bridge_acceleration", outer) or every}
 
 
 def settings_from_config(get: Callable[[str], str | None]) -> MachineSettings:
@@ -227,6 +285,7 @@ def settings_from_config(get: Callable[[str], str | None]) -> MachineSettings:
         "travel_lift": lambda t: max(lift, of_nozzle("z_hop", 0.0, True)(t)),
         "top_speed": of_nozzle("top_surface_speed", s.top_speed),
         "iron_speed": of_nozzle("ironing_speed", s.iron_speed),
+        "accel": lambda t: accelerations(get, nozzles.of(t) if nozzles.known else 0),
     }
     n = max(len(values("filament_diameter")), len(values(flow)), len(values("filament_max_volumetric_speed")),
             nozzles.count if nozzles.toolchanger else 0, 0 if nozzles.known else len(values("retraction_length")), 1)

@@ -29,6 +29,8 @@ KEY = "print_plugin_config_overrides"
 #: the process setting that makes Orca call a slicing plugin (Process > Others > Slicing pipeline plugin);
 #: empty in a new project, and then Orca never calls this plugin. Orca fills ``plugins`` in itself
 PIPELINE_KEY = "slicing_pipeline_plugin"
+#: Orca's own Print sequence (Process > Others): "by layer" or "by object"
+SEQUENCE_KEY = "print_sequence"
 CAPABILITY = "Non-planar"
 CAPABILITY_TYPE = "slicing-pipeline"
 DEFAULT_PLUGIN_KEY = "nonplanar_orca_plugin"
@@ -102,9 +104,13 @@ def is_selected() -> bool | None:
     """Whether Orca runs this plugin when it slices with the process preset being
     edited (None when that can't be read)."""
     try:
-        raw = _edited().config_value(PIPELINE_KEY)
+        return selected_in(_edited().config_value(PIPELINE_KEY))
     except Exception:
         return None
+
+
+def selected_in(raw) -> bool:
+    """Whether this plugin is the one named by a ``slicing_pipeline_plugin`` option."""
     if isinstance(raw, (list, tuple)):
         raw = raw[0] if raw else ""
     if raw is None:
@@ -121,6 +127,32 @@ def select() -> tuple[bool, str]:
     except Exception as exc:
         return False, f"Non-planar couldn't be selected for slicing ({type(exc).__name__}: {exc}): select it under Process > Others > Slicing pipeline plugin (Advanced mode)"
     return True, "Non-planar is now selected for slicing (Process > Others > Slicing pipeline plugin)"
+
+
+def by_object() -> bool:
+    """Whether the process preset being edited prints one object after the other (Orca's Print sequence: By object)."""
+    try:
+        raw = _edited().config_value(SEQUENCE_KEY)
+    except Exception:
+        return False
+    if isinstance(raw, (list, tuple)):
+        raw = raw[0] if raw else ""
+    return str(raw or "").strip().strip('"').lower() == "by object"
+
+
+def print_by_object(on: bool) -> tuple[bool, str]:
+    """Set Orca's Print sequence as the user would (blocks: worker thread only). Orca itself may ask first (a printer whose
+    bed moves takes no time-lapse of a plate printed by object), and a No there leaves it at By layer."""
+    name = "By object" if on else "By layer"
+    if by_object() is on:
+        return True, ""
+    try:
+        _orca().host.preset.process.update(SEQUENCE_KEY, name.lower())
+    except Exception as exc:
+        return False, f"Orca's Print sequence couldn't be set ({type(exc).__name__}: {exc}): set it to {name} under Process > Others"
+    if by_object() is not on:
+        return False, f"Orca's Print sequence stays at {'By layer' if on else 'By object'}"
+    return True, f"Orca's Print sequence is now {name}"
 
 
 def _ours(entry: dict) -> bool:
@@ -204,12 +236,17 @@ def write(cap_config: dict | None) -> tuple[bool, str]:
     return True, msg
 
 
+#: one save at a time: each reads all the settings, changes some and writes them all back
+_SAVING = threading.Lock()
+
+
 def update(fn: Callable[[dict], dict | None], base: dict) -> tuple[bool, str]:
     """Read our settings (the preset's, or ``base`` when the preset has none),
     let ``fn`` change them, store the result. Blocks (worker thread only)."""
-    entry = our_entry()
-    cur = entry.get("cap_config") if entry and isinstance(entry.get("cap_config"), dict) else base
-    return write(fn(json.loads(json.dumps(cur))))
+    with _SAVING:
+        entry = our_entry()
+        cur = entry.get("cap_config") if entry and isinstance(entry.get("cap_config"), dict) else base
+        return write(fn(json.loads(json.dumps(cur))))
 
 
 def write_async(job: Callable[[], tuple[bool, str]], done: Callable[[bool, str], None] | None = None) -> threading.Thread:

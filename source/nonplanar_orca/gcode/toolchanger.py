@@ -164,6 +164,7 @@ class ToolChanges:
         if tz:
             rw.tower_top = max(rw.tower_top, *tz)
             rw.bump("tower_layers_added", 1 if tz[0] == tz[1] else 2)
+        out += rw._accelerate(None)
         fan = rw._fan_now or rw._fan
         if fan is not None:
             out.append(fan + " ; non-planar: the fan as before the change")
@@ -195,6 +196,7 @@ class ToolChanges:
         # the printer has moved the nozzle to its dock and back: the plugin says where it is
         lines += ["G90", rw._zmove(high)]
         rw._emit(out, lines, fix=False)
+        rw._accel_lost(lines)
         st.real_z = high
         if not self._on_tower(out, frm, to, tower_z, high):
             rw._emit(out, [f"G1 X{fmt(st.x)} Y{fmt(st.y)} F{fmt(s.travel_speed * 60, 0)}"], fix=False)

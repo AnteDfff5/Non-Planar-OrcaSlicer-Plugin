@@ -33,6 +33,10 @@ LOW, HIGH = 0.3, 2.0
 #: 45 deg: on a steeper cut the material that close is the slope beside the bead, not a tip under it
 TIP_R = 0.1
 LIFT_SLOPE = 1.0
+#: and by at most this many layers: a step's tip reaches half a layer over the cut. On a 45 deg cut the slope beside the
+#: bead counted as a tip too: thin layers went up 0.3 mm in the first layer, 0.6 mm in the second, and the third
+#: ploughed through them (R144)
+LIFT_MAX = 0.5
 #: a gap past this many layers is over air (an overhang): the layer keeps its own plastic
 AIR = 2.5
 
@@ -163,6 +167,7 @@ def follow(m: FloorMap, pts, z, fl, first, h: float, w: float):
         np.maximum.at(cl, li + 1, clear)
         need = np.where(pt, need + cl, -np.inf)  # only points of a first layer move
         up = need > Z + 1e-4
+        need = np.minimum(need, Z + LIFT_MAX * h)
         raised = int(np.count_nonzero(up))
         Z = np.where(up, need, Z)
     mean, _top, share = m.under(0.5 * (P[idx, 0] + P[idx + 1, 0]), 0.5 * (P[idx, 1] + P[idx + 1, 1]), r)

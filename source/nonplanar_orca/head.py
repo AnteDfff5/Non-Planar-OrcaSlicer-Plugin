@@ -157,6 +157,8 @@ def head_from_clearance(clearance: dict | None) -> HeadEnvelope | None:
         boxes.append(HeadBox("gantry", (-1.0, -15.0, g), (1.0, 15.0, g + 50.0), infinite_x=True))
     if all(abs(float(c.get(k, v)) - float(v)) < 1e-6 for k, v in CLEARANCE_DEFAULTS.items()):
         name = "stock A1 head with its part fan, not measured: enter yours on the Print head tab"  # (R75)
+    elif c.get("_name"):  # the printer's own numbers (heads.py)
+        name = str(c["_name"])
     else:
         name = f"Measured clearance (radius {R:g} mm, sides " + "/".join(f"{float(c[f'angle_{s}']):g}" for s in _SIDES) + " deg"
         if nh > 0:

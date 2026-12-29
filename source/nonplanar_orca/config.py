@@ -30,13 +30,17 @@ import json
 import re
 from dataclasses import dataclass, field
 
+from .heads import tidy
+from .ownership import KEY, bare
+
 MODES = ("off", "planar", "curved_tops", "tilted", "conformal", "conical", "spherical", "helical", "overhangs")
 HEAD_CHECKS = ("warn", "avoid", "off")
 
 DEFAULTS: dict = {
     "mode": "off",  # the user picks one (settings page); saving cut planes switches Off to tilted
-    # the print head, measured as Unlayered Slicer asks for it; by default a stock Bambu Lab A1 (part fan,
-    # ducts and silicone sock fitted): the safe start, users enter their own head on the Print head tab
+    # the print head, measured as Unlayered Slicer asks for it. These are a stock Bambu Lab A1's (part fan, ducts and
+    # silicone sock fitted) and mean "the printer's own": heads.py puts in the numbers of the printer in use. Other
+    # numbers here are the user's, for any printer
     "clearance": {
         "envelope_radius": 60.0,  # mm: nothing on the head is further than this from the tip (0: no check)
         "angle_xpos": 10.0, "angle_xneg": 10.0,  # deg from the bed: the steepest line from the tip that
@@ -44,6 +48,7 @@ DEFAULTS: dict = {
         "gantry_height": 25.0,  # mm from the tip to the gantry above it (0: not measured)
         "nozzle_height": 4.8,  # mm the nozzle sticks out below the heater; the pyramid starts there
     },
+    "heads": {},  # printer model -> the numbers the user changed for it on the Print head tab ({}: the printer's own)
     "head_check": "warn",  # warn: slice as asked and say where the head may touch; avoid: keep those areas flat; off
     "max_tilt": 0.0,  # warn about layers leaning more than this (deg; 0: no warning)
     "max_segment": 0.5,  # mm, subdivision of remapped moves
@@ -91,7 +96,7 @@ DEFAULTS: dict = {
     # Orca's seam Aligned). An older "off" means outer. start/stop -1: above the bottom shells / below the top shells.
     # vase: single wall, as Orca's Spiral vase (its rules, Orca's setting left off): above the bottom shells only the
     # outline's outer wall, one loop rising one layer, no retraction or lift between layers (walls, start, stop and
-    # fade-in then don't apply); on by default.
+    # fade-in then don't apply); where the rim splits its parts go on in flat layers (gcode/vase_top.py); on by default.
     # vase_width (mm): the single wall's width, 0: Orca's outer wall width; wider grows inward (outside unchanged).
     # Single wall off: woven walls (gcode/weave.py): every wall spirals, the nozzle steps through
     # them inward on one layer and back out on the next, changing lanes over change_length mm beside the seam;
@@ -140,12 +145,19 @@ DEFAULTS: dict = {
                   "min_area": 2.0, "perimeters": 1, "bend": 40.0, "skin": 0.0, "curved_speed": 10.0,
                   "arc_radius": 0.0, "arc_density": 100.0, "arc_offset": 0.0, "taper": 0.0, "flow": "round", "above_height": 3.0, "above_speed": 60.0, "above_max_speed": 10.0, "above_fan": -1, "fan": -1, "nozzle_drop": 20.0,
                   "min_time": 3.0, "min_speed": 0.5, "travel_speed": 40.0, "arc_back": 0.0},
+    # By group (tab of that name): the plate printed one group of parts after the other (groups.py, gcode/groups.py).
+    # first_layers: the first layers of all groups before the first group goes on, in the same order;
+    # by: color | shape | manual; order: the groups' keys, first to print first; groups (manual): [{"key", "name",
+    # "parts": [[part, instance id, x, y], ...]}]
+    "by_group": {"on": False, "pause": False, "first_layers": False, "by": "color", "order": [], "best_order": None, "groups": []},
     "cut_planes": {},  # object name -> {"size", "frame", "planes": [...]} (the Cut planes tool)
     "objects": {},  # object name -> its own settings from the plugin window (only what differs from these)
+    # (both also say which part they were set for, "_part": ownership.py)
 }
 
 #: settings every object shares: the print head and the limits are the printer's
-GLOBAL_ONLY = ("clearance", "head_check", "max_print_height", "travel_lift", "max_segment", "cut_planes", "objects")
+GLOBAL_ONLY = ("clearance", "heads", "head_check", "max_print_height", "travel_lift", "max_segment", "cut_planes", "objects",
+               "by_group")
 
 _MODE_ALIASES = {"slant": "tilted", "slanted": "tilted", "segments": "tilted", "segment": "tilted",
                  "multiplanar": "tilted", "tilt": "tilted", "tilted_layers": "tilted", "flat": "planar",
@@ -184,6 +196,7 @@ def load(raw: str | dict | None) -> dict:
     cfg = merge(DEFAULTS, {k: v for k, v in data.items() if k not in _DROPPED})
     if isinstance(cfg.get("overhangs"), dict):
         cfg["overhangs"].pop("above_layers", None)  # a count of layers until 15 Dec 2026: above_height now
+    cfg["heads"] = tidy(cfg.get("heads"))
     cfg["mode"] = normalize_mode(cfg.get("mode"))
     hc = str(data.get("head_check") or "").strip().lower()
     cfg["head_check"] = hc if hc in HEAD_CHECKS else ("off" if data.get("collision_check") is False else "warn")
@@ -197,7 +210,7 @@ def load(raw: str | dict | None) -> dict:
         own = {k: v for k, v in own.items() if k not in GLOBAL_ONLY}
         if "mode" in own:
             own["mode"] = normalize_mode(own["mode"])
-        if own:
+        if bare(own) or (isinstance(own.get(KEY), dict) and "n" in own[KEY]):  # empty: this one of several follows Global
             cfg["objects"][str(name)] = own
     return cfg
 
@@ -205,7 +218,7 @@ def load(raw: str | dict | None) -> dict:
 def own_settings(cfg: dict, name: str | None) -> dict:
     """An object's own settings from the plugin window ({} when it has none)."""
     own = (cfg.get("objects") or {}).get(name) if name is not None else None
-    return {k: v for k, v in own.items() if k not in GLOBAL_ONLY} if isinstance(own, dict) else {}
+    return {k: v for k, v in bare(own).items() if k not in GLOBAL_ONLY} if isinstance(own, dict) else {}
 
 
 @dataclass

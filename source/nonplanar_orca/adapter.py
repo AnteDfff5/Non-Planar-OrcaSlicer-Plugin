@@ -24,25 +24,28 @@ message. Warnings reach the user through :func:`.notify.notify`.
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import threading
 import time
 import traceback
-from dataclasses import dataclass, field
+from types import SimpleNamespace
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import shapely
-from shapely.geometry import Polygon
+from shapely.geometry import MultiPolygon, Polygon
 
 import orca
 
 from . import config as cfgmod
-from . import cutplanes, notes, toolplan
+from . import cutplanes, groups, heads, notes, ownership, plates, toolplan
 from .collision import check_field_layers
 from .curved_tops import CurvedTopsParams, CurvedTopsPlan, count_collisions, plan_curved_tops
 from .fields import ConformalField, ConicalField, Field, SlantField, SphericalField, WaveField
 from .gcode import PROCESSED_MARKER, GcodeRewriter, ObjectTransform, settings_from_config
+from .gcode.settings import FLOW_SETTINGS, flow_ratios
 from .geometry.mesh import Mesh, as_multipolygon
 from .head import HeadEnvelope, head_from_clearance
 from .notify import no_bytecode, notify, short, trace
@@ -56,42 +59,45 @@ Step = orca.slicing.Step
 REGISTRY: dict[str, "ObjectState"] = {}
 SEQ = [0]  # slices counted: of two states that fit an object label equally well the newer wins
 #: what the last slices did, for the settings window: object name -> planned (posSlice); the last G-code step
-SEEN: dict[str, dict] = {}
+SEEN: dict[str, dict] = {}  # by model object id
 LAST_GCODE: list = [None]
+#: what the last file printed by group really does, for the By group tab (groupview.as_sliced)
+SLICED: list = [None]
 #: True once a G-code export has finished: the next posSlice starts a new "last slice" (SEEN and LAST_GCODE start over)
 FRESH = [False]
 _SEEN_LOCK = threading.Lock()
 
 
-def _note_seen(ctx, name: str, planes: int) -> None:
+def _note_seen(ctx, mo, label: str, planes: int) -> None:
     """Put this object on the list of the slice being made (the settings window's "Last slice"): the objects of
     the print Orca is slicing (it hands the plugin their names), so an object that is no longer on the plate drops
     off, while one Orca didn't need to slice again stays. Without the print, a slice that begins after a finished
     export starts the list afresh."""
     try:
-        names = {o.model_object().name for o in ctx.print.objects()}
+        here = [o.model_object() for o in ctx.print.objects()]
+        ids, names = {_model_id(m) for m in here}, {m.name for m in here}
     except Exception:
-        names = None
+        ids = names = None
     with _SEEN_LOCK:
-        if names is None:
+        if ids is None:
             if FRESH[0]:
                 SEEN.clear()
                 LAST_GCODE[0] = None
         else:
-            for gone in [n for n in SEEN if n not in names]:
+            for gone in [i for i in SEEN if i not in ids]:
                 del SEEN[gone]
             if LAST_GCODE[0] is not None and not set(LAST_GCODE[0].get("objects", ())) <= names:
                 LAST_GCODE[0] = None
         FRESH[0] = False
-        SEEN[name] = {"planes": planes, "time": time.strftime("%H:%M")}
+        SEEN[_model_id(mo) or mo.name] = {"name": label, "planes": planes, "time": time.strftime("%H:%M")}
 
 
 def slice_status() -> dict:
     """What Orca's last slices did with the plugin, per object (shown in the settings window)."""
     objs = []
-    for name, seen in SEEN.items():
-        st = next((s for s in REGISTRY.values() if s.name == name), None)
-        objs.append({"name": name, "mode": st.mode if st is not None else "off", "planes": seen.get("planes", 0),
+    for i, seen in SEEN.items():
+        st = next((s for s in REGISTRY.values() if s.model_id == i), None)
+        objs.append({"name": seen["name"], "mode": st.mode if st is not None else "off", "planes": seen.get("planes", 0),
                      "time": seen.get("time", "")})
     return {"objects": objs, "gcode": LAST_GCODE[0]}
 
@@ -109,6 +115,17 @@ def _status_to_windows() -> None:
     import threading
 
     threading.Thread(target=run, name="nonplanar-status", daemon=True).start()
+
+
+def _nothing_to_do():
+    """A G-code with nothing of the plugin's in it: the open windows hear of that slice too (the plate may have
+    changed), and its status isn't the one before."""
+    LAST_GCODE[0] = SLICED[0] = None
+    FRESH[0] = True
+    _status_to_windows()
+    return orca.ExecutionResult.skipped("non-planar: nothing to post-process")
+
+
 #: object name -> the warnings last shown for it (re-slicing with nothing new shows nothing again)
 _SHOWN: dict[str, str] = {}
 #: live capabilities (the Cut planes tool reads the main settings through them)
@@ -139,6 +156,7 @@ class ObjectState:
     overhang_plan: object | None = None  # overhangs.OverhangPlan: arcs or waves the plugin prints itself
     first_layer_bbox: tuple | None = None
     first_layer_z: float | None = None
+    layer_boxes: dict = field(default_factory=dict)  # a few layers higher up: print z -> box (plates.py)
     warnings: list[str] = field(default_factory=list)
     conformal_steps: tuple | None = None  # (notes, masks) held until the conformal top shells are planned
     skin_retyped: int = 0  # infill areas under the curved shells re-typed at posPrepareInfill
@@ -148,10 +166,15 @@ class ObjectState:
     wave_mode: str = "off"
     model_id: str | None = None
     seq: int = 0
-    plate_models: frozenset | None = None  # model object ids of the plate this was sliced with
+    plate_models: frozenset | None = None  # model object ids of the plate this is on
+    plate_ids: frozenset | None = None  # print object ids of that plate, and when Orca last worked on it
+    plate_seq: int = 0
+    instance_ids: frozenset = frozenset()  # as Bambu's G-code labels them
     frame: tuple | None = None  # (instance 3x3, object origin in the slicing frame), for saved cut planes
     world_xy: list = field(default_factory=list)  # the slicing frame's origin on the plate, per instance
     top: float = 0.0  # part height (object frame)
+    model: tuple | None = None  # (wide, deep, tall, mm3) of the part as it stands: By group compares parts by it
+    own_flow: dict = field(default_factory=dict)  # Orca's flow ratios set for this object alone: setting -> value
     mesh: Mesh | None = None  # field modes: for the support checks
     solid: object | None = None  # mesh.SolidColumns: support inside the part
     support_need: object | None = None  # support.SupportNeed: support holding nothing up
@@ -163,6 +186,9 @@ class ObjectState:
     support_reslice: bool = False  # ...flat and re-sliced into the tilted layers (tree supports)?
     support_interleave: bool = False  # ...flat at Orca's heights, each piece before our layers reach it?
     filament: int = 0  # the filament (1-based) of most of the object's walls (0: not known)
+    shift: tuple = (0.0, 0.0, 0.0)  # model frame (turned and scaled as on the plate) -> slicing frame
+    copy_of: str = ""  # Orca sliced another part for this one too (a pasted copy): that part's key (R148)
+    made_with: str = ""  # the settings it was sliced with (see _wanted)
     carriers: list = field(default_factory=list)  # toolplan.Carrier: patches that make Orca load the shells' filaments
 
 
@@ -245,6 +271,21 @@ def object_mesh(print_object) -> tuple[Mesh, list, np.ndarray]:
     return mesh.translated(*shift), [(n, m.translated(*shift), v) for n, m, v in named], shift
 
 
+def model_size(print_object) -> tuple | None:
+    """(wide, deep, tall, mm3) of a part as it stands on the plate, as the By group tab measures it."""
+    try:
+        trafo, lo, hi, mm3 = np.asarray(print_object.trafo(), dtype=np.float64), [], [], 0.0
+        for vol in print_object.model_object().volumes():
+            if vol.is_model_part():
+                tm = vol.mesh()
+                m = Mesh(np.asarray(tm.vertices(), dtype=np.float64), np.asarray(tm.triangles(), dtype=np.int64))
+                m = m.transformed(trafo @ np.asarray(vol.matrix(), dtype=np.float64))
+                lo, hi, mm3 = [*lo, m.bounds[0]], [*hi, m.bounds[1]], mm3 + abs(float(m.volume()))
+        return (*(float(v) for v in np.max(hi, axis=0) - np.min(lo, axis=0)), mm3)
+    except Exception:
+        return None
+
+
 def _is_negative(vol) -> bool:
     try:
         return bool(vol.is_negative_volume())
@@ -276,6 +317,23 @@ def cut_from_modifier(name: str, mesh: Mesh) -> Segment:
 def head_for(eff) -> HeadEnvelope | None:
     """The measured print head (None: envelope radius 0, no head model)."""
     return head_from_clearance(eff.get("clearance"))
+
+
+@dataclass
+class Export:
+    """What the plugin makes of a sliced file."""
+
+    gcode: str | None  # None: as Orca wrote it
+    summary: str
+    took: str  # its print time, as the summary ends
+    warnings: list
+    objects: list
+    numbers: dict | None  # By group: each group's
+    notes: list  # the warnings and the parts' own
+
+
+#: one file at a time: the preview tab and an export can want the same parts at once
+_REWRITING = threading.Lock()
 
 
 # --------------------------------------------------------------- capability
@@ -324,6 +382,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 trace(f"{what}: {dt:.1f} s")
 
     def _execute(self, ctx, step):
+        if step != Step.psGCodePostProcess:
+            _touch_plate(ctx)
         if step == Step.posSlice:
             return self._on_slice(ctx)
         if step == Step.posIroning:  # the last hook before Orca plans supports
@@ -339,6 +399,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return self._on_prepare_infill(ctx)
         if step in (Step.posInfill, Step.posContouring):
             return self._on_toolpaths(ctx, final=False)
+        if step in (Step.psWipeTower, Step.psSkirtBrim):  # every part is sliced: the first steps that see them all
+            _share_copies(ctx, self._config(ctx))
         if step == Step.psGCodePostProcess:
             return self._on_gcode(ctx)
         return orca.ExecutionResult.success()
@@ -368,7 +430,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             except Exception:
                 raw = "{}"
         try:
-            return cfgmod.load(raw)
+            cfg = cfgmod.load(raw)
+            return heads.resolve(cfg, heads.of_printer(ctx.config_value), note=True) if ctx is not None else cfg
         except (ValueError, TypeError) as exc:
             cfg = cfgmod.load(None)
             cfg["_error"] = f"the Non-planar settings can't be read ({exc}); fix them in the Non-planar settings panel"
@@ -384,17 +447,23 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return orca.ExecutionResult.failure(orca.PluginResult.FatalError, "non-planar: " + cfg["_error"])
         mo = obj.model_object()
         key = f"{mo.name}#{obj.id()}"
-        directives = [d for d in (cfgmod.parse_directive(v.name) for v in mo.volumes()) if d is not None]
+        parts = _parts(ctx, mo)
+        label = ownership.titles(parts).get(int(mo.id()), mo.name)
+        cfg = _for_this_part(cfg, mo, parts)
         own = cfgmod.own_settings(cfg, mo.name)
-        eff = cfgmod.object_settings(cfg, directives, mo.name)
-        eff["_planes"], notes_ = _planes_in_use(cfg, mo.name, eff, directives)
+        eff, directives, notes_, made_with = _wanted(cfg, mo)
         n_planes = len([p for p in ((eff["_planes"] or {}).get("planes") or []) if isinstance(p, dict) and p.get("enabled", True) is not False])
-        _note_seen(ctx, mo.name, n_planes)
+        _note_seen(ctx, mo, label, n_planes)
         REGISTRY.pop(key, None)
         plate = _plate_models(ctx)
-        _forget_earlier(mo, key, plate)
+        _forget_earlier(mo, key, plate, _project_models(ctx))
         if eff["mode"] == "off":
-            if cfg.get("mode") == "off" and cfgmod.explicit_mode(directives, own) is None and not _OFF_NOTED:
+            SEQ[0] += 1  # remembered too: the export must not take another plate's part of this name for it (R129)
+            REGISTRY[key] = ObjectState(key=key, name=mo.name, mode="off", model_id=_model_id(mo), seq=SEQ[0], made_with=made_with,
+                                        instance_ids=plates.instance_ids(mo), model=model_size(obj))
+            _touch_plate(ctx)
+            if (cfg.get("mode") == "off" and cfgmod.explicit_mode(directives, own) is None and not _OFF_NOTED
+                    and not groups.settings_of(cfg)["on"]):
                 _OFF_NOTED.append(True)  # once per session: the plugin is selected, but no mode was picked
                 notify("Non-planar is Off, so this prints flat. Press Space, run Non-planar settings and pick a mode "
                        "(or save cut planes in the Cut planes tool).", warning=False)
@@ -407,14 +476,16 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         SEQ[0] += 1
         st = ObjectState(key=key, name=mo.name, mode=eff["mode"], raft=float(l0.print_z - l0.slice_z - 0.5 * l0.height),
                          layer_print_z=[float(L.print_z) for L in layers], layer_heights=[float(L.height) for L in layers],
-                         model_id=_model_id(mo), seq=SEQ[0],
-                         plate_models=plate[0] if plate else None, warnings=notes_,
+                         model_id=_model_id(mo), seq=SEQ[0], made_with=made_with,
+                         plate_models=plate[0] if plate else None, plate_ids=plate[1] if plate else None, plate_seq=SEQ[0],
+                         instance_ids=plates.instance_ids(mo), warnings=notes_, model=model_size(obj),
                          top=float(mesh.bounds[1][2]) if len(mesh.vertices) else 0.0, first_layer_z=float(l0.print_z))
         try:
             trafo = np.asarray(obj.trafo(), dtype=np.float64)
             st.frame = (trafo[:3, :3], trafo[:3, 3] + shift)
         except Exception:
             st.frame = None
+        st.shift = tuple(float(v) for v in shift)
         st.world_xy = _world_xy(mo, shift)
         if float((eff.get("clearance") or {}).get("envelope_radius", 40.0) or 0) <= 0 and eff["head_check"] != "off":
             eff["head_check"] = "off"
@@ -743,9 +814,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             c["max_angle"] = float(p["top_max_angle"])
         params = self._curved_tops_params(c, eff, st, get, layers, collision_check=False)
         if mesh is not None:  # the shells lie a full thickness apart on the real top, not the eased one
-            from dataclasses import replace as _replace
 
-            params = _replace(params, spacing_slope=lambda grid: _top_slope(mesh, grid))
+            params = replace(params, spacing_slope=lambda grid: _top_slope(mesh, grid))
         block = _union_shadows(named, lambda n, v: _is_negative(v) or _kind(n) == "block")
         tops = np.array([L.print_z for L in layers]) - st.raft
         heights = np.array([L.height for L in layers])
@@ -923,6 +993,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         neg_slicer = fld.slicer(Mesh.concat(negatives), max_edge=1.0) if negatives else None
         start = notes.field_active_from(fld, mesh)
         new, empty_bottom, first_found = [], 0, None
+        gaps = []  # layers inside the part with nothing in them (a mesh with holes)
+        v = mesh.vertices
+        span = fld.phi(v[:, 0], v[:, 1], v[:, 2])
+        lo, hi = max(float(np.min(span)), 0.0) + 0.05, float(np.max(span)) - 0.05
         fil_of = segment_filaments(fld)  # cut parts set to a filament in the Cut planes tool
         region_of = filament_regions(layers[0]) if fil_of and layers else {}
         missing: dict = {}
@@ -932,6 +1006,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             if phi < start:
                 continue  # identical to planar: keep Orca's slices (elephant foot, XY compensation)
             geom = slicer.slice(phi)
+            if geom.is_empty and lo < phi < hi:
+                gaps.append(float(layer.print_z))
             if neg_slicer is not None and not geom.is_empty:
                 hole = neg_slicer.slice(phi)
                 if not hole.is_empty:
@@ -969,6 +1045,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             w = notes.empty_bottom_warning(fld, mesh, empty_bottom, first_found)
             if w:
                 st.warnings.append(w)
+        elif gaps:
+            st.warnings.append(f"{len(gaps)} layer(s) between {gaps[0]:.1f} and {gaps[-1]:.1f} mm (Orca's layer view) came out "
+                               "empty. Unless the part has a gap there, its mesh has holes: right-click the object, "
+                               "Fix model, and slice again")
         st.layer_field = fld
         for layer, per_region in new:
             for k, r in enumerate(layer.regions()):
@@ -1029,11 +1109,12 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                                f"(or set the {setting}) for more")
         return clears - 1.0 if clears is not None else 30.0
 
-    def _build_field(self, eff, mesh, named, layers, st, get) -> Field | None:
+    @classmethod
+    def _build_field(cls, eff, mesh, named, layers, st, get) -> Field | None:
         mode = st.mode
         top = float(layers[-1].print_z) - st.raft
         if mode == "tilted":
-            fld = self._segment_field(eff, mesh, named, top, st, get)
+            fld = cls._segment_field(eff, mesh, named, top, st, get)
             if fld is not None or st.mode == "off":
                 return fld
             p = eff["slant"]  # no cut: the whole part tilts
@@ -1054,7 +1135,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             center = p.get("center") or (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
             angle = float(p.get("angle") or 0.0)
             if angle <= 0:  # as Spherical: what the head clears on its worst side
-                angle = self._head_slope(eff, st, "conical layers", "layer slope")
+                angle = cls._head_slope(eff, st, "conical layers", "layer slope")
             angle = min(max(angle, 1.0), 60.0)
             return ConicalField(start=float(p["start_height"]), angle=angle,
                                 center=(float(center[0]), float(center[1])),
@@ -1065,7 +1146,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             center = p.get("center") or (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]))
             slope = float(p.get("max_slope") or 0.0)
             if slope <= 0:  # what the head clears on its worst side, over the whole head (R60)
-                slope = self._head_slope(eff, st, "spherical layers", "steepest layer slope")
+                slope = cls._head_slope(eff, st, "spherical layers", "steepest layer slope")
             slope = min(max(slope, 3.0), 60.0)
             fld = SphericalField(start=float(p["start_height"]), max_slope=slope,
                                  center=(float(center[0]), float(center[1])), outward=bool(p.get("outward", True))
@@ -1089,7 +1170,7 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             if eff["head_check"] == "avoid":  # the layers keep under what the head clears where it would hit
                 hd = head_for(eff)
                 if hd is not None:
-                    fld = self._conformal_clear_of_head(mesh, fld, build, hd, [float(L.print_z) - st.raft for L in layers])
+                    fld = cls._conformal_clear_of_head(mesh, fld, build, hd, [float(L.print_z) - st.raft for L in layers])
             try:  # the hint helps with the head check off too
                 head = head_for(eff)
                 head_slope = head.min_max_slope_deg(samples=36) if head is not None else None
@@ -1104,7 +1185,8 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             return fld
         raise ValueError(f"unsupported mode {mode}")
 
-    def _segment_field(self, eff, mesh, named, top, st, get) -> SegmentField | None:
+    @staticmethod
+    def _segment_field(eff, mesh, named, top, st, get) -> SegmentField | None:
         """Cut planes: np:cut modifiers, the Cut planes tool's planes, else automatic
         cuts for leaning branches. None when there are none (the whole part tilts)."""
         cuts = [cut_from_modifier(name, m) for name, m, vol in named if _kind(name) == "cut"]
@@ -1357,7 +1439,10 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         bthick = _num(get, "bottom_shell_thickness", 0.0)
         if bthick > 0 and lh > 0:
             b = max(b, int(math.ceil(bthick / lh - 1e-6)))
-        changed = skin_under_shells(obj.layers(), st.plan.layer_cuts, n, k, b)
+        w = _num(get, "outer_wall_line_width", 0.0) or _num(get, "line_width", 0.0) or 0.45
+        loops = max(int(_num(get, "wall_loops", 2)), 1)
+        walls = w + (loops - 1) * (_num(get, "inner_wall_line_width", 0.0) or w)
+        changed = skin_under_shells(obj.layers(), st.plan.layer_cuts, n, k, b, walls)
         st.skin_retyped = changed
         return orca.ExecutionResult.success(f"non-planar: {changed} infill areas under the curved shells "
                                             f"re-typed (the shells are the top {n} of {k} top shell layers)")
@@ -1375,6 +1460,9 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
             st.first_layer_bbox = first[1] if first else None
             if first:
                 st.first_layer_z = float(first[0].print_z)
+            if final:
+                st.layer_boxes = _layer_boxes(layers)
+                st.own_flow = _own_flow(layers, ctx.config_value)
             if st.bridge_params is not None:
                 st.bridge_air = _bridge_air(layers)
                 note = "catenary bridges: Orca made no bridge over air in this object (nothing to curve)"
@@ -1389,15 +1477,36 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
 
     # --------------------------------------------------------------- export
     def _on_gcode(self, ctx):
+        path = ctx.gcode_path
+        with open(path, encoding="utf-8", errors="surrogateescape") as fh:  # bytes that aren't UTF-8 stay as they are
+            text = fh.read()
+        done = self.rewrite(ctx, text)
+        if not isinstance(done, Export):  # nothing to do, or why it can't
+            return done
+        if done.gcode is not None:
+            with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="\n") as fh:  # as Orca's, on Windows too
+                fh.write(done.gcode)
+        LAST_GCODE[0] = {"time": time.strftime("%H:%M"), "summary": done.summary, "objects": done.objects, "groups": done.numbers,
+                         "took": done.took, "notes": done.notes}
+        FRESH[0] = True  # the slice is done: the next one lists its own objects
+        _status_to_windows()
+        notify(_message(done.summary, done.took, done.warnings), warning=bool(done.warnings))
+        return orca.ExecutionResult.success("non-planar: " + "; ".join([done.summary, *done.notes]))
+
+    def rewrite(self, ctx, text: str):
+        """The sliced file's text as the plugin prints it (an Export), or Orca's result when there is nothing to do or it
+        can't. Writes nothing and tells nobody: the export does that, and the preview tab only looks (preview.py)."""
+        with _REWRITING:
+            return self._rewrite(ctx, text)
+
+    def _rewrite(self, ctx, text: str):
         cfg = self._config(ctx)
         if cfg.get("_error"):
             return orca.ExecutionResult.failure(orca.PluginResult.RecoverableError, "non-planar: " + cfg["_error"])
-        states = [s for s in REGISTRY.values() if s.mode != "off"]
-        if not states:
-            return orca.ExecutionResult.skipped("non-planar: nothing to post-process")
-        path = ctx.gcode_path
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            text = fh.read()
+        states = list(REGISTRY.values())
+        by_group = groups.settings_of(cfg)
+        if all(s.mode == "off" for s in states) and not by_group["on"]:
+            return _nothing_to_do()
         if PROCESSED_MARKER in text[:4096]:  # Bambu profiles: Orca already ran us right after slicing
             return orca.ExecutionResult.skipped("non-planar: G-code already processed")
         if "; printing object " not in text:
@@ -1406,10 +1515,16 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
                 "non-planar: the G-code has no object labels, so nothing was changed. "
                 "Turn on Print settings > Others > Label objects and export again.")
         printed = set(re.findall(r"^;\s*printing object (.*) id:\d+ copy \d+\s*$", text, flags=re.M))
-        states = [s for s in states if s.name in printed]  # other plates and removed objects keep their state
-        if not states:
-            return orca.ExecutionResult.skipped("non-planar: nothing to post-process")
         get = ctx.config_value
+        states = [s for s in states if s.name in printed]  # other plates and removed objects keep their state
+        states, unsure = plates.of_this_file(states, text, settings_from_config(get).relative_e)
+        models = _models_of(states)
+        bent = {s.name for s in states if s.mode != "off"}  # (R148) a flat part of the same name has its own label
+        flat = [object_transform(s, 0.0) for s in states if s.mode == "off" and s.name in bent and s.world_xy
+                and s.first_layer_bbox is not None]
+        states = [s for s in states if s.mode != "off"]
+        if not states and not by_group["on"]:
+            return _nothing_to_do()
         if re.search(r"^;\s*(?:TYPE|FEATURE):\s*Support", text, flags=re.M | re.I):
             # supports in the file but no checks (an Orca that skipped the support step for us)
             for s in states:
@@ -1428,10 +1543,17 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         if sp > 0:
             settings.top_speed = sp
             settings.per_tool.pop("top_speed", None)
+        if not states:  # every part flat, as Orca sliced it: only its place in the file changes
+            return self._export_groups(ctx, by_group, cfg, settings, text, printed, models)
         transforms = [object_transform(s, settings.z_offset) for s in states]
-        vases = _vase_params(states, transforms, text, get, settings)
-        weaves = _weave_params(states, transforms, text, settings)
-        rw = GcodeRewriter(settings, transforms)
+        for s, t in zip(states, transforms):
+            t.flow_ratios = flow_ratios(lambda key, own=s.own_flow: own[key] if key in own else get(key))
+        rw = GcodeRewriter(settings, transforms, flat, plates.unique_labels(text))
+        if any(s.vase is not None or s.weave is not None for s in states):
+            rw.calibrate(text.splitlines())  # which labels are whose: parts of one name can differ
+        labels = [{k for k, o in rw.label_tf.items() if o is t} or None for t in transforms]
+        vases = _vase_params(states, transforms, labels, text, get, settings)
+        weaves = _weave_params(states, transforms, labels, text, settings)
         out = rw.rewrite(text)
         if vases:  # single wall, as Orca's Spiral vase: on the finished G-code, as Orca does it on its own
             from .gcode import vase
@@ -1461,50 +1583,203 @@ class NonPlanarCapability(orca.slicing.SlicingPipelineCapabilityBase):
         if any(s.bridge_params is not None and s.bridge_air for s in states) and not rw.stats.get("bridges_curved"):
             rw.warnings.append("catenary bridges are on, but no bridge line was curved: none spans the shortest "
                                "bridge length over air")
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(out)
-        warnings = list(dict.fromkeys(rw.warnings))
-        summary = _summary(rw.stats)
-        LAST_GCODE[0] = {"time": time.strftime("%H:%M"), "summary": summary, "objects": [s.name for s in states]}
-        FRESH[0] = True  # the slice is done: the next one lists its own objects
-        _status_to_windows()
-        notify("Non-planar: " + summary + ("\n" + short(warnings) if warnings else ""), warning=bool(warnings))
-        msgs = list(dict.fromkeys(warnings + [w for s in states for w in s.warnings]))
-        return orca.ExecutionResult.success("non-planar: " + summary + ("; " + "; ".join(msgs) if msgs else ""))
+        out, grouped, gnotes, numbers = _by_group(out, by_group, cfg, get, settings, models)
+        rw.warnings += gnotes
+        out, took = _print_time(text, out, get, settings.relative_e, moved=bool(grouped), numbers=numbers)
+        warnings = list(dict.fromkeys(unsure + rw.warnings))
+        summary = (grouped + ", " if grouped else "") + _summary(rw.stats) + took
+        return Export(out, summary, took, warnings, [s.name for s in states], numbers,
+                      list(dict.fromkeys(warnings + [w for s in states for w in s.warnings])))
+
+    def _export_groups(self, ctx, by_group: dict, cfg: dict, settings, text: str, printed: set, models=None):
+        """The export when no part has a non-planar mode: printed by group, or left as it is with a note why."""
+        get = ctx.config_value
+        out, grouped, warnings, numbers = _by_group(text, by_group, cfg, get, settings, models)
+        took = ""
+        if grouped:
+            out, took = _print_time(text, out, get, settings.relative_e, moved=True, numbers=numbers)
+        return Export(f"{PROCESSED_MARKER}\n{out}" if grouped else None, (grouped or "nothing changed") + took, took,
+                      warnings, sorted(printed), numbers, warnings)
 
 
-def _vase_params(states, transforms, text, get, settings) -> list:
+def _message(summary: str, took: str, warnings: list) -> str:
+    """The export's message on the plate. Orca shows its first two lines, and its own print time stays what it was: ours first."""
+    if took:
+        summary = took.removeprefix(", ") + ", " + summary.removesuffix(took)
+    return "Non-planar: " + summary + ("\n" + short(warnings) if warnings else "")
+
+
+def _models_of(states: list):
+    """(name, instance id or "") -> the size of that part's model, or None: by the id where the file has them (Bambu),
+    else by the name where all parts of it are alike."""
+    ids = {i: s.model for s in states for i in s.instance_ids}
+    names: dict = {}
+    for s in states:
+        names.setdefault(s.name, set()).add(tuple(round(v, 2) for v in s.model) if s.model else None)
+    return lambda name, uid: ids.get(uid) or (next(iter(names[name])) if len(names.get(name, ())) == 1 else None)
+
+
+def _by_group(text: str, by_group: dict, cfg: dict, get, settings, models=None) -> tuple[str, str, list, dict | None]:
+    """(the G-code printed group by group, what was done, notes, each group's numbers for the tab); as it was when By
+    group is off or can't. An error in it never costs the export: the file stays layer by layer, and the note says so."""
+    SLICED[0] = None
+    if not by_group["on"]:
+        return text, "", [], None
+    from . import grouporder
+    from .gcode import groups as pass_
+    from .gcode import start
+
+    nozzles = Nozzles(get, exported=True)
+    colours = start.each(get("filament_colour"))
+
+    def corners(v):
+        pts = [q.split("x") for q in str(v or "").split(",") if "x" in q]
+        try:
+            P = np.array([[float(a), float(b)] for a, b in pts])
+        except ValueError:
+            return None
+        return (*P.min(axis=0).tolist(), *P.max(axis=0).tolist()) if len(P) >= 3 else None
+
+    try:
+        of = settings.of_tool
+        lines, stats, notes_ = pass_.apply(text.splitlines(), by_group, pass_.Params(
+            clearance=cfg.get("clearance"), relative_e=settings.relative_e, firmware_retract=settings.firmware_retract,
+            travel_feed=lambda t: of(t).travel_speed * 60.0, z_feed=lambda t: of(t).travel_speed_z * 60.0,
+            retract=lambda t: of(t).retract_length, retract_feed=lambda t: of(t).retract_speed * 60.0,
+            deretract_feed=lambda t: of(t).deretract_speed * 60.0, lift=settings.travel_lift,
+            rod_height=_num(get, "extruder_clearance_height_to_rod", 0.0),
+            rod_reach=_num(get, "extruder_clearance_dist_to_rod", 0.0),
+            radius=_num(get, "extruder_clearance_radius", 0.0), nozzle_height=_num(get, "nozzle_height", 0.0),
+            bed=corners(get("printable_area")), bambu=settings.bbl_tags,
+            by_object=str(get("print_sequence") or "").strip().lower() == "by object", cooling=_cooling(get),
+            one_nozzle=str(get("single_extruder_multi_material") or "0").strip() in ("1", "true", "True"),
+            any_support=settings.support_filament == 0 and settings.support_interface_filament == 0,
+            model=models,
+            starts=(lambda first, tools: start.choices(get, first, tools)) if settings.bbl_tags else None,
+            flush=grouporder.flushing(get("flush_volumes_matrix"), _num(get, "flush_multiplier", 1.0), len(colours), settings.bbl_tags,
+                                      0.0 if settings.bbl_tags else _num(get, "prime_volume", 45.0), own=_num(get, "grab_length", 0.0)),
+            nozzle=nozzles.of,
+            change_time=sum(_num(get, k, 0.0) for k in ("machine_load_filament_time", "machine_unload_filament_time",
+                                                        "machine_tool_change_time")),
+            colours=tuple(colours),
+            plastic=lambda t: (of(t).flow_ratio / max(of(t).filament_area, 1e-6), of(t).max_volumetric, nozzles.diameter(t)),
+            layer_height=_num(get, "layer_height", 0.2), pause=str(get("machine_pause_gcode") or ""),
+            moving=str(get("printer_structure") or "").strip().lower() == "i3"))
+    except Exception as err:
+        trace("by group: " + traceback.format_exc())
+        return text, "", [f"By group: an error in the plugin ({type(err).__name__}: {err}), so the plate prints layer by "
+                          "layer as Orca sliced it"], None
+    if not stats:
+        return "\n".join(lines) + "\n", "", notes_, None
+    SLICED[0] = {"settings": groups.same_settings(cfg), "height": _num(get, "layer_height", 0.2), "check": stats["check"],
+                 "order": stats["numbers"]["keys"], "items": stats["items"]}
+    return "\n".join(lines) + "\n", pass_.summary(stats), notes_, _group_numbers(stats, by_group["by"], get)
+
+
+def _group_numbers(stats: dict, by: str, get) -> dict:
+    """Each group's grams and flushed filament, beside Orca's order (the times come with _print_time)."""
+    density, wide = _list(get, "filament_density", 1.24), _list(get, "filament_diameter", 1.75)
+
+    def grams(mm: dict) -> float:
+        return round(sum(v * np.pi / 4 * wide[t % len(wide)] ** 2 * density[t % len(density)] / 1000.0 for t, v in mm.items()), 2)
+
+    n = stats["numbers"]
+    flush = [grams(m) for m in n["flush"]]
+    all_of = {0: n["raised"]}
+    for m in n["flush"]:
+        for t, v in m.items():
+            all_of[t] = all_of.get(t, 0.0) + v
+    return {"by": by, "rows": [{"key": k, "name": name, "grams": grams(m), "flush": f, "seconds": None}
+                               for k, name, m, f in zip(n["keys"], n["names"], n["parts"], flush)],
+            "changes": stats["changes"], "before": stats["changes_before"], "flush": grams(all_of),
+            "flush_before": grams(n["before"]), "seconds": None, "seconds_before": None, "marks": stats["marks"]}
+
+
+def _group_times(numbers: dict, each: list, before: float, after: float) -> None:
+    """Each group's print time, from the seconds of every line."""
+    t = np.cumsum([0.0, *each])
+    ends = [m[0] for m in numbers["marks"][1:]] + [len(each)]
+    got = [0.0] * len(numbers["rows"])
+    for (a, g), b in zip(numbers["marks"], ends):
+        if g >= 0:
+            got[g] += float(t[min(b, len(each))] - t[min(a, len(each))])
+    for row, s in zip(numbers["rows"], got):
+        row["seconds"] = round(s)
+    numbers.update(seconds=round(after), seconds_before=round(before))
+
+
+def _cooling(get):
+    """The filaments' cooling settings, for layers the plugin makes shorter (gcode/groups.py)."""
+    from .gcode import vase
+
+    return vase.VaseParams("", 0.0, per={k: _list(get, k, d) for k, d in _COOLING},
+                           fan_min_pwm=int(_num(get, "part_cooling_fan_min_pwm", 0)))
+
+
+_COOLING = (("fan_min_speed", 60.0), ("fan_max_speed", 100.0), ("slow_down_layer_time", 6.0),
+            ("fan_cooling_layer_time", 60.0), ("close_fan_the_first_x_layers", 1), ("full_fan_speed_layer", 0),
+            ("reduce_fan_stop_start_freq", 0), ("slow_down_min_speed", 20.0), ("slow_down_for_layer_cooling", 1),
+            ("dont_slow_down_outer_wall", 0))
+
+
+def _list(get, key: str, default) -> list:
+    """One value per filament of an Orca list."""
+    v = get(key)
+    vals = []
+    for part in re.split(r"[,;]", str(v)) if v is not None else []:
+        part = part.strip().rstrip("%")
+        try:
+            vals.append(float(part))
+        except ValueError:
+            pass
+    return vals or [default]
+
+
+def _print_time(before: str, after: str, get, relative_e: bool, moved: bool = False, numbers: dict | None = None) -> tuple[str, str]:
+    """(the G-code with its real print time in the countdown and the comments, and its real filament in the comments;
+    what to say about the time); ``numbers`` (By group) gets the groups' times. Never stops an export: with an error
+    the file keeps Orca's times."""
+    from .gcode import timing
+
+    each: list = []
+    used: tuple[dict, dict] = ({}, {})
+    try:
+        told = timing.tell(before, after, timing.Limits.of(get), relative_e, moved, each, used, _num(get, "nozzle_volume", 0.0))
+        after = timing.tell_filament(told[0] if told else after, *used, _list(get, "filament_diameter", 1.75),
+                                     _list(get, "filament_density", 1.24), _list(get, "filament_cost", 0.0))
+        after = timing.tell_changes(before, after)
+        if numbers is not None and told is not None:
+            _group_times(numbers, each, told[1], told[2])
+    except Exception as err:
+        trace(f"print time left as Orca's: {type(err).__name__}: {err}")
+        if numbers is not None:
+            numbers.pop("marks", None)
+        return after, ""
+    if numbers is not None:
+        numbers.pop("marks", None)
+    if told is None:
+        return after, ""
+    _, orca_s, real_s = told
+    return after, f", prints about {timing.span(real_s)} (Orca shows {timing.span(orca_s)}, its time before the plugin)"
+
+
+def _vase_params(states, transforms, labels, text, get, settings) -> list:
     """Single wall, as Orca's Spiral vase, for the objects that print alone in their spiral layers (as Orca's own
     needs); the others print with Helical, and the note says why. Orca's numbers for the pass (gcode/vase.py)."""
     from .gcode import vase
 
     out = []
-    want = [(s, t) for s, t in zip(states, transforms) if s.vase is not None]
+    want = [(s, t, ls) for s, t, ls in zip(states, transforms, labels) if s.vase is not None]
     if not want:
         return out
 
-    def values(key, default):
-        v = get(key)
-        vals = []
-        for part in re.split(r"[,;]", str(v)) if v is not None else []:
-            part = part.strip().rstrip("%")
-            try:
-                vals.append(float(part))
-            except ValueError:
-                pass
-        return vals or [default]
-
-    per = {k: values(k, d) for k, d in (
-        ("fan_min_speed", 60.0), ("fan_max_speed", 100.0), ("slow_down_layer_time", 6.0),
-        ("fan_cooling_layer_time", 60.0), ("close_fan_the_first_x_layers", 1), ("full_fan_speed_layer", 0),
-        ("reduce_fan_stop_start_freq", 0), ("slow_down_min_speed", 20.0), ("slow_down_for_layer_cooling", 1),
-        ("dont_slow_down_outer_wall", 0), ("filament_max_volumetric_speed", 0.0))}
+    per = {k: _list(get, k, d) for k, d in (*_COOLING, ("filament_max_volumetric_speed", 0.0))}
     nozzles = Nozzles(get, exported=True)
-    for s, t in want:
+    for s, t, ls in want:
         tool = max(s.filament - 1, 0)
         nozzle, settings = nozzles.diameter(tool), settings.of_tool(tool)
         z_first = s.vase + t.z_shift
-        why = vase.blocked(text, s.name, z_first, settings.relative_e)
+        why = vase.blocked(text, s.name, z_first, settings.relative_e, ls)
         if why:
             s.warnings.append(f"single wall (as Orca's Spiral vase) needs the object to print alone in its layers, as "
                               f"Orca's own does (one object on the plate, or Print sequence: By object); {why}, so "
@@ -1512,7 +1787,7 @@ def _vase_params(states, transforms, text, get, settings) -> list:
             continue
         t.helical = None
         out.append(vase.VaseParams(
-            name=s.name, z_first=z_first,
+            name=s.name, z_first=z_first, labels=ls,
             start_flow=_num(get, "spiral_starting_flow_ratio", 0.0),
             finish_flow=_num(get, "spiral_finishing_flow_ratio", 0.0),
             smooth=_on(get, "spiral_mode_smooth"),
@@ -1524,34 +1799,36 @@ def _vase_params(states, transforms, text, get, settings) -> list:
             z_feed=settings.travel_speed_z * 60.0, retract=settings.retract_length,
             retract_feed=settings.retract_speed * 60.0, deretract_feed=settings.deretract_speed * 60.0,
             max_segment=settings.max_segment, fan_min_pwm=int(_num(get, "part_cooling_fan_min_pwm", 0)),
+            lift=max(settings.travel_lift, 0.2), z_shift=t.z_shift,
             width=s.vase_width, per=per))
     return out
 
 
-def _weave_params(states, transforms, text, settings) -> list:
+def _weave_params(states, transforms, labels, text, settings) -> list:
     """Woven walls for the objects that print alone in their layers; the others keep Helical's older spiralling outer
     wall, and the note says why (gcode/weave.py)."""
     from .gcode import weave
 
     out = []
-    for s, t in zip(states, transforms):
+    for s, t, ls in zip(states, transforms, labels):
         if s.weave is None:
             continue
         z_from, z_to = s.weave[0] + t.z_shift, s.weave[1] + t.z_shift
-        why = weave.blocked(text, s.name, z_from, z_to, settings.relative_e)
+        why = weave.blocked(text, s.name, z_from, z_to, settings.relative_e, ls)
         if why:
             s.warnings.append(f"woven walls need the object to print alone in its layers (one object on the plate, or "
                               f"Print sequence: By object); {why}, so its outer wall spirals as before instead (needs "
                               "Orca's seam position Aligned)")
             continue
         t.helical = None
-        settings = settings.of_tool(max(s.filament - 1, 0))
+        ms = settings.of_tool(max(s.filament - 1, 0))
         out.append(weave.WeaveParams(
-            name=s.name, z_from=z_from, z_to=z_to, change=s.weave[2], scarf=bool(s.weave[3]) if len(s.weave) > 3 else True,
-            travel_feed=settings.travel_speed * 60.0, z_feed=settings.travel_speed_z * 60.0,
-            retract=settings.retract_length, retract_feed=settings.retract_speed * 60.0,
-            deretract_feed=settings.deretract_speed * 60.0, lift=max(0.2, settings.travel_lift),
-            min_travel=max(settings.retract_min_travel, 0.5), max_segment=settings.max_segment))
+            name=s.name, labels=ls, z_from=z_from, z_to=z_to, change=s.weave[2], scarf=bool(s.weave[3]) if len(s.weave) > 3 else True,
+            travel_feed=ms.travel_speed * 60.0, z_feed=ms.travel_speed_z * 60.0,
+            retract=ms.retract_length, retract_feed=ms.retract_speed * 60.0,
+            deretract_feed=ms.deretract_speed * 60.0, lift=max(0.2, ms.travel_lift),
+            min_travel=max(ms.retract_min_travel, 0.5), max_segment=ms.max_segment,
+            max_volumetric=ms.max_volumetric, filament_area=ms.filament_area))
     return out
 
 
@@ -1627,6 +1904,58 @@ _OFF_NOTED: list = []
 _RESLICE_ASKED: dict = {}
 
 
+#: (object name, id) the note about an earlier part's settings was shown for
+_EARLIER_SAID: set = set()
+
+
+def _parts(ctx, mo) -> dict:
+    """The project's parts, as :mod:`ownership` needs them: those on other plates too, a copy may be there."""
+    try:
+        return ownership.here([*ctx.print.model().objects(), mo])
+    except Exception:
+        pass
+    try:
+        return ownership.here([*(o.model_object() for o in ctx.print.objects()), mo])
+    except Exception:
+        return ownership.here([mo])
+
+
+def _wanted(cfg: dict, mo) -> tuple[dict, list, list, str]:
+    """``(settings, np: modifiers, notes, all of it as text)`` for a part, from the settings :func:`_for_this_part` gives."""
+    directives = [d for d in (cfgmod.parse_directive(v.name) for v in mo.volumes()) if d is not None]
+    eff = cfgmod.object_settings(cfg, directives, mo.name)
+    eff["_planes"], said = _planes_in_use(cfg, mo.name, eff, directives)
+    text = "off" if eff["mode"] == "off" else json.dumps(
+        {k: v for k, v in eff.items() if k not in ("objects", "cut_planes", "by_group")}, sort_keys=True, default=str)
+    return eff, directives, said, text
+
+
+def _for_this_part(cfg: dict, mo, parts: dict) -> dict:
+    """The settings with this part's own ones under its name, without those of parts it shares the name with, or of an
+    earlier one (deleted and imported again: a new part, it follows Global); a note says so, once per part."""
+    out, e = ownership.mine(cfg, mo.name, int(mo.id()), parts, cutplanes.saved_objects(cfg.get("cut_planes")))
+    if e and (mo.name, mo.id()) not in _EARLIER_SAID:
+        _EARLIER_SAID.add((mo.name, mo.id()))
+        where = "Object, Use them" if e["own"] else "Cut planes, Use them"
+        notify(f"{mo.name}: an earlier part with this name had settings of its own ({e['text']}). This one is new, so it "
+               f"follows Global. To use them again: Non-planar settings > {where}.", warning=False)
+    return out
+
+
+def part_field(eff: dict, mesh: Mesh, cuts: list, frame: tuple | None, layer_height: float) -> Field | None:
+    """The layers a part would get when Orca slices it (for the By group tab, which asks before that). ``eff``: its settings
+    (:func:`_wanted`); ``mesh``: it, standing on z = 0; ``cuts``: its np:cut modifiers, ``frame``: as ``ObjectState``'s.
+    None: flat layers, or settings it can't use."""
+    lh = max(float(layer_height), 0.02)
+    tops = lh * np.arange(1, max(int(np.ceil(float(mesh.bounds[1][2]) / lh - 1e-6)), 1) + 1)
+    st = ObjectState(key="", name="", mode=eff["mode"], frame=frame)
+    try:
+        return NonPlanarCapability._build_field(eff, mesh, cuts, [SimpleNamespace(print_z=float(z), height=lh) for z in tops], st,
+                                                {"layer_height": lh}.get)
+    except (Refused, ValueError):
+        return None
+
+
 def _planes_in_use(cfg, name, eff, directives) -> tuple[dict | None, list]:
     """The object's saved cut planes when they apply, and what to say about them.
     Planes are the object's own choice: they win over the global mode, but not
@@ -1648,11 +1977,23 @@ def _planes_in_use(cfg, name, eff, directives) -> tuple[dict | None, list]:
     return saved, out
 
 
+def _own_flow(layers, get) -> dict:
+    """Orca's flow ratios set for this object alone: setting -> value (the others follow the print's, which can change
+    without a new slice)."""
+    try:
+        own = main_region(layers).region().config_value
+        mine = {key: own(key) for key in FLOW_SETTINGS}
+    except Exception:
+        return {}
+    return {k: v for k, v in mine.items() if v is not None and str(v).strip() and str(v).strip() != str(get(k)).strip()}
+
+
 def object_transform(st: ObjectState, z_offset: float) -> ObjectTransform:
     """What the G-code rewrite does with this object."""
     zs = st.raft + z_offset
     t = ObjectTransform(name=st.name, z_shift=zs, first_layer_bbox=st.first_layer_bbox, first_layer_z=st.first_layer_z,
-                        world_xy=list(st.world_xy), seq=st.seq, z_top=st.top + zs if st.top > 0 else None)
+                        world_xy=list(st.world_xy), seq=st.seq, instance_ids=st.instance_ids,
+                        z_top=st.top + zs if st.top > 0 else None)
     fld = st.layer_field
     if fld is not None:
         t.z_of = lambda x, y, zg: fld.z_of(x, y, np.asarray(zg, dtype=float) - zs) + zs
@@ -1758,25 +2099,44 @@ def _region_snapshot(layers) -> list | None:
     return snap if len(used) > 1 else None
 
 
-def skin_under_shells(layers, cuts: dict, n: int, k: int, bottom: int = 3) -> int:
+def skin_under_shells(layers, cuts: dict, n: int, k: int, bottom: int = 3, walls: float = 0.0) -> int:
     """Re-type the infill surfaces of the layers cut back under curved shells (``cuts``: layer index ->
     area removed) so the ``n`` shells are the top of a ``k``-layer top skin. Where the first cut above a
     point is j layers up (the layers between all solid there): j <= keep (= max(k - n, 1)) stays solid (a
     top surface becomes solid infill; at j == keep, over the sparse infill, a bridge); keep < j <= 2k
     becomes sparse infill: Orca made it solid only for the cut (its top skin, deeper on slopes for the
-    skin's thickness across the surface). Bottom surfaces and the ``bottom`` solid layers over them are
-    never touched, nor the floor of a pocket (no material between it and the cut). Returns how many
-    surfaces changed."""
+    skin's thickness across the surface). Under the walls of the layer above, where it is cut back (``walls`` mm
+    wide), Orca's solid stays too: on a shallow top they stand further in than the skin reaches, and printed over
+    the sparse infill (R136). Bottom surfaces and the ``bottom`` solid layers over them are never touched, nor the
+    floor of a pocket (no material between it and the cut). Returns how many surfaces changed."""
     ST = orca.host.SurfaceType
     keep = max(int(k) - int(n), 1)
     if n <= 0 or not cuts:
         return 0
     reach = 2 * max(int(k), keep)
     geo: dict = {}
+    none = Polygon()
+
+    # the outlines share most of their edges (each cut is a layer's edge): on a 0.1 micron grid, and without the
+    # lines such edges leave in the results, this takes under half the time (R137)
+    def fine(g):
+        return none if g.is_empty else as_multipolygon(shapely.set_precision(g, 1e-4))
+
+    def both(a, b):
+        return none if a.is_empty or b.is_empty else as_multipolygon(shapely.intersection(a, b, grid_size=1e-4))
+
+    def less(a, b):
+        return a if a.is_empty or b.is_empty else as_multipolygon(shapely.difference(a, b, grid_size=1e-4))
+
+    def one(gs):
+        gs = [g for g in gs if not g.is_empty]
+        return none if not gs else gs[0] if len(gs) == 1 else as_multipolygon(shapely.union_all(gs, grid_size=1e-4))
+
+    cuts = {i: fine(c) for i, c in cuts.items() if c is not None}
 
     def G(i):
         if i not in geo:
-            geo[i] = _layer_geometry(layers[i]) if 0 <= i < len(layers) else Polygon()
+            geo[i] = fine(_layer_geometry(layers[i])) if 0 <= i < len(layers) else none
         return geo[i]
 
     solid_types = (ST.stTop, ST.stInternalSolid, ST.stInternalBridge)
@@ -1791,19 +2151,27 @@ def skin_under_shells(layers, cuts: dict, n: int, k: int, bottom: int = 3) -> in
                 break
             c = cuts.get(L + j)
             if c is not None and not c.is_empty:
-                a = c if cont is None else c.intersection(cont)
+                a = c if cont is None else both(c, cont)
                 if not a.is_empty:
                     zones[j] = a
-            cont = G(L + j) if cont is None else cont.intersection(G(L + j))
+            cont = G(L + j) if cont is None else both(cont, G(L + j))
             if cont.is_empty:
                 break
         if not zones:
             continue
         here = G(L)
-        floor = shapely.union_all([here.difference(G(L - i)) for i in range(1, bottom + 1)])  # bottom skin
-        solid = shapely.union_all([a for j, a in zones.items() if j <= keep]).difference(floor)
-        sparse = shapely.union_all([a for j, a in zones.items() if j > keep]).difference(floor)
-        bridge = zones[keep].difference(floor) if keep in zones and any(j > keep for j in zones) else None
+        under = G(L - 1) if bottom > 0 else here
+        for i in range(2, bottom + 1):
+            under = both(under, G(L - i))
+        floor = less(here, under) if not under.is_empty else here  # bottom skin
+        solid = less(one([a for j, a in zones.items() if j <= keep]), floor)
+        sparse = less(one([a for j, a in zones.items() if j > keep]), floor)
+        bridge = less(zones[keep], floor) if keep in zones and any(j > keep for j in zones) else None
+        if walls > 0 and not sparse.is_empty and 1 in zones:
+            on = both(zones[1].buffer(walls), sparse)
+            sparse = less(sparse, on)
+            if keep == 1:  # one area with the bridge beside it, so its lines run across both
+                bridge = on if bridge is None else one([bridge, on])
         for region in layer.regions():
             fs = region.fill_surfaces
             surfs = list(fs.surfaces)
@@ -1812,23 +2180,24 @@ def skin_under_shells(layers, cuts: dict, n: int, k: int, bottom: int = 3) -> in
             plan, touched = [], False
             for s in surfs:
                 t = s.surface_type
-                geom = expolygon_to_shapely(s.expolygon)
-                pieces = []
+                pieces, geom = [], none
                 if t in solid_types:
+                    geom = fine(expolygon_to_shapely(s.expolygon))
                     for zone, new_t in ((sparse, ST.stInternal), (bridge, ST.stInternalBridge),
                                         (solid, ST.stInternalSolid)):
                         if zone is None or zone.is_empty or geom.is_empty or new_t == t:
                             continue
                         if new_t == ST.stInternalSolid and t != ST.stTop:
                             continue  # solid and bridge stay as Orca made them
-                        part = geom.intersection(zone)
+                        part = both(geom, zone)
                         if part.area > 1e-4:
                             pieces.append((new_t, part))
-                            geom = geom.difference(zone)
+                            geom = less(geom, zone)
                 if pieces:
                     touched = True
                     changed += 1
-                    pieces.append((t, geom))
+                    # what is left, less the slivers under 0.01 mm wide the rounding makes along the zones' edges
+                    pieces.append((t, MultiPolygon([p for p in as_multipolygon(geom).geoms if p.area > 0.005 * p.length])))
                 else:
                     pieces = [(t, None)]
                 plan.append((s, pieces))
@@ -1975,6 +2344,17 @@ def _first_layer_bbox(layer):
     return (float(lo[0] * sc), float(lo[1] * sc), float(hi[0] * sc), float(hi[1] * sc))
 
 
+def _layer_boxes(layers) -> dict:
+    """print z -> extrusion box of a few layers over the first (plates.py tells parts of one name apart by them)."""
+    top = next((i for i in range(len(layers) - 1, -1, -1) if _first_layer_bbox(layers[i]) is not None), -1)
+    out = {}
+    for i in plates.sample_layers(top + 1):
+        b = _first_layer_bbox(layers[i])
+        if b is not None:
+            out[round(float(layers[i].print_z), 4)] = b
+    return out
+
+
 def _model_id(mo) -> str | None:
     try:
         return str(mo.id())
@@ -1991,18 +2371,111 @@ def _plate_models(ctx) -> tuple[frozenset, frozenset] | None:
         return None
 
 
-def _forget_earlier(mo, key: str, plate: tuple | None = None) -> None:
+def _touch_plate(ctx) -> None:
+    """Which plate each part sliced so far is on now (Orca slices again only what changed on it)."""
+    plate = _plate_models(ctx)
+    if plate is None:
+        return
+    for k, s in list(REGISTRY.items()):
+        if k.rsplit("#", 1)[-1] in plate[1]:
+            s.plate_models, s.plate_ids, s.plate_seq = plate[0], plate[1], SEQ[0]
+
+
+def _project_models(ctx) -> frozenset | None:
+    """The model object ids of the whole project, every plate's (Orca hands each plate's print all of it); None when
+    unknown."""
+    try:
+        return frozenset(i for i in map(_model_id, ctx.print.model().objects()) if i is not None) or None
+    except Exception:
+        return None
+
+
+def _forget_earlier(mo, key: str, plate: tuple | None = None, project: frozenset | None = None) -> None:
     """Drop what an earlier slice of this plate left for this object (Orca
-    rebuilds a PrintObject with a new id when the plate changes). Kept: other
-    objects of this print with the same name, and states of other plates."""
+    rebuilds a PrintObject with a new id when the plate changes), and what a
+    part of its name that is no longer in the project left: deleted and
+    imported again, the new part was sliced one way and exported the old
+    one's (R128). Kept: other objects of this print with the same name, and
+    states of other plates."""
     mid = _model_id(mo)
     for k, s in list(REGISTRY.items()):
         if k == key or not (s.name == mo.name or (mid is not None and s.model_id == mid)):
             continue
         if plate is not None and k.rsplit("#", 1)[-1] in plate[1]:
             continue
-        if plate is None or s.plate_models is None or s.plate_models == plate[0]:
+        if (plate is None or s.plate_models is None or s.plate_models == plate[0]
+                or (project is not None and s.model_id is not None and s.model_id not in project)):
             del REGISTRY[k]
+
+
+def _share_copies(ctx, cfg: dict) -> None:
+    """Orca slices identical parts once: a pasted copy gets the first part's layers and the plugin's object steps
+    never run for it, so nobody told the export how to print it (R148: its bent layers' outlines printed flat). Here,
+    where every part of the plate is ready, such a part takes over what was planned for the one it shares layers with.
+    Where the parts stand is read again too: moving one doesn't slice it again. ``cfg``: the settings, to say so when
+    such a part was to print differently (nothing the plugin does can make Orca slice it on its own)."""
+    try:
+        objs = [(o, str(o.id()), o.model_object()) for o in ctx.print.objects()]
+    except Exception:
+        return
+    own = {k.rsplit("#", 1)[-1]: s for k, s in REGISTRY.items() if not s.copy_of}
+    sliced = [(o, own[i]) for o, i, _mo in objs if i in own]
+    for obj, oid, mo in objs:
+        st = own.get(oid)
+        if st is None:
+            twin = next((s for o, s in sliced if _same_layers(o, obj)), None)
+            if twin is None:
+                continue  # the plugin didn't see this one sliced: flat, as Orca has it
+            for k in [k for k in REGISTRY if k.rsplit("#", 1)[-1] == oid]:
+                del REGISTRY[k]
+            key = f"{mo.name}#{oid}"
+            st = REGISTRY[key] = replace(twin, key=key, name=mo.name, model_id=_model_id(mo), copy_of=twin.key,
+                                         warnings=list(twin.warnings))
+            _say_shared(ctx, cfg, mo, st, twin)
+        st.instance_ids = plates.instance_ids(mo)
+        if st.mode == "off":  # placed only where a part of its name is there too (it costs a look at the mesh)
+            if sum(1 for _o, _i, m in objs if m.name == mo.name) < 2:
+                continue
+            try:
+                st.shift = tuple(float(v) for v in object_mesh(obj)[2])
+            except Exception:
+                continue
+        st.world_xy = _world_xy(mo, st.shift) or st.world_xy
+    _touch_plate(ctx)
+
+
+def _say_shared(ctx, cfg: dict, mo, st: ObjectState, twin: ObjectState) -> None:
+    try:
+        parts = _parts(ctx, mo)
+        text = ownership.titles(parts)
+        name, other = text.get(int(mo.id()), mo.name), text.get(int(twin.model_id or 0), twin.name)
+        _note_seen(ctx, mo, name, SEEN.get(twin.model_id, {}).get("planes", 0))
+        mine, _earlier = ownership.mine(cfg, mo.name, int(mo.id()), parts, cutplanes.saved_objects(cfg.get("cut_planes")))
+        eff, _d, _n, made_with = _wanted(mine, mo)
+    except Exception:
+        return
+    if made_with == twin.made_with or not twin.made_with:
+        return
+    note = (f"{name} is set to {eff['mode'].replace('_', ' ')} with settings of its own, but it is an exact copy of {other}, and Orca slices "
+            f"exact copies once: it prints as {other} ({st.mode.replace('_', ' ')}). To print it its own way, turn it a little in "
+            "Orca (select it, R, 0.1 deg about Z) and slice again")
+    st.warnings.append(note)
+    if _SHOWN.get(name) != note:
+        _SHOWN[name] = note
+        notify("Non-planar: " + note)
+
+
+def _same_layers(a, b) -> bool:
+    """Whether Orca gave print object ``b`` the layers it sliced for ``a``."""
+    try:
+        la, lb = a.layers(), b.layers()
+        if len(la) != len(lb) or not la or not np.array_equal(np.asarray(a.trafo()), np.asarray(b.trafo())):
+            return False
+        if la[0] is lb[0] and la[-1] is lb[-1]:
+            return True
+        return _first_layer_bbox(la[0]) == _first_layer_bbox(lb[0]) and _layer_boxes(la) == _layer_boxes(lb)
+    except Exception:
+        return False
 
 
 def _world_xy(mo, shift) -> list:

@@ -65,10 +65,19 @@ def _clip_path(rw, k: int, o, a: Ann, travel: bool = False):
     return (area, seg, off, P) if seg.length > 1e-9 else None
 
 
+def _cuts(seg, area) -> list[tuple[float, float]]:
+    """The stretches of ``seg`` inside ``area``, as distances along it. None where it only touches the edge."""
+    inter, cuts = seg.intersection(area), []
+    for g in getattr(inter, "geoms", [inter]):
+        if isinstance(g, shapely.LineString) and g.length > 1e-6:
+            cuts.append(tuple(sorted((seg.project(shapely.Point(g.coords[0])), seg.project(shapely.Point(g.coords[-1]))))))
+    return cuts
+
+
 def clip_state(rw, k: int, o, a: Ann) -> str | None:
-    """Move ``k`` (an extrusion or a travel) where its layer is left out: "whole", "part" (an extrusion only) or
-    None. While the nozzle waits after left-out moves it stays there: one travel later, to where Orca prints
-    again."""
+    """Move ``k`` (an extrusion or a travel) where its layer is left out: "whole", "part" (an extrusion only, which
+    :func:`clip` then splits) or None. While the nozzle waits after left-out moves it stays there: one travel later,
+    to where Orca prints again."""
     got = _clip_path(rw, k, o, a, travel=True)
     if got is None:
         return None
@@ -76,7 +85,9 @@ def clip_state(rw, k: int, o, a: Ann) -> str | None:
     shapely.prepare(area)
     if area.contains(seg):
         return "whole"
-    return "part" if rw.mv.de[k] > 0 and area.intersects(seg) else None
+    # a line that only touches the edge is printed whole: "part" would leave its travel to clip, which has nothing to
+    # leave out there, and the nozzle printed on from where it waited (R141)
+    return "part" if rw.mv.de[k] > 0 and area.intersects(seg) and _cuts(seg, area) else None
 
 
 def clip(rw, k: int, o, a: Ann) -> list[str] | None:
@@ -96,11 +107,7 @@ def clip(rw, k: int, o, a: Ann) -> list[str] | None:
         out = rw._skip(k, de, "moves_clipped")
         rw.clip_wait = rw.skip_from
         return out
-    cuts = []
-    inter = seg.intersection(area)
-    for g in getattr(inter, "geoms", [inter]):
-        if isinstance(g, shapely.LineString) and g.length > 1e-6:
-            cuts.append(tuple(sorted((seg.project(shapely.Point(g.coords[0])), seg.project(shapely.Point(g.coords[-1]))))))
+    cuts = _cuts(seg, area)
     if not cuts:
         return None
     L = seg.length
@@ -207,9 +214,11 @@ def waves(rw, k: int, o, a: Ann) -> list[str] | None:
         out.append(rw._zmove(z0))
     cur, feed = z0, w.get("F")
     for a_i, b_i in zip(keep[:-1], keep[1:]):
-        e_word = st.emit_e(float(des[a_i:b_i].sum()), float((de * share)[a_i:b_i].sum()))
+        e_mm = float(des[a_i:b_i].sum())
+        e_word = st.emit_e(e_mm, float((de * share)[a_i:b_i].sum()))
         cur = hold(cur, float(z[b_i]), s.z_hold)
-        out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, e_word, feed if a_i == keep[0] else None))
+        f = rw.flow_feed(e_mm, math.hypot(float(seg_xy[a_i:b_i].sum()), float(z[b_i] - z[a_i])), feed if a_i == keep[0] else None)
+        out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, e_word, f))
     st.real_z = cur if abs(cur - tgt[2]) > 1e-6 else None
     st.moved(tgt)
     rw.raised.add(pts[:, 0], pts[:, 1], z)
@@ -265,9 +274,9 @@ def bridges(rw, k: int, o, a: Ann) -> list[str] | None:
         return None
     h = max(a.height, 1e-3)
     fac = np.minimum((h + depth) / h, 2.0)
-    part = de / (n - 1)
+    part, step = de / (n - 1), math.hypot(p1[0] - p0[0], p1[1] - p0[1]) / (n - 1)
     out = [rebuild("G1", xs[i] + off[0], ys[i] + off[1], None, st.emit_e(float(part * fac[i - 1]), float(part)),
-                   feed if i == 1 else None) for i in range(1, n)]
+                   rw.flow_feed(float(part * fac[i - 1]), step, feed if i == 1 else None)) for i in range(1, n)]
     st.moved(tgt)
     rw.bump("bridge_fill_moves")
     return out
@@ -335,7 +344,9 @@ def curved_interface(rw, k: int, o, a: Ann) -> list[str] | None:
             out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, None if st.relative_e else st.emit_e(0.0, orca), None))
             f_next = feed
             continue
-        out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, st.emit_e(float(des[a_i:b_i].sum()), orca), f_next))
+        e_mm = float(des[a_i:b_i].sum())
+        f = rw.flow_feed(e_mm, math.hypot(float(seg_xy[a_i:b_i].sum()), float(z[b_i] - z[a_i])), f_next)
+        out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, st.emit_e(e_mm, orca), f))
         f_next = None
     if retracted:
         out.append(rw._unretract())
@@ -584,9 +595,11 @@ def helical(rw, k: int, o, a: Ann) -> list[str] | None:
         out.append(rw._zmove(float(z[0])))
     cur, feed = float(z[0]), w.get("F")
     for a_i, b_i in zip(keep[:-1], keep[1:]):
-        e_word = st.emit_e(float(des[a_i:b_i].sum()), float((de * share)[a_i:b_i].sum()))
+        e_mm = float(des[a_i:b_i].sum())
+        e_word = st.emit_e(e_mm, float((de * share)[a_i:b_i].sum()))
         cur = float(z[b_i])  # no holding: the rise is the point
-        out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, e_word, feed if a_i == keep[0] else None))
+        f = rw.flow_feed(e_mm, math.hypot(float(seg_xy[a_i:b_i].sum()), float(z[b_i] - z[a_i])), feed if a_i == keep[0] else None)
+        out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], cur, e_word, f))
     st.real_z = cur if abs(cur - tgt[2]) > 1e-6 else None
     st.moved(tgt)
     rw.raised.add(pts[:, 0], pts[:, 1], z)

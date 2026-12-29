@@ -26,10 +26,10 @@ import shapely
 import shapely.affinity
 
 from ..notify import trace
-from . import above, extras, floor, guard, orca_zaa, supports, tip
+from . import above, extras, floor, flush, guard, orca_zaa, supports, tip
 from .match import first_layer_boxes, match_labels, place
 from .motion import RaisedMap, State, bead_ratio, drop_idle_primes, hold, simplify
-from .scan import (Ann, NUM, annotate, cumlen, fmt, is_stop, move_points, moves_points, parse_words, per_point,
+from .scan import (Ann, NUM, RESUMED, annotate, cumlen, fmt, is_stop, move_points, moves_points, parse_words, per_point,
                    rebuild, scan_moves, strip_z)
 from .settings import MachineSettings, ObjectTransform
 from .toolchanger import ToolChanges
@@ -69,7 +69,11 @@ class GcodeRewriter:
     #: lowest nozzle height written, above the bed (plus the printer's z offset)
     BED_FLOOR = 0.05
 
-    def __init__(self, settings: MachineSettings, objects: list[ObjectTransform]):
+    def __init__(self, settings: MachineSettings, objects: list[ObjectTransform], flat: list[ObjectTransform] = (),
+                 label_ids: dict | None = None):
+        """``flat``: parts left as Orca sliced them that share a name with one of ``objects``; ``label_ids``: each
+        label's instance ids, where the file has them (both only to tell parts of one name apart)."""
+        self.flat, self.label_ids = list(flat), label_ids or {}
         self.s = settings
         self.transforms = list(objects)
         self.by_name: dict[str, list[ObjectTransform]] = {}
@@ -100,11 +104,12 @@ class GcodeRewriter:
         self.mv = scan_moves(lines, self.s.relative_e)
         self.k_of_line = self.mv.at_line()
         labels = first_layer_boxes(self.mv, self.ann, set(self.by_name))
-        self.label_tf = match_labels(labels, self.by_name)
+        self.label_tf = match_labels(labels, self.by_name, self.label_ids, self.flat)
         self.warnings += place(labels, self.label_tf)
 
     def rewrite(self, text: str) -> str:
-        self.calibrate(text.splitlines())
+        if not hasattr(self, "mv"):
+            self.calibrate(text.splitlines())
         mv = self.mv
         self.zaa_flow = orca_zaa.level(self)  # Orca's Z contouring: back on the layer where the plugin bends it
         n_slow = above.slow(self)  # the paths over printed arcs or waves: slower (R98)
@@ -118,6 +123,8 @@ class GcodeRewriter:
         self._collect_changes()
         self._fan = None
         self._fan_now = None  # the part fan line in force in the output (Orca's or the plugin's; None: none yet)
+        self._acc: tuple | None = None  # Orca's last line that sets the printing acceleration, and its value
+        self._acc_now: float | None = None  # the one in force in the output (None: not known)
         self.tower_top = -math.inf  # the prime tower's top, as printed so far
         self.floor = self._floor_map()
         self.pre = self._map_moves()
@@ -162,12 +169,12 @@ class GcodeRewriter:
                 self._changes[key] = (self.lines[a:b + 1], self._tower_purge(b + 1))
                 self._tower_src[key] = self._tower_section(a, b + 1)
 
-    def _change_spans(self, lines: list[str], window: int, blanks: bool, own: str | None = None) -> list:
-        """The filament changes (M620 S<n>A ... M621 S<n>A) after the first object: (first line, last line,
+    def _change_spans(self, lines: list[str], window: int, blanks: bool, own: str | None = None, start: int | None = None) -> list:
+        """The filament changes (M620 S<n>A ... M621 S<n>A) after the first object (or line ``start``): (first line, last line,
         filament changed to, the plugin's own: ``own`` on one of the 3 lines before it). Each starts with
         the M1007/G392 lines before it and ends past the G392/M1007 (and blank, with ``blanks``) lines after
         its M621 and, unless the plugin's, with what its template goes on with (the H2S's AMS checks)."""
-        first = next((i for i, ln in enumerate(lines) if ln.startswith("; printing object")), len(lines))
+        first = start if start is not None else next((i for i, ln in enumerate(lines) if ln.startswith("; printing object")), len(lines))
         spans, i = [], first
         while i < len(lines):
             m = self._CHANGE_OPEN.match(lines[i].strip())
@@ -337,67 +344,14 @@ class GcodeRewriter:
                     tot += float(ev.group(1))
         return tot
 
-    FLUSH_MARGIN = 0.2  # the plugin's changes purge this much more than Orca's chute and tower together
-    FLUSH_MIN = 30.0  # mm of filament, at least
-    FLUSH_CHUNK = 45.0  # mm: longer purges in parts with a wipe between (as Orca's A1 change does)
-
-    @staticmethod
-    def _chute_flush(src: list[str]) -> float:
-        """How much Orca's change ``src`` purges into the chute (its FLUSH sections)."""
-        present, inside = 0.0, False
-        for ln in src:
-            t = ln.strip()
-            if t.startswith("; FLUSH_START"):
-                inside = True
-            elif t.startswith("; FLUSH_END"):
-                inside = False
-            elif inside and t.startswith("G1"):
-                ev = re.search(r"\bE\s*([-+]?\d*\.?\d+)", t.split(";", 1)[0])
-                if ev and float(ev.group(1)) > 0:
-                    present += float(ev.group(1))
-        return present
+    FLUSH_MIN = 30.0  # mm of filament the plugin's changes purge, at least
 
     def _with_purge(self, src: list[str], tower: float) -> tuple[list[str], float]:
         """``src`` (Orca's change) purging everything into the chute: Orca purges part of it, or all,
-        on its prime tower after the change, and the plugin's own changes have no tower. The rest (and
-        a margin) is added where Orca's change purges (before its M629), at its flush temperature and
-        speed; returns the change and how much it adds (mm of filament)."""
-        present = self._chute_flush(src)
-        total = max((present + tower) * (1.0 + self.FLUSH_MARGIN), self.FLUSH_MIN)
-        extra = total - present
-        if extra <= 0.05:
-            return list(src), 0.0
-        feed, temp = 300.0, None
-        for ln in src:
-            m = re.match(r"^M620\.10\s+A1\b(.*)", ln.strip(), re.I)
-            if m:
-                fm, tm = re.search(r"\bF([\d.]+)", m.group(1)), re.search(r"\bT(\d+)", m.group(1))
-                feed = float(fm.group(1)) if fm else feed
-                temp = int(tm.group(1)) if tm else None
-        at = next((i for i in range(len(src) - 1, -1, -1) if re.match(r"^M629\s*(?:;|$)", src[i].strip())), None)
-        if at is None:
-            at = next((i for i, ln in enumerate(src) if re.match(r"^M621\s+S", ln.strip())), len(src))
-        wipe = ["M400", "M106 P1 S178", "M400 S3"] + ["G1 X-38.2 F18000", "G1 X-48.2 F3000"] * 3 + ["M400", "M106 P1 S60"]
-        add = [f"; non-planar: purge into the chute ({fmt(extra, 1)} mm more than Orca's change here: Orca purges "
-               f"the rest on its prime tower, and the plugin's own changes have none)", "M400"]
-        if temp is not None and present <= 0:
-            add.append(f"M109 S{temp}")
-        add.append("M106 P1 S60")
-        left, first = extra, True
-        while left > 0.05:
-            c = min(left, self.FLUSH_CHUNK)
-            if present > 0 or not first:
-                add += wipe
-            add.append("; FLUSH_START")
-            for _ in range(5):
-                add += [f"G1 E{fmt(c * 0.18, 4)} F{fmt(feed, 3)}", f"G1 E{fmt(c * 0.02, 4)} F50"]
-            add += ["; FLUSH_END", "G1 E-2 F1800", "G1 E2 F300", "M400"]
-            left -= c
-            first = False
-        out = src[:at] + add + src[at:]
-        out = [re.sub(r"(\bL)[\d.]+", lambda q: q.group(1) + fmt(total, 4), ln, count=1)
-               if re.match(r"^M620\.10\s+A1\b", ln.strip(), re.I) else ln for ln in out]
-        return out, extra
+        on its prime tower after the change, and the plugin's own changes have no tower. Returns the
+        change and how much it adds (mm of filament)."""
+        total = max((flush.flushed(src) + tower) * (1.0 + flush.MARGIN), self.FLUSH_MIN)
+        return flush.more(src, total, "Orca purges the rest on its prime tower, and the plugin's own changes have none")
 
     def _change(self, to_tool, from_tool, tower_z=None):
         """A copy of Orca's change from ``from_tool`` to ``to_tool`` (its lifts at least 3 mm over
@@ -732,6 +686,10 @@ class GcodeRewriter:
                                 out.append("; " + raw.lstrip("; ") + " ; non-planar: Orca's fan, held over the overhang")
                                 continue
                             self._fan_now = code
+                    elif head in ("M204", "SET_VELOCITY_LIMIT") and self.cond_depth == 0:
+                        m = self._ACC.match(code)
+                        if m:
+                            self._acc, self._acc_now = (code, float(m.group(2))), float(m.group(2))
                     if head == "M622" and re.match(r"M622\s+J", code, re.I):
                         if self.cond_depth == 0:  # the printer may skip what follows (timelapse off...)
                             self.cond_from = (st.x, st.y, st.cmd_z, st.real_z)
@@ -991,6 +949,32 @@ class GcodeRewriter:
                 step[0], step[1] = min(step[0] + 1, 9999), float(z[0])
             self.printed.append((layer + 1e-4 * step[0], x, np.asarray(y, dtype=float).ravel(), z, support))
 
+    #: what sets the printing acceleration: M204 S (Bambu, Klipper), M204 P (Marlin 2; its T is the travels'), Klipper's own
+    _ACC = re.compile(r"^(M204\b[^;]*?\b[SP]\s*|SET_VELOCITY_LIMIT\b[^;]*?\bACCEL\s*=\s*)(\d+\.?\d*)", re.I)
+
+    def _accelerate(self, role: str | None) -> list[str]:
+        """The line that sets Orca's acceleration for a ``role`` line of the plugin's own (R134), written as Orca writes
+        it; never more than Orca has set here. None: Orca's own again. Nothing when it is that already."""
+        if self._acc is None:
+            return []
+        code, orca = self._acc
+        s = self.s
+        want = min(s.accel.get(role, s.accel.get("", 0.0)) or orca, orca) if role is not None else orca
+        if self._acc_now is not None and abs(want - self._acc_now) < 0.5:
+            return []
+        self._acc_now = want
+        m = self._ACC.match(code)
+        code = code[:m.start(2)] + fmt(want, 0) + code[m.end(2):]
+        if want != orca:  # Klipper's braking limit goes with it
+            code = re.sub(r"(ACCEL_TO_DECEL\s*=\s*)(\d+\.?\d*)",
+                          lambda q: q.group(1) + fmt(float(q.group(2)) * want / max(orca, 1e-9), 0), code, flags=re.I)
+        return [code + (" ; non-planar: as Orca prints such lines" if role is not None else " ; non-planar: Orca's acceleration again")]
+
+    def _accel_lost(self, lines: list[str]) -> None:
+        """A copied filament change went out: the acceleration it leaves is its own."""
+        if any(self._ACC.match(ln) for ln in lines):
+            self._acc_now = None
+
     def _emit(self, out: list[str], lines: list[str], fix: bool = True, track: bool = True,
               original: str | None = None) -> None:
         """Append ``lines``. Orca writes a path's speed once; after a line we
@@ -1022,6 +1006,20 @@ class GcodeRewriter:
                         self.max_z_written = max(self.max_z_written, zv)
                         self.min_z_written = min(self.min_z_written, zv)
             out.append(ln)
+
+    def flow_feed(self, e_mm: float, length: float, given: float | None = None) -> float | None:
+        """The speed (mm/min) of a line standing for one of Orca's with ``e_mm`` of filament over ``length`` mm: thicker
+        than Orca sliced it, it carries more plastic per mm at Orca's speed, so over the filament's volumetric limit it
+        slows, in 5 % steps of Orca's speed. ``given`` when it needn't (:meth:`_emit` gives the lines after it Orca's
+        speed back)."""
+        s, f = self.s, self.want_f
+        if s.max_volumetric <= 0 or not f or e_mm <= 0 or length <= 0:
+            return given
+        cap = s.max_volumetric * 60.0 * length / (e_mm * s.filament_area)
+        if cap >= 0.97 * f:
+            return given
+        self.bump("flow_limited_moves")
+        return max(math.floor(cap / (0.05 * f)) * 0.05 * f, min(300.0, f))
 
     def _zmove(self, z: float, note: str = "") -> str:
         self.z_unknown = False
@@ -1204,11 +1202,12 @@ class GcodeRewriter:
         return self._retracted_travel([self._zmove(safe, "over curved bottom"), strip_z(line), self._zmove(tgt[2])], run)
 
     # ============================================================ field moves
-    def _next_start_z(self, o: ObjectTransform) -> float | None:
+    def _next_start_z(self, o: ObjectTransform, at: tuple | None = None) -> float | None:
         """Real height where the next extrusion starts, when it is the same
-        object's, not support, and primed right where the nozzle is."""
+        object's, not support, and primed right where the nozzle is (or will be: ``at``)."""
         if self.skip_from is not None:  # the nozzle isn't where Orca thinks: it travels there first
             return None
+        x, y = (self.st.x, self.st.y) if at is None else at
         j = bisect.bisect_right(self.extrusions, self.k)
         if j >= len(self.extrusions):
             return None
@@ -1217,7 +1216,7 @@ class GcodeRewriter:
         m = self.pre.get(kk)
         if self.tf(a.obj) is not o or a.support or m is None:
             return None
-        if math.hypot(float(m.pts[0, 0]) - self.st.x, float(m.pts[0, 1]) - self.st.y) > 0.05:
+        if math.hypot(float(m.pts[0, 0]) - x, float(m.pts[0, 1]) - y) > 0.05:
             return None
         return float(m.z[0])
 
@@ -1299,7 +1298,7 @@ class GcodeRewriter:
             safe = max(safe, need + s.travel_lift)
         out = [self._zmove(safe)] if safe > cur + 1e-6 else []
         st.real_z = safe if st.real_z is not None or safe > st.cmd_z + 1e-6 else None
-        out.append(rebuild("G1", tx, ty, feed=s.travel_speed * 60.0))
+        out.append(rebuild("G1", tx, ty, feed=s.travel_speed * 60.0) + RESUMED)
         self.bump("support_travels_skipped")
         return self._retracted_travel(out, math.hypot(tx - sk[0], ty - sk[1])) + self._release_prime()
 
@@ -1517,16 +1516,8 @@ class GcodeRewriter:
                 e_mm = float(des[a_i:b_i].sum())
                 e_word = st.emit_e(e_mm, float(orca_des[a_i:b_i].sum()))
                 curz = hold(curz, float(z[b_i]), s.z_hold)
-                feed_k = feed if first else None
-                if s.max_volumetric > 0 and self.want_f and e_mm > 0:
-                    # thicker than Orca sliced it: more plastic per mm at Orca's speed; keep the
-                    # filament's volumetric limit, in 5 % steps of Orca's speed
-                    L3 = math.hypot(float(seg_xy[a_i:b_i].sum()), float(z[b_i] - z[a_i]))
-                    cap = s.max_volumetric * 60.0 * L3 / (e_mm * s.filament_area)
-                    if cap < 0.97 * self.want_f:
-                        step = 0.05 * self.want_f
-                        feed_k = max(math.floor(cap / step) * step, 300.0)
-                        self.bump("flow_limited_moves")
+                feed_k = self.flow_feed(e_mm, math.hypot(float(seg_xy[a_i:b_i].sum()), float(z[b_i] - z[a_i])),
+                                        feed if first else None)
                 out.append(rebuild("G1", pts[b_i, 0], pts[b_i, 1], curz, e_word, feed_k))
             first = False
         st.real_z = z_safe if lifted else curz
@@ -1589,6 +1580,12 @@ class GcodeRewriter:
         if (s.skim_travels and not skipped and not st.retracted and run <= s.skim_max_len and o.layer_slope <= s.skim_max_slope
                 and abs(float(zc[-1]) - cur) <= s.skim_max_dz):
             sx, sy, sz = m.pts[:, 0], m.pts[:, 1], zc
+            land = self._next_start_z(o, (float(tgt[0]), float(tgt[1])))
+            if land is not None and land > float(sz[-1]) + 0.02:
+                # the next line starts higher: travels stay at the part's top (below_top), and its last tilted layers
+                # print up to a layer over it. Not down into the line just printed and up again (R132)
+                along = cumlen(m.pts)
+                sz = zc = np.maximum(sz, cur + (land - cur) * along / max(float(along[-1]), 1e-12))
             if (float(sz.min()) >= s.z_offset + self.BED_FLOOR
                     and (need is None or need <= max(float(np.max(sz)), cur) + tol)
                     and self.clear_underneath(sz, cur, o, under)):
@@ -1649,6 +1646,8 @@ class GcodeRewriter:
             if off is None:
                 self.warnings.append(f"object {o.name!r} copy {copy}: no placement found, curved tops skipped")
             else:
+                for sh in shells:  # (to Orca the shells under the visible one are solid infill)
+                    sh.flow = o.flow_ratio("Internal solid infill" if sh.role == "Top surface" and sh.index > 1 else sh.role)
                 self._insert_shells(out, shells, off, a.layer_z + self.s.z_offset, o.z_shift, a.layer, tool)
 
     def _insert_shells(self, out, shells, off, lz: float, z_shift: float, layer: int, tool) -> None:
@@ -1695,10 +1694,13 @@ class GcodeRewriter:
             if pulled <= 0 and (s.retract_length > 0):
                 out.append(self._retract())  # as Orca does before its own change
             self._emit(out, to[0], fix=False, track=False)
+            self._accel_lost(to[0])
             st.x, st.y, st.real_z = to[1]
             s.use_tool(t)
             self._emit(out, self._shells(group, off, lz, z_shift, layer, back=False, pulled=to[2]), fix=False)
             self._emit(out, back[0], fix=False, track=False)
+            self._accel_lost(back[0])
+            out += self._accelerate(None)
             st.x, st.y, st.real_z = back[1]
             s.use_tool(tool)
             pulled = back[2]
@@ -1787,8 +1789,11 @@ class GcodeRewriter:
                      f"; LAYER_HEIGHT: {fmt(shell.thickness)}"] if s.bbl_tags else
                     [f";TYPE:{shell.role}", f";WIDTH:{fmt(shell.width)}", f";HEIGHT:{fmt(shell.thickness)}"])
             speed = (shell.speed or (s.iron_speed if shell.role == "Ironing" else s.top_speed)) * 60.0
-            if s.max_volumetric > 0 and shell.mm3_per_mm > 0:  # the loaded filament's flow limit, as Orca's own moves
-                speed = min(speed, s.max_volumetric / shell.mm3_per_mm * 60.0)
+            if layer > 0:  # (the first layer goes at Orca's for it, as its other lines there)
+                out += self._accelerate("Internal solid infill" if shell.role == "Top surface" and shell.index > 1 else shell.role)
+            area = shell.mm3_per_mm * shell.flow
+            if s.max_volumetric > 0 and area > 0:  # the loaded filament's flow limit, as Orca's own moves
+                speed = min(speed, s.max_volumetric / area * 60.0)
             first_path = True
             for path in shell.paths:
                 p = path.points.copy()
@@ -1833,14 +1838,21 @@ class GcodeRewriter:
                 # shells are vertical offsets of a surface: volume per XY area, E follows the XY length
                 d = p[1:, :2] - p[:-1, :2]  # np.diff's numbers
                 seg = np.hypot(d[:, 0], d[:, 1])
-                des = shell.mm3_per_mm * seg * path.flow * s.flow_ratio / s.filament_area
+                des = area * seg * path.flow * s.flow_ratio / s.filament_area
                 keep = simplify(p, np.asarray(path.flow, dtype=float), tol=s.z_tolerance)
                 zw = cur_z if direct or not moved else float(p[0, 2])
                 pspeed = min(speed, path.speed * 60.0) if path.speed else speed  # (a short hanging line: slower)
+                now = None
                 for a_i, b_i in zip(keep[:-1], keep[1:]):
-                    zw = hold(zw, float(p[b_i, 2]), s.z_hold)
-                    out.append(rebuild("G1", p[b_i, 0], p[b_i, 1], zw, st.emit_e(float(des[a_i:b_i].sum()), 0.0),
-                                       pspeed if a_i == 0 else None))
+                    z_was, zw = zw, hold(zw, float(p[b_i, 2]), s.z_hold)
+                    e_mm, f = float(des[a_i:b_i].sum()), pspeed
+                    if s.max_volumetric > 0 and e_mm > 0:  # thicker here than the shell (over a step): slower, in 5 % steps
+                        L3 = math.hypot(float(seg[a_i:b_i].sum()), zw - z_was)
+                        cap = s.max_volumetric * 60.0 * L3 / (e_mm * s.filament_area)
+                        if cap < 0.97 * pspeed:
+                            f = max(math.floor(cap / (0.05 * pspeed)) * 0.05 * pspeed, min(300.0, pspeed))
+                    out.append(rebuild("G1", p[b_i, 0], p[b_i, 1], zw, st.emit_e(e_mm, 0.0), f if f != now else None))
+                    now = f
                 self.raised.add(p[:, 0], p[:, 1], p[:, 2])
                 self.record(layer, p[:, 0], p[:, 1], p[:, 2], shell.is_support,
                             flat=shell.is_support and float(p[:, 2].max() - p[:, 2].min()) < 1e-6)
@@ -1852,6 +1864,7 @@ class GcodeRewriter:
                 self.bump("overhangs_printed")
             elif not shell.is_support:
                 self.bump("shells_inserted")
+        out += self._accelerate(None)
         if pulled > 0:  # nothing printed: the filament as it was
             out.append(f"G1 {st.emit_e(pulled, 0.0)} F{fmt(s.deretract_speed * 60, 0)}")
         if not back:  # a filament change follows: up from here, it travels on its own

@@ -17,18 +17,23 @@ infill and the timelapse). This pass does to the G-code what Orca does in vase m
 - CoolingBuffer.cpp: a vase layer is one loop, so it is slowed to ``slow_down_layer_time`` (not below
   ``slow_down_min_speed``) and the part fan follows its layer time, as Orca would for that loop alone.
 
+One thing it does that Orca's doesn't: where the rim splits (a scalloped, crowned or notched top) the spiral ends,
+and every part of the rim goes on as a single wall in flat layers (vase_top.py).
+
 The bottom shells print as Orca sliced them. The pass runs on the plugin's finished G-code; the object must print
 alone in its spiral layers (one object, or Print sequence: By object), as with Orca's own vase mode.
 """
 
 from __future__ import annotations
 
+import bisect
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from . import vase_top
 from .scan import annotate, fmt, move_points, parse_words, scan_moves
 
 _WALL = ("outer wall", "overhang wall")
@@ -42,6 +47,7 @@ class VaseParams:
 
     name: str
     z_first: float  # G-code Z (a layer's top) of the first spiral layer
+    labels: set | None = None  # its labels in the file, (name, label id); None: every label of that name
     start_flow: float = 0.0  # spiral_starting_flow_ratio
     finish_flow: float = 0.0  # spiral_finishing_flow_ratio
     smooth: bool = False  # spiral_mode_smooth
@@ -58,6 +64,8 @@ class VaseParams:
     max_segment: float = 0.5  # arcs are written as lines this long at most (Orca's vase mode writes no arcs)
     fan_min_pwm: int = 0
     width: float = 0.0  # the wall's width, mm (0: Orca's outer wall width); wider walls grow inward
+    lift: float = 0.4  # mm, over the travels between the parts of a split rim
+    z_shift: float = 0.0  # G-code Z less the object's own (z offset), for the notes
     per: dict = field(default_factory=dict)  # key -> per-filament list
 
     def at(self, key: str, tool: int, default):
@@ -75,16 +83,19 @@ class _Loop:
     outer: np.ndarray  # (m,) True: outer wall (else overhang wall)
     first_line: int
     width: float
+    closed: bool = True  # an open line ends at its last corner (its last segment is not one)
 
 
 @dataclass
 class _Layer:
     layer: int  # Orca's layer number (0: the first)
     z: float  # its top, G-code Z
-    loop: _Loop
+    loop: _Loop | None  # the spiral's loop; None: above the rim's split, ``pieces`` print flat
     first_line: int  # first line of the object's first block in the layer
     change_line: int | None  # its layer change comment
     last_ext: int  # the object's last extrusion in the layer
+    at: int  # the line its wall is written at
+    pieces: list = field(default_factory=list)  # [_Loop]
 
 
 def _feeds(mv) -> np.ndarray:
@@ -98,23 +109,24 @@ def _feeds(mv) -> np.ndarray:
     return out
 
 
-def _closed_runs(ann, mv, ks):
-    """Runs of outer-wall extrusions (in order, no travel between) that close on themselves."""
+def _wall_runs(ann, mv, ks):
+    """Runs of outer-wall extrusions (in order, no travel between): [(moves, whether they close on themselves)]."""
     runs, cur = [], []
 
     def flush():
-        if len(cur) >= 2:
+        if cur:
             k0, k1 = cur[0], cur[-1]
             w = ann[int(mv.line[k0])].width
-            if math.hypot(mv.end[k1][0] - mv.start[k0][0], mv.end[k1][1] - mv.start[k0][1]) <= max(1.0, 2.5 * w):
-                runs.append(list(cur))
+            gap = math.hypot(mv.end[k1][0] - mv.start[k0][0], mv.end[k1][1] - mv.start[k0][1])
+            runs.append((list(cur), len(cur) >= 2 and gap <= max(1.0, 2.5 * w)))
         cur.clear()
 
     for k in ks:
         a = ann[int(mv.line[k])]
-        xy = abs(mv.end[k][0] - mv.start[k][0]) > 1e-9 or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9
-        if not xy and mv.de[k] >= 0:
-            continue  # a feed, Z-only or standing extrusion: no break in the loop
+        d = math.hypot(mv.end[k][0] - mv.start[k][0], mv.end[k][1] - mv.start[k][1])
+        xy = d > 1e-9
+        if mv.de[k] >= 0 and (not xy or (mv.de[k] == 0 and d < 0.05)):
+            continue  # a feed, Z-only or standing extrusion, or a step whose plastic rounds to nothing: no break
         if mv.de[k] > 0 and xy and a.feature.lower() in _WALL:
             cur.append(k)
         else:
@@ -349,7 +361,9 @@ class _Out:
 
 
 def _layers_of(lines, ann, mv, feeds, key, p: VaseParams):
-    """The object's spiral layers, or why there are none."""
+    """The object's spiral layers and, where its rim splits, the flat ones above them: (layers, the last extrusion
+    below them, what the notes tell: ``several`` bodies at the start, ``split`` (parts, Z of the layer), ``left`` (Z
+    from which outlines are left out))."""
     by_layer: dict[int, list[int]] = {}
     for k in range(len(mv.line)):
         a = ann[int(mv.line[k])]
@@ -359,7 +373,9 @@ def _layers_of(lines, ann, mv, feeds, key, p: VaseParams):
     ext = {L: [k for k in by_layer[L] if mv.de[k] > 0 and (abs(mv.end[k][0] - mv.start[k][0]) > 1e-9
                                                             or abs(mv.end[k][1] - mv.start[k][1]) > 1e-9)]
            for L in layers}
-    out, prev_last = [], None
+    out, prev_last, info = [], None, {}
+    below = main = None  # the layer below: all its outer-wall lines, and the loop printed
+    kd = None  # above a split: the layer below's printed lines and the ones left out
     for L in layers:
         if not ext[L]:
             continue
@@ -368,41 +384,93 @@ def _layers_of(lines, ann, mv, feeds, key, p: VaseParams):
         if z < p.z_first - 1e-4:
             prev_last = int(mv.line[ext[L][-1]])
             continue
-        runs = _closed_runs(ann, mv, by_layer[L])
-        if not runs:
+        runs = _wall_runs(ann, mv, by_layer[L])
+        if kd is None and not any(c for _, c in runs):
             break  # the spiral ends under a layer with no closed outline
-        loops = [_loop_of(r, ann, mv, feeds, p.max_segment) for r in runs]
-        loop = max(loops, key=lambda lp: abs(_area(lp.pts)))
-        if p.width > 0 and abs(p.width - loop.width) > 1e-6:
-            loop = _widen(loop, p.width, ann[loop.first_line].height or 0.2)
+        paths = vase_top.nest([vase_top.Path(_loop_of(r, ann, mv, feeds, p.max_segment), c) for r, c in runs])
+        if kd is None:
+            isl = [q for q in paths if q.poly is not None and q.depth % 2 == 0]
+            top = max(isl, key=lambda q: q.poly.area, default=None)
+            if top is None:
+                break
+            if main is None:
+                if len(isl) > 1 and top.poly.area < 0.6 * sum(q.poly.area for q in isl):
+                    return [], prev_last, {"several": len(isl)}
+            else:
+                on = max(isl, key=lambda q: q.poly.intersection(main.poly).area)
+                on = on if on.poly.intersects(main.poly) else None
+                parts = vase_top.split(below, main, paths, main.loop.width) if on is not None else 0
+                if parts is not None:  # the spiral ends under this layer
+                    info["split"] = (parts, z)
+                    kd = vase_top.surfaces([main], [q for q in below if q is not main])
+                else:
+                    top = on
+        if kd is None:
+            if any(q is not top and q.poly.area >= 1.0 for q in isl):
+                info.setdefault("left", z)
+            below, main = paths, top
+            loop, pieces, at = top.loop, [], top.loop.first_line
+            if p.width > 0 and abs(p.width - loop.width) > 1e-6:
+                loop = _widen(loop, p.width, ann[loop.first_line].height or 0.2)
+        else:
+            found, K, D, _, bare = vase_top.on_the_wall(paths, *kd, main.loop.width)
+            kd = (K, D)
+            if any(q.poly is not None and q.poly.area >= 1.0 for q in bare):
+                info.setdefault("left", z)
+            loop, pieces = None, [_piece(f, p, ann) for f in found]
+            at = min([lp.first_line for lp in pieces] or [int(mv.line[ext[L][0]])])
         first = min(int(mv.line[k]) for k in by_layer[L])
         while first > 0 and ann[first - 1].obj == key:
             first -= 1  # back to its label
         change = next((i for i in range(first, -1, -1) if ann[i].layer < L), None)
-        out.append(_Layer(L, z, loop, first, None if change is None else change + 1, int(mv.line[ext[L][-1]])))
-    return out, prev_last
+        out.append(_Layer(L, z, loop, first, None if change is None else change + 1, int(mv.line[ext[L][-1]]), at,
+                          pieces))
+    return out, prev_last, info
 
 
-def blocked(text_or_lines, name: str, z_first: float, relative_e: bool = True) -> str | None:
+def _piece(found, p: VaseParams, ann) -> _Loop:
+    """A line above the rim's split as a _Loop: Orca's whole loop, or the stretch of it on the wall below."""
+    path, pts, seg, closed = found
+    lp = path.loop
+    h = ann[lp.first_line].height or 0.2
+    wide = p.width > 0 and abs(p.width - lp.width) > 1e-6 and path.closed
+    if pts is None:
+        if not closed:
+            return replace(lp, closed=False)
+        return _widen(lp, p.width, h) if wide else lp
+    seg = np.r_[seg, seg[-1]]
+    e_mm, w = lp.e_mm[seg], lp.width
+    if wide:  # its outside stays, as in the spiral
+        d = 0.5 * (p.width - lp.width)
+        pts = vase_top.inset_line(pts, d if _area(lp.pts) > 0 else -d)
+        e_mm, w = e_mm * _bead(p.width, h) / max(_bead(lp.width, h), 1e-9), p.width
+    return _Loop(pts, e_mm, lp.feed[seg], lp.outer[seg], lp.first_line, w, closed=False)
+
+
+def _is(obj: tuple, name: str, labels: set | None) -> bool:
+    return obj[0] == name if labels is None else obj[:2] in labels
+
+
+def blocked(text_or_lines, name: str, z_first: float, relative_e: bool = True, labels: set | None = None) -> str | None:
     """Why the object can't print as one spiralling wall (something else prints in its spiral layers), or None."""
     lines = text_or_lines.splitlines() if isinstance(text_or_lines, str) else text_or_lines
     ann = annotate(lines)
     mv = scan_moves(lines, relative_e)
     feeds = _feeds(mv)
-    keys = sorted({a.obj for a in ann if a.obj is not None and a.obj[0] == name})
+    keys = sorted({a.obj for a in ann if a.obj is not None and _is(a.obj, name, labels)})
     if not keys:
         return None
     if len(keys) > 1:
         spans = []
         for key in keys:
-            lys, _ = _layers_of(lines, ann, mv, feeds, key, VaseParams(name, z_first))
+            lys, _, _ = _layers_of(lines, ann, mv, feeds, key, VaseParams(name, z_first))
             if lys:
                 spans.append((lys[0].first_line, lys[-1].last_ext))
         spans.sort()
         if any(b[0] < a[1] for a, b in zip(spans, spans[1:])):
             return "its copies print layer by layer, side by side"
     for key in keys:
-        lys, _ = _layers_of(lines, ann, mv, feeds, key, VaseParams(name, z_first))
+        lys, _, _ = _layers_of(lines, ann, mv, feeds, key, VaseParams(name, z_first))
         if len(lys) < 2:
             continue
         a0, a1 = lys[0].first_line, lys[-1].last_ext
@@ -456,7 +524,7 @@ def _plan_zones(lines, ann, mv, plans, k_of):
                     drop[li] = True
             at = ly.change_line if ly.change_line is not None and ly.change_line >= fan_from else fan_from
             before.setdefault(at, []).append(("fan", p, key, i))
-            before.setdefault(ly.loop.first_line, []).append(("loop", p, key, i))
+            before.setdefault(ly.at, []).append(("loop", p, key, i))
             at_line.setdefault(ly.last_ext, []).append(("end", p, key, i))
         # the wipe after the last loop goes back towards Orca's seam: its retraction only, in place
         li = lys[-1].last_ext + 1
@@ -492,15 +560,30 @@ def apply(lines: list[str], params: list[VaseParams], relative_e: bool = True) -
     plans = []  # (params, key, layers, the last extrusion under the spiral)
     done = set()
     for p in params:
-        for key in sorted({a.obj for a in ann if a.obj is not None and a.obj[0] == p.name}):
+        for key in sorted({a.obj for a in ann if a.obj is not None and _is(a.obj, p.name, p.labels)}):
             if key in done:  # objects of one name (R113): each of their copies once
                 continue
             done.add(key)
-            lys, prev_last = _layers_of(lines, ann, mv, feeds, key, p)
-            if len(lys) < 2:
+            lys, prev_last, info = _layers_of(lines, ann, mv, feeds, key, p)
+            head = f"single wall (as Orca's Spiral vase): {p.name!r}"
+            if "several" in info:
+                notes.append(f"{head} is {info['several']} separate bodies above its bottom shells and a spiral is one "
+                             "wall; printed as Orca sliced it (print them as separate objects, one at a time)")
+                continue
+            if sum(ly.loop is not None for ly in lys) < 2:
                 notes.append(f"single wall (as Orca's Spiral vase): {p.name!r} has no layers with a closed outline "
                              "above its bottom shells; printed as Orca sliced it")
                 continue
+            if "split" in info:
+                n, z = info["split"][0], info["split"][1] - p.z_shift
+                notes.append(f"{head}: the spiral ends under {z:.1f} mm, " + (
+                    "where nothing stands on its wall any more" if not n else (
+                        f"where the rim splits into {n} parts" if n > 1 else "where the rim opens to one side")
+                    + ". Above it the outside of the rim prints as a single wall in flat layers, with a travel "
+                      "between its parts"))
+            if "left" in info:
+                notes.append(f"{head}: from {info['left'] - p.z_shift:.1f} mm outlines beside the wall are left out "
+                             "(Orca's Spiral vase prints only the largest)")
             plans.append((p, key, lys, prev_last))
     if not plans:
         return lines, stats, notes
@@ -511,7 +594,7 @@ def apply(lines: list[str], params: list[VaseParams], relative_e: bool = True) -
                      "(Orca's Spiral vase prints none)")
     by_key = {key: (p, lys) for p, key, lys, _ in plans}
     state: dict = {key: {"prev_pts": None, "fan_idx": None} for key in by_key}
-    out = _Out(relative_e)
+    out, marks = _Out(relative_e), _Marks(lines)
     tool, orca_fan, n_layers = 0, None, 0
     for li, raw in enumerate(lines):
         for kind, p, key, i in before.get(li, ()):
@@ -520,8 +603,11 @@ def apply(lines: list[str], params: list[VaseParams], relative_e: bool = True) -
                 out.lines.append("\x00")
                 st["fan_idx"] = len(out.lines) - 1
             else:
-                _emit_loop(out, p, by_key[key][1], i, st, tool, lines, ann)
-                n_layers += 1
+                if by_key[key][1][i].loop is None:
+                    _emit_flat(out, p, by_key[key][1][i], st, tool, marks)
+                else:
+                    _emit_loop(out, p, by_key[key][1], i, st, tool, marks, ann)
+                    n_layers += 1
         if _PART_FAN.match(raw):
             orca_fan = raw.split(";", 1)[0].strip()
         for ev in at_line.get(li, ()):
@@ -545,7 +631,127 @@ def apply(lines: list[str], params: list[VaseParams], relative_e: bool = True) -
     return [ln for ln in out.lines if ln != "\x00"], stats, notes
 
 
-def _emit_loop(out: _Out, p: VaseParams, lys, i: int, st: dict, tool: int, lines, ann) -> None:
+def _nominal(p: VaseParams, tool: int, e_mm, feed, outer) -> np.ndarray:
+    """Orca's speeds before its slowdown: the outer wall's own, no faster than the filament's flow allows."""
+    v = np.where(outer, p.outer_speed, np.minimum(feed, p.outer_speed))
+    vol = float(p.at("filament_max_volumetric_speed", tool, 0.0))
+    if vol > 0:
+        v = np.minimum(v, vol / np.maximum(e_mm * p.filament_area, 1e-9))
+    return np.maximum(v, 1e-3)
+
+
+def _cooled(out: _Out, p: VaseParams, ly: _Layer, st: dict, tool: int, lens, noms, outer) -> np.ndarray:
+    """The layer's speeds after Orca's slowdown for layer time; its fan goes into the line kept for it."""
+    adjustable = ~outer if p.at("dont_slow_down_outer_wall", tool, 0) else np.ones(len(lens), dtype=bool)
+    if p.at("slow_down_for_layer_cooling", tool, 1):
+        fs = _slow_down(lens, noms, adjustable, float(p.at("slow_down_layer_time", tool, 6.0)),
+                        float(p.at("slow_down_min_speed", tool, 20.0)))
+    else:
+        fs = noms
+    if st.get("fan_idx") is not None:
+        fan = _fan_line(p, _fan(p, tool, ly.layer, float((lens / fs).sum())))
+        if fan != out.fan:
+            out.lines[st["fan_idx"]] = fan
+            out.fan = fan
+        st["fan_idx"] = None
+    return fs
+
+
+class _Marks:
+    """Orca's acceleration, feature and width lines, to find the last one before a loop (a search back through the
+    file for every loop took 8 s on a file without M204: Snapmaker U1)."""
+
+    KINDS = {"acc": ("M204",), "kind": (";TYPE:", "; FEATURE:"), "width": (";WIDTH:", "; LINE_WIDTH:")}
+
+    def __init__(self, lines):
+        self.lines, self.at = lines, {k: [] for k in self.KINDS}
+        for i, ln in enumerate(lines):
+            if ln[:1] in ";Mm \t":
+                u = ln.strip().upper()
+                for k, heads in self.KINDS.items():
+                    if u.startswith(heads):
+                        self.at[k].append(i)
+
+    def before(self, kind: str, line: int) -> str | None:
+        j = bisect.bisect_right(self.at[kind], line)
+        return self.lines[self.at[kind][j - 1]] if j else None
+
+
+def _wall_head(out: _Out, p: VaseParams, lp: _Loop, marks: _Marks) -> list[str]:
+    """The wall's acceleration, feature and width, as Orca writes them before the loop."""
+    acc = marks.before("acc", lp.first_line)
+    acc = acc.split(";", 1)[0].strip() if acc else None
+    wc = marks.before("width", lp.first_line)
+    if p.width > 0:  # the wall's own width, written as the file writes it (Bambu: "; LINE_WIDTH: 0.42")
+        wc = (wc.split(":", 1)[0] + (": " if wc.split(":", 1)[1].startswith(" ") else ":") if wc else ";WIDTH:") \
+            + fmt(p.width)
+    return [c for c in (acc if acc != out.accel else None, marks.before("kind", lp.first_line), wc) if c]
+
+
+def _emit_flat(out: _Out, p: VaseParams, ly: _Layer, st: dict, tool: int, marks: _Marks) -> None:
+    """A layer above the rim's split: its parts flat at the layer's top, nearest first (so a part goes back and forth
+    from layer to layer), a retraction and a lift between them."""
+    todo = []
+    at = np.array([out.x, out.y])
+    for i, back in vase_top.order([(lp.pts, lp.closed) for lp in ly.pieces], at):
+        lp = ly.pieces[i]
+        P, m = lp.pts, len(lp.pts)
+        seg = np.arange(m if lp.closed else m - 1)
+        if lp.closed:
+            j, q = _nearest_on(P, at)
+            seg = np.r_[(j + np.arange(m)) % m, j]
+            xy = np.vstack([q, P[(j + 1 + np.arange(m)) % m], q])
+            if (_area(P) > 0) == p.clockwise:
+                xy, seg = xy[::-1], seg[::-1]
+        else:
+            xy = P[::-1] if back else P
+            seg = seg[::-1] if back else seg
+        keep = [0]  # corners closer than twice the resolution join, as in the spiral; the end stays
+        for t in range(1, len(xy)):
+            if np.hypot(*(xy[t] - xy[keep[-1]])) >= p.min_segment:
+                keep.append(t)
+            elif t == len(xy) - 1 and len(keep) > 1:
+                keep[-1] = t
+        if len(keep) < 2:
+            continue
+        xy, seg = xy[keep], seg[np.asarray(keep[1:]) - 1]
+        todo.append((lp, xy, np.hypot(*np.diff(xy, axis=0).T), seg))
+        at = xy[-1]
+    if not todo:
+        return
+    noms = np.concatenate([_nominal(p, tool, lp.e_mm[s], lp.feed[s], lp.outer[s]) for lp, _, _, s in todo])
+    fs = _cooled(out, p, ly, st, tool, np.concatenate([ln for _, _, ln, _ in todo]), noms,
+                 np.concatenate([lp.outer[s] for lp, _, _, s in todo]))
+    n, head = 0, None
+    for lp, xy, ln, seg in todo:
+        away = math.hypot(xy[0][0] - out.x, xy[0][1] - out.y)
+        far = away > max(2.0, 5.0 * lp.width)
+        if far and out.retracted < 1e-6:
+            out.add(f"G1 {out.e_word(-p.retract)} F{fmt(p.retract_feed, 0)}")
+        up = ly.z + (p.lift if far else 0.0)
+        if out.z < up - 1e-6:
+            out.add(f"G1 Z{fmt(up)} F{fmt(p.z_feed, 0)}")
+        if away > 1e-6:
+            out.add(f"G1 X{fmt(xy[0][0])} Y{fmt(xy[0][1])} F{fmt(p.travel_feed, 0)}")
+        if abs(out.z - ly.z) > 1e-6:
+            out.add(f"G1 Z{fmt(ly.z)} F{fmt(p.z_feed, 0)}")
+        if out.retracted > 1e-6:
+            out.add(f"G1 {out.e_word(out.retracted)} F{fmt(p.deretract_feed, 0)}")
+        this = _wall_head(out, p, lp, marks)
+        for c in this:
+            if this != head or c.startswith("M204"):
+                out.add(c)
+        head, f_now = this, None
+        for t in range(len(ln)):
+            f = int(round(fs[n + t] * 60.0))
+            if f != f_now:
+                out.add(f"G1 F{f}")
+                f_now = f
+            out.add(f"G1 X{fmt(xy[t + 1][0])} Y{fmt(xy[t + 1][1])} {out.e_word(float(ln[t] * lp.e_mm[seg[t]]))}")
+        n += len(ln)
+
+
+def _emit_loop(out: _Out, p: VaseParams, lys, i: int, st: dict, tool: int, marks: _Marks, ann) -> None:
     """Layer ``i`` of the object's spiral: its outline's loop rising one layer, as Orca's SpiralVase writes it."""
     ly = lys[i]
     lp = ly.loop
@@ -563,10 +769,12 @@ def _emit_loop(out: _Out, p: VaseParams, lys, i: int, st: dict, tool: int, lines
     order = [(j + 1 + t) % m for t in range(m)]
     pts = np.asarray([q] + [P[c] for c in order] + [q], dtype=float)
     segs = np.asarray([j] + order)  # the segment of P each piece lies on
-    if i == 0:
-        # onto the spiral from the bottom's last layer: retracted, over the layer, down onto its start, primed
-        if np.hypot(*(q - cur)) > 1e-6:
-            if out.retracted < 1e-6 and np.hypot(*(q - cur)) > 1.0:
+    away = float(np.hypot(*(q - cur)))
+    if i == 0 or away > max(2.0, 5.0 * lp.width):
+        # onto the spiral from the bottom's last layer (or where the next loop starts far from the last one's end:
+        # never drawn as wall): retracted, over the layer, down onto its start, primed
+        if away > 1e-6:
+            if out.retracted < 1e-6 and away > 1.0:
                 out.add(f"G1 {out.e_word(-p.retract)} F{fmt(p.retract_feed, 0)}")
             if out.z < ly.z - 1e-6:
                 out.add(f"G1 Z{fmt(ly.z)} F{fmt(p.z_feed, 0)}")
@@ -593,14 +801,9 @@ def _emit_loop(out: _Out, p: VaseParams, lys, i: int, st: dict, tool: int, lines
     factor = np.cumsum(ln) / total
     e = ln * e_mm[seg_of]
     o = outer[seg_of]
-    # Orca's speeds before its slowdown: the outer wall's own, no faster than the filament's flow allows
-    nominal = np.where(o, p.outer_speed, np.minimum(feed[seg_of], p.outer_speed))
-    vol = float(p.at("filament_max_volumetric_speed", tool, 0.0))
-    if vol > 0:
-        nominal = np.minimum(nominal, vol / np.maximum(e_mm[seg_of] * p.filament_area, 1e-9))
-    nominal = np.maximum(nominal, 1e-3)
+    nominal = _nominal(p, tool, e_mm[seg_of], feed[seg_of], o)
     tin = i == 0 and out.rel_e
-    tout = i == len(lys) - 1 and out.rel_e and not tin
+    tout = (i == len(lys) - 1 or lys[i + 1].loop is None) and out.rel_e and not tin
     e_sp = e * (p.start_flow + factor * (1.0 - p.start_flow)) if tin else e.copy()
     pts_w = xy[1:].copy()
     on = np.ones(len(pts_w), dtype=bool)
@@ -628,33 +831,9 @@ def _emit_loop(out: _Out, p: VaseParams, lys, i: int, st: dict, tool: int, lines
     noms, adj_o = nominal[on], o[on]
     if tout:  # the flat loop at the top is in the same layer: Orca slows both together
         lens, noms, adj_o = np.r_[lens, ln], np.r_[noms, nominal], np.r_[adj_o, o]
-    adjustable = ~adj_o if p.at("dont_slow_down_outer_wall", tool, 0) else np.ones(len(lens), dtype=bool)
-    if p.at("slow_down_for_layer_cooling", tool, 1):
-        fs = _slow_down(lens, noms, adjustable, float(p.at("slow_down_layer_time", tool, 6.0)),
-                        float(p.at("slow_down_min_speed", tool, 20.0)))
-    else:
-        fs = noms
-    layer_time = float((lens / fs).sum())
-    if st.get("fan_idx") is not None:
-        fan = _fan_line(p, _fan(p, tool, ly.layer, layer_time))
-        if fan != out.fan:
-            out.lines[st["fan_idx"]] = fan
-            out.fan = fan
-        st["fan_idx"] = None
-    # the wall's acceleration and feature, as Orca writes them before the loop
-    def last_before(pred):
-        return next((lines[li] for li in range(lp.first_line, -1, -1) if pred(lines[li].strip().upper())), None)
-
-    acc = last_before(lambda u: u.startswith("M204"))
-    if acc and acc.split(";", 1)[0].strip() != out.accel:
-        out.add(acc.split(";", 1)[0].strip())
-    wc = last_before(lambda u: u.startswith((";WIDTH:", "; LINE_WIDTH:")))
-    if p.width > 0:  # the wall's own width, written as the file writes it (Bambu: "; LINE_WIDTH: 0.42")
-        wc = (wc.split(":", 1)[0] + (": " if wc.split(":", 1)[1].startswith(" ") else ":") if wc else ";WIDTH:") \
-            + fmt(p.width)
-    for c in (last_before(lambda u: u.startswith((";TYPE:", "; FEATURE:"))), wc):
-        if c:
-            out.add(c)
+    fs = _cooled(out, p, ly, st, tool, lens, noms, adj_o)
+    for c in _wall_head(out, p, lp, marks):
+        out.add(c)
     f_now = None
     n_sp = int(on.sum())
     for t, (x, y, z, de) in enumerate(zip(pts_w[on, 0], pts_w[on, 1], z_w[on], e_sp[on])):

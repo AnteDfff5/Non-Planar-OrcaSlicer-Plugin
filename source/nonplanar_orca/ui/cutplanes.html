@@ -4,156 +4,183 @@
 <title>Cut planes</title>
 <style>
 /* Orca's own look (as the settings page): its palette, value boxes, combos, check boxes, buttons, the 3D / Front / Side /
-   Top pill. The 3D view keeps its own colours. */
+   Top pill; one scale of text and space for both pages. The 3D view keeps its own colours. */
 :root { color-scheme: light dark;
-  --bg: #ffffff; --bg2: #f4f4f4; --fg: #262e30; --label: #363636; --muted: #6b6b6b; --dis: #acacac;
-  --border: #dbdbdb; --rule: #eeeeee; --accent: #009688; --fill: #009688; --fill-h: #26a69a; --accent-fg: #fefefe;
-  --btn: #dfdfdf; --btn-h: #d4d4d4; --pill: #d9d9d9; --pill-fg: #727272; --soft: #e5f0ee;
+  --bg: #ffffff; --bg2: #f4f4f4; --fg: #262e30; --label: #363636; --muted: #666666; --dis: #8f8f8f;
+  --border: #d4d4d4; --rule: #e6e6e6; --tabline: #cecece; --accent: #009688; --fill: #009688; --fill-h: #26a69a; --accent-fg: #fefefe; --link: #00766b;
+  --btn: #e4e4e4; --btn-h: #d6d6d6; --pill: #dedede; --pill-fg: #565656; --soft: #e5f0ee; --scroll: #8a8f92;
   --font: "HarmonyOS Sans SC", var(--orca-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='11.5 6.5 6.5 9.5 1.5 6.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
   --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cpolyline points='12 5 5.5 10 2.5 6.5' style='fill:none;stroke:%23fff;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
-  --card: rgba(127,127,127,.06); --line: rgba(127,127,127,.24); --line2: rgba(127,127,127,.13);
-  --warn: #f07e4a; --warn-bg: rgba(240,126,74,.12); --err: #e14747; --err-bg: rgba(225,71,71,.11);
+  --warn: #f07e4a; --warn-bg: rgba(240,126,74,.12); --err: #e14747; --err-t: #c42f2f; --err-bg: rgba(225,71,71,.11); --ok: #00766b;
   --view-top: #f4f7f8; --view-bot: #e3e9eb;
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-orca-theme="light"]) { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a;
-    --border: #4a4a51; --rule: #4c4c55; --fill: #00675b; --fill-h: #008172; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d;
-    --soft: #283232; --warn-bg: rgba(240,126,74,.16); --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
+  :root:not([data-orca-theme="light"]) { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #c6c7c9; --muted: #a2a2a6; --dis: #7c7c82;
+    --border: #4a4a51; --rule: #414148; --tabline: #54545b; --fill: #00675b; --fill-h: #008172; --link: #35b8aa; --ok: #35b8aa;
+    --btn: #43434a; --btn-h: #53535b; --pill: #27272a; --pill-fg: #a2a2a6; --soft: #283835; --scroll: #6e7477;
+    --warn-bg: rgba(240,126,74,.16); --err-t: #ff8d86; --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
 }
-:root[data-orca-theme="dark"] { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #b2b3b5; --muted: #818183; --dis: #65656a;
-  --border: #4a4a51; --rule: #4c4c55; --fill: #00675b; --fill-h: #008172; --btn: #3e3e45; --btn-h: #4d4d54; --pill: #27272a; --pill-fg: #7b7b7d;
-  --soft: #283232; --warn-bg: rgba(240,126,74,.16); --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
+:root[data-orca-theme="dark"] { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #c6c7c9; --muted: #a2a2a6; --dis: #7c7c82;
+    --border: #4a4a51; --rule: #414148; --tabline: #54545b; --fill: #00675b; --fill-h: #008172; --link: #35b8aa; --ok: #35b8aa;
+    --btn: #43434a; --btn-h: #53535b; --pill: #27272a; --pill-fg: #a2a2a6; --soft: #283835; --scroll: #6e7477;
+    --warn-bg: rgba(240,126,74,.16); --err-t: #ff8d86; --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { scrollbar-color: var(--scroll) var(--bg); }
 html, body { margin: 0; background: var(--bg); color: var(--fg); }
 body { font: 13px/1.4 var(--font); }
 .app { padding: 8px 12px 64px; max-width: 760px; margin: 0 auto; }
-header { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
-.ttl { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 15px; color: var(--label); white-space: nowrap; }
+header { display: flex; gap: 4px; align-items: center; margin-bottom: 8px; }
+.ttl { display: flex; align-items: center; gap: 8px; margin-right: 8px; font-weight: 600; color: var(--fg); white-space: nowrap; }
 [data-icon]::before { content: ""; flex: none; width: 16px; height: 16px; background: center / contain no-repeat; }
 [data-icon="cut"]::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'%3E%3Cpath d='M1.5,.5h14a1,1,0,0,1,1,1v14a1,1,0,0,1-1,1H1.5a1,1,0,0,1-1-1V1.5A1,1,0,0,1,1.5.5Z' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3Cpath d='M.5,13.5 16.5,5.5' style='fill:none;stroke:%23009688;stroke-linecap:round;stroke-linejoin:round;stroke-dasharray:2.6 2.2'/%3E%3C/svg%3E"); }
-header select { flex: 1; min-width: 0; }
-select, input[type="number"] { height: 28px; margin: 0; font: 14px var(--font); color: var(--fg); background-color: var(--bg); border: 1px solid var(--border);
+header select { flex: 1; min-width: 0; margin-right: 4px; }
+select, input[type="number"] { height: 26px; margin: 0; font: 13px var(--font); color: var(--fg); background-color: var(--bg); border: 1px solid var(--border);
   border-radius: 0; padding: 0 6px; min-width: 0; outline: none; }
 select:hover, select:focus, input[type="number"]:hover, input[type="number"]:focus { border-color: var(--accent); }
+select:focus, input[type="number"]:focus { box-shadow: inset 0 0 0 1px var(--accent); }
 select { appearance: none; -webkit-appearance: none; padding-left: 24px; cursor: pointer; text-overflow: ellipsis;
   background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
-input[type="number"] { width: 64px; appearance: textfield; -moz-appearance: textfield; }
+input[type="number"] { width: 64px; appearance: textfield; -moz-appearance: textfield; font-variant-numeric: tabular-nums; }
 input[type="number"]::-webkit-inner-spin-button, input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-select:disabled, input:disabled { color: var(--dis); }
-input[type="range"] { flex: 1; min-width: 60px; accent-color: var(--accent); margin: 0; }
+select:disabled, input:disabled { color: var(--dis); cursor: default; }
+/* a slim slider under its box: a line with a round handle, a mark where 0 is */
+input[type="range"] { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 14px; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+input[type="range"].mid { background: linear-gradient(var(--dis), var(--dis)) center / 1px 6px no-repeat; }
+input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: var(--border); }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; margin-top: -4px; border: 0; border-radius: 50%; background: var(--accent); }
+input[type="range"]::-moz-range-track { height: 2px; background: var(--border); }
+input[type="range"]::-moz-range-thumb { width: 10px; height: 10px; border: 0; border-radius: 50%; background: var(--accent); }
 input[type="checkbox"] { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: var(--cb, 15px); height: var(--cb, 15px); margin: 0; vertical-align: -3px;
   min-width: var(--cb, 15px); max-width: var(--cb, 15px); min-height: var(--cb, 15px); max-height: var(--cb, 15px); padding: 0;  /* (R103) */
-  border: 1px solid var(--border); border-radius: 0; background: var(--bg) center / contain no-repeat; background-origin: border-box; cursor: pointer; }
+  border: 1px solid var(--dis); border-radius: 0; background: var(--bg) center / contain no-repeat; background-origin: border-box; cursor: pointer; }
 input[type="checkbox"]:hover { border-color: var(--accent); }
 input[type="checkbox"]:checked { border-color: var(--accent); background-color: var(--accent); background-image: var(--tick); }
 input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
-button:focus-visible, input[type="checkbox"]:focus-visible, input[type="range"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+select:focus-visible, input[type="number"]:focus-visible { outline: none; }
 .view { position: relative; border-radius: 4px; overflow: hidden; border: 1px solid var(--border);
   background: linear-gradient(180deg, var(--view-top), var(--view-bot)); height: 300px; }
 #cv { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
 #cv.drag { cursor: grabbing; }
 /* 3D / Front / Side / Top: Orca's pill (Global / Objects) */
 .vbtns { position: absolute; top: 8px; right: 8px; display: flex; height: 22px; border-radius: 11px; background: var(--pill); }
-.vbtns button { font: 12.5px/22px var(--font); border: 0; border-radius: 11px; background: transparent; color: var(--pill-fg); padding: 0 9px; cursor: pointer; }
+.vbtns button { font: 12px/22px var(--font); border: 0; border-radius: 11px; background: transparent; color: var(--pill-fg); padding: 0 9px; cursor: pointer; }
 .vbtns button:hover { color: var(--fg); }
 .vbtns button.on { background: var(--fill); color: var(--accent-fg); }
-.hint { margin: 5px 2px 0; font-size: 11px; color: var(--muted); }  /* under the view: nothing written over the model */
 .gbar { position: absolute; top: 8px; left: 8px; display: flex; gap: 6px; }
-.gbtn { font: 12.5px var(--font); height: 22px; border: 0; background: var(--btn); color: var(--fg); border-radius: 11px; padding: 0 10px; cursor: pointer; }
-.gbtn:hover { background: var(--btn-h); }
 .gbtn[aria-pressed="true"] { background: var(--fill); color: var(--accent-fg); }
 #cv.pick { cursor: crosshair; }
 #cv.handle { cursor: pointer; }
-.card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
-.nrm { gap: 4px; font-size: 11.5px; color: var(--muted); }
-.nrm input[type="number"] { width: 58px; }
 .gtip { position: absolute; pointer-events: none; font: 600 12px/1 var(--font); color: #fff; background: rgba(20,24,26,.88);
-  padding: 4px 7px; border-radius: 6px; transform: translate(12px, -26px); white-space: nowrap; }
-.ahint { font-size: 11.5px; color: var(--muted); padding: 0 0 4px 100px; min-height: 0; }
-.ahint.warn { color: var(--warn); }
-.pipe { margin: 0 0 8px; padding: 8px 10px; border-radius: 4px; background: var(--err-bg); box-shadow: inset 3px 0 0 var(--err); font-size: 12.5px; }
-.pipe button { margin-left: 6px; height: 24px; min-width: 0; padding: 0 11px; border-radius: 12px; font-size: 13px; }
-.empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); pointer-events: none; }
-.legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 11.5px; color: var(--muted); margin: 7px 2px 2px; min-height: 16px; }
-.legend i, .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; }
-.tools { display: flex; gap: 8px; margin: 10px 0; flex-wrap: wrap; }
-/* Orca's buttons: the main one teal, the others grey */
-.btn { height: 32px; min-width: 74px; font: 14px var(--font); border: 0; background: var(--btn); color: var(--fg); border-radius: 4px; padding: 0 14px; cursor: pointer; }
-.btn:hover { background: var(--btn-h); }
-.btn.primary { background: var(--fill); color: var(--accent-fg); }
-.btn.primary:hover { background: var(--fill-h); }
-.btn:disabled { opacity: .5; cursor: default; }
-.icon { font: 17px/1 var(--font); border: 0; background: none; color: #949494; border-radius: 4px; width: 28px; height: 28px; cursor: pointer; flex: none; }
-.icon:hover { background: var(--btn); color: var(--fg); }
-.icon:disabled { opacity: .35; cursor: default; background: none; color: #949494; }
-.card { border: 1px solid var(--border); border-radius: 4px; background: var(--bg); margin-bottom: 10px; overflow: hidden; }
-.card-h { display: flex; align-items: center; gap: 8px; padding: 6px 10px; min-height: 34px; background: var(--bg2); }
-.card-h .name { font-weight: 700; font-size: 14px; color: var(--label); flex: 1; }
-.card-h .meta { color: var(--muted); font-size: 11.5px; }
-.card-h .onoff { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); margin-left: auto; cursor: pointer; }
-.card-h .onoff input { margin: 0; }
-.card-h .reset { font: 12px var(--font); height: 22px; border: 0; background: var(--btn); color: var(--fg); border-radius: 11px; padding: 0 9px; cursor: pointer; }
-.card-h .reset:hover { background: var(--btn-h); }
-.del { border: 0; background: none; color: #949494; font-size: 16px; cursor: pointer; padding: 0 4px; }
-.del:hover { color: var(--err); }
-.card-b { padding: 4px 10px 8px; }
-.row { display: grid; grid-template-columns: 92px 1fr; gap: 8px; align-items: center; min-height: 32px; padding: 1px 0; }
-.row > label, .row > span:first-child { color: var(--label); font-size: 14px; }
-.row > label.ring { font-weight: 600; }
-.ctl { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.unit { color: var(--muted); font-size: 11px; }
-/* Orca: the unit inside the value box, bottom right */
-.ctl input[type="number"] { width: 76px; padding-right: 24px; }
-.ctl .unit { margin-left: -31px; width: 24px; padding: 0 6px 7px 0; text-align: right; align-self: flex-end; pointer-events: none; line-height: 1; }
-.dial { width: 52px; height: 52px; flex: none; cursor: grab; touch-action: none; }
-.dial circle.r { fill: var(--bg); stroke: var(--border); }
-.dial line.t { stroke: var(--muted); stroke-width: 1; }
-.dial line.n { stroke: var(--accent); stroke-width: 3; stroke-linecap: round; }
-.dial circle.h { fill: var(--accent); }
-.dial text { fill: var(--muted); font-size: 8px; font-family: var(--font); }
-.parts { margin-top: 4px; border-top: 1px solid var(--rule); padding-top: 6px; }
-.parts .lbl { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
-.part { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; padding: 4px 0; }
-.part .pn { min-width: 0; color: var(--label); font-size: 14px; }
-.part .cutp { margin-right: 4px; }
-.part .cutp input { margin: 0 2px 0 0; }
+  padding: 4px 7px; border-radius: 4px; transform: translate(12px, -26px); white-space: nowrap; }
+/* under the view: nothing written over the model */
+.hint, .legend { font-size: 11px; color: var(--muted); }
+.hint { margin: 6px 0 0; min-height: 15px; }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 2px 0 0; min-height: 15px; }
+.legend i, .sw { display: inline-block; flex: none; width: 12px; height: 12px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.pipe { margin: 0 0 8px; padding: 8px 10px; border-radius: 4px; background: var(--err-bg); box-shadow: inset 3px 0 0 var(--err); font-size: 12px; }
+.pipe button { margin-left: 6px; height: 22px; min-width: 0; padding: 0 10px; border-radius: 11px; font-size: 12px; }
+/* nothing there yet: what it is and what to do */
+.empty { padding: 20px 16px; border-radius: 4px; background: var(--bg2); color: var(--muted); font-size: 12px; text-align: center; }
+.empty b { display: block; margin-bottom: 4px; color: var(--label); font-size: 13px; }
+#empty { position: absolute; top: 0; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; justify-content: center; background: none; pointer-events: none; }
+.tools { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 12px 0 6px; }
+.tools h2 { flex: 1 1 auto; margin: 0; font-size: 13px; font-weight: 700; color: var(--label); }
+/* Orca's buttons: the main one teal, the others grey; small ones round */
+.btn { height: 28px; min-width: 68px; font: 13px var(--font); border: 0; background: var(--btn); color: var(--fg); border-radius: 4px; padding: 0 12px; cursor: pointer; white-space: nowrap; }
+.btn:hover, .gbtn:hover { background: var(--btn-h); }
+.gbtn { height: 22px; font: 12px var(--font); border: 0; background: var(--btn); color: var(--fg); border-radius: 11px; padding: 0 10px; cursor: pointer; white-space: nowrap; }
+.primary { background: var(--fill); color: var(--accent-fg); }
+.primary:hover { background: var(--fill-h); }
+.btn:disabled, .gbtn:disabled { background: var(--btn); color: var(--fg); opacity: .5; cursor: default; }
+.icon { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--muted); cursor: pointer; flex: none; }
+.icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.icon:hover { background: var(--btn); color: var(--fg); } .icon[data-del]:hover { color: var(--err-t); }
+.icon:disabled { opacity: .35; cursor: default; background: none; color: var(--muted); }
+/* the planes: a list, the selected one open with its numbers and parts */
+#planes:not(:empty) { border: 1px solid var(--border); border-radius: 4px; overflow: hidden; }
+.card + .card { border-top: 1px solid var(--border); }
+.card-h { display: flex; align-items: center; gap: 4px; padding: 0 6px 0 0; height: 32px; }
+.card.sel .card-h { background: var(--soft); box-shadow: inset 3px 0 0 var(--accent); }
+.open { display: flex; flex: 1 1 auto; align-items: center; min-width: 0; height: 32px; padding: 0 4px 0 10px; border: 0; background: none; color: var(--label); font: 13px var(--font); text-align: left; cursor: pointer; }
+.open:focus-visible { outline-offset: -2px; }
+.open .name { flex: none; margin: 0 8px 0 3px; } .card.sel .name { font-weight: 700; color: var(--fg); }
+.open .meta { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; }
+.card:not(.sel) .open:hover { background: var(--bg2); }
+.card.off .name, .card.off .meta { color: var(--dis); }
+.onoff { display: inline-flex; align-items: center; gap: 5px; padding: 0 4px; font-size: 12px; color: var(--label); cursor: pointer; }
+.reset { flex: none; padding: 0 4px; border: 0; background: none; color: var(--link); font: 12px/20px var(--font); cursor: pointer; } .reset:hover { text-decoration: underline; }
+.card-b { padding: 10px 10px 8px; border-top: 1px solid var(--rule); }
+.card:not(.sel) .card-b, .card:not(.sel) [data-reset] { display: none; }
+/* where the plane is: a name, a number and its unit in one box, the slider under it */
+.nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; }
+.pf { position: relative; min-width: 0; }
+.pf label { position: absolute; left: 7px; top: 0; font-size: 12px; line-height: 26px; color: var(--muted); pointer-events: none; }
+.pf label.ring { font-weight: 600; }
+.pf input[type="number"] { width: 100%; padding: 0 28px 0 58px; text-align: right; }
+.pf.deg input[type="number"] { padding-right: 16px; }
+.unit { position: absolute; right: 7px; top: 0; color: var(--muted); font-size: 11px; line-height: 26px; pointer-events: none; }
+.ahint { align-self: start; padding: 0 2px; font-size: 11px; line-height: 14px; color: var(--muted); }
+.ahint b { display: block; font-size: 12px; font-weight: 400; color: var(--label); }
+.ahint.warn span::before { content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 4px 1px 0; border-radius: 50%; background: var(--warn); }
+/* a part: what it is, the way it builds, its filament, on the same columns in every plane */
+.parts { margin-top: 6px; border-top: 1px solid var(--rule); padding-top: 6px; }
+.lbl { font-size: 11px; color: var(--muted); }
+.part, .cols { display: grid; grid-template-columns: minmax(0, 1fr) 152px; gap: 0 6px; align-items: center; }
+.fils .part, .fils .cols { grid-template-columns: minmax(0, 1fr) 149px 129px; }
+.part { padding: 4px 0; }
+.part .pn { display: flex; align-items: center; min-width: 0; color: var(--label); white-space: nowrap; }
+.part .cutp { margin-right: 7px; line-height: 0; }
 .part.flat .pn { color: var(--muted); }
-.part .pn small { color: var(--muted); display: block; font-size: 11.5px; }
-.part .custom { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; padding-left: 15px; }
-.part .fil { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; padding-left: 15px; font-size: 12px; color: var(--muted); }
+.part small { grid-column: 1 / -1; color: var(--muted); font-size: 11px; margin-top: 2px; }
+.part select { width: 100%; }
+.part .custom { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 4px; font-size: 12px; color: var(--muted); }
+.part .custom input { width: 52px; }
 /* a filament, as in Orca's Filament panel: a square in the filament's colour with its number */
-.fpick { display: inline-flex; align-items: center; height: 28px; padding: 0 4px 0 24px; margin: 0; border: 1px solid var(--border); border-radius: 0;
-  font: 14px var(--font); color: var(--fg); cursor: pointer; outline: none;
+.fpick { display: flex; align-items: center; width: 100%; min-width: 0; height: 26px; padding: 0 4px 0 24px; margin: 0; border: 1px solid var(--border); border-radius: 0;
+  font: 13px var(--font); color: var(--fg); cursor: pointer; outline: none;
   background: var(--bg) var(--chevron) no-repeat 4px 50% / 16px 16px; }
 .fpick:hover, .fpick:focus, .fpick[aria-expanded="true"] { border-color: var(--accent); }
-.chip { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 2px;
-  font: 15px/20px var(--font); border-radius: 0; }
-.chip.auto { min-width: 0; color: var(--fg); background: transparent; padding: 0 3px; }
+.fpick:focus { box-shadow: inset 0 0 0 1px var(--accent); }
+.chip { display: inline-flex; flex: none; align-items: center; justify-content: center; box-sizing: border-box; min-width: 20px; height: 20px; padding: 0 2px;
+  font: 13px/20px var(--font); border-radius: 0; }
+.chip.auto { min-width: 0; color: var(--fg); background: transparent; padding: 0; }
 /* the filament's name beside its square, as Orca's Filament panel shows it ("PLA Basic", "Generic PETG") */
-.fname { margin-left: 7px; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 14px var(--font); color: var(--fg); }
+.fname { margin-left: 7px; min-width: 0; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 13px var(--font); color: var(--fg); }
 .fmenu { position: fixed; z-index: 30; display: flex; flex-direction: column; gap: 4px; padding: 5px; background: var(--bg);
   border: 1px solid var(--border); border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.22); }
 .fmenu [role="option"] { display: flex; align-items: center; padding: 2px 4px; border-radius: 3px; cursor: pointer; outline: none; }
 .fmenu [role="option"]:hover, .fmenu [role="option"]:focus { background: var(--btn); }
 .fmenu [role="option"][aria-selected="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
-.switchrow { display: flex; align-items: center; gap: 8px; padding: 5px 0; font-size: 13px; }
-details.more summary, .help summary { cursor: pointer; color: var(--accent); list-style: none; display: inline-flex; align-items: center; gap: 2px; padding: 4px 0; font-size: 13px; }
-details.more summary::-webkit-details-marker, .help summary::-webkit-details-marker { display: none; }
-details.more summary::before, .help summary::before { content: ""; flex: none; width: 16px; height: 16px; background: var(--chevron) center / 16px 16px no-repeat; transform: rotate(-90deg); }
-details[open].more > summary::before, details[open].help > summary::before { transform: none; }
-.note { font-size: 12.5px; color: var(--muted); margin: 6px 0; }
-.note.warn, .w { background: var(--warn-bg); box-shadow: inset 3px 0 0 var(--warn); color: var(--fg); padding: 7px 10px; border-radius: 4px; margin: 0 0 6px; font-size: 12.5px; }
-.mod { font-size: 12px; color: var(--muted); padding: 2px 0; }
-.help { border-top: 1px solid var(--rule); padding: 6px 0; margin-top: 10px; }
-.help summary { font-weight: 600; }
-.help ol { padding-left: 18px; margin: 6px 0; } .help li { margin: 3px 0; } .help p { margin: 6px 0; color: var(--muted); font-size: 12.5px; }
-code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: rgba(127,127,127,.14); padding: 1px 4px; border-radius: 4px; }
-footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background: var(--bg); border-top: 1px solid var(--rule); display: flex; gap: 10px; align-items: center; padding: 8px 12px; }
-#status { flex: 1; font-size: 12px; color: var(--muted); }
-#status.dirty::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
-#status.ok { color: var(--accent); } #status.bad { color: var(--err); }
-[hidden] { display: none !important; }
+summary { cursor: pointer; color: var(--link); list-style: none; display: inline-flex; align-items: center; gap: 4px; min-height: 26px; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: ""; flex: none; width: 16px; height: 16px; margin-left: -4px; background: var(--chevron) center / 16px 16px no-repeat; transform: rotate(-90deg); }
+details[open] > summary::before { transform: none; }
+.more { margin-top: 4px; }
+.switchrow { display: flex; align-items: center; gap: 8px; min-height: 28px; color: var(--label); cursor: pointer; }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) 168px; gap: 8px; align-items: center; min-height: 30px; color: var(--label); }
+.row .ctl { position: relative; } .row .ctl > :first-child { width: 100%; }
+.note { font-size: 12px; color: var(--muted); margin: 8px 0; }
+.note .gbtn { margin-left: 4px; }
+/* what to look at before printing: a line each that says the point, the whole of it on a click */
+.w, .note.warn { margin: 6px 0 0; padding: 7px 10px 7px 30px; border-radius: 4px; background: var(--warn-bg) 10px 8px / 14px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M7 1.8L12.8 12H1.2zM7 5.6v3M7 10.3v.1' style='fill:none;stroke:%23f07e4a;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); box-shadow: inset 3px 0 0 var(--warn); color: var(--fg); font-size: 12px; }
+.note.warn { margin-bottom: 8px; }
+.w > summary { display: flex; align-items: center; gap: 6px; min-height: 17px; padding: 0; color: var(--fg); font-weight: 600; } .w > summary::before { order: 1; margin-left: auto; }
+.w p { margin: 6px 22px 0 0; }
+.help { margin-top: 12px; font-size: 12px; }
+.help ol { padding-left: 18px; margin: 4px 0; } .help li { margin: 4px 0; } .help p { margin: 8px 0; color: var(--muted); }
+code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px; background: var(--bg); border-top: 1px solid var(--tabline); display: flex; gap: 12px; align-items: center; padding: 8px 12px; }
+#status { flex: 1; font-size: 12px; line-height: 16px; max-height: 32px; overflow: hidden; color: var(--muted); }
+#status.dirty { color: var(--fg); }
+#status.ok { color: var(--ok); } #status.bad { color: var(--err-t); }
+@media (max-width: 455px) {
+  .nums { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .fils .part, .fils .cols { grid-template-columns: minmax(0, 1fr) 152px; } .cols span:nth-child(3) { display: none; }
+  .part .fil { grid-column: 2; margin-top: 4px; } .fils .part small { grid-column: 1; grid-row: 2; }
+}
 /* (R105) the dropdowns keep Orca's arrow and square corners even if Orca's own sheet for plugin pages (its "select"
    rule) comes after this one under another name */
 :root select { appearance: none; -webkit-appearance: none; border-radius: 0; padding-left: 24px; background-color: var(--bg);
@@ -178,8 +205,8 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   <header>
     <div class="ttl" data-icon="cut">Cut planes</div>
     <select id="obj" aria-label="Object"></select>
-    <button class="icon" id="undo" title="Undo: back to the planes before your last change (Ctrl+Z)" aria-label="Undo" disabled>&#x21b6;</button>
-    <button class="icon" id="reload" title="Reload the objects on the plate" aria-label="Reload">&#x21bb;</button>
+    <button class="icon" id="undo" title="Undo: back to the planes before your last change (Ctrl+Z)" aria-label="Undo" disabled><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4.8 2.2L2.2 4.8l2.6 2.6M2.4 4.8h5.8a3.4 3.4 0 0 1 0 6.8H5"/></svg></button>
+    <button class="icon" id="reload" title="Reload the objects on the plate" aria-label="Reload"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M12 7a5 5 0 1 1-1.5-3.5L12 5M12 1.8V5H8.8"/></svg></button>
   </header>
   <div class="view" id="view">
     <canvas id="cv" aria-label="3D view of the object and its cut planes"></canvas>
@@ -188,13 +215,14 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     <div class="gtip" id="gtip" hidden></div>
     <div class="empty" id="empty">Pick an object to start.</div>
   </div>
-  <div class="hint" id="hint">Drag to turn &middot; scroll to zoom &middot; Shift-drag to move</div>
+  <div class="hint" id="hint" title="Drag to turn, scroll to zoom, Shift-drag to move the view"></div>
   <div class="fmenu" id="fmenu" role="listbox" aria-label="Filament" hidden></div>
   <div class="legend" id="legend"></div>
-  <div class="tools">
-    <button class="btn primary" id="add">+ Add plane</button>
-    <button class="btn" id="auto">Find leaning branches</button>
+  <div class="tools"><h2>Planes</h2>
+    <button class="gbtn" id="auto" title="Places planes where branches lean out">Find leaning branches</button>
+    <button class="gbtn primary" id="add">+ Add plane</button>
   </div>
+  <div id="was" class="note" hidden><span></span> <button class="gbtn" id="wasUse">Use them</button></div>
   <div id="stale" class="note warn" hidden>These planes were placed before the object was resized, tilted or mirrored, so slicing ignores them. Check them, then save again.</div>
   <div id="planes"></div>
   <div id="mods"></div>
@@ -202,14 +230,14 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   <details class="help" id="help">
     <summary>How it works</summary>
     <ol>
-      <li>Pick an object. Grey parts print in normal flat layers.</li>
+      <li>Pick an object. Gray parts print in normal flat layers.</li>
       <li><b>Add a plane</b> where a part starts to lean or overhang, or double-click the face to cut along (an overhang's underside, say): the selected plane lies on it. <b>Select face</b> does the same with one click.</li>
       <li>Move it in the 3D view: drag the blue arrows to raise or lower it, the red ring to turn it around X, the green ring to turn it around Y,
-        the grey ball to slide it. Or use the three sliders: height, angle X and angle Y.</li>
-      <li>Everything above the plane gets a colour and is printed after everything below it. The stripes show its layers.</li>
+        the gray ball to slide it. Or type its place and its two tilts, or use the slider under each number.</li>
+      <li>Everything above the plane gets a color and is printed after everything below it. The stripes show its layers.</li>
       <li>Separate pieces above one plane (two branches, say) are separate <b>parts</b>. Each part gets a build direction:
         the plane's, following its own lean, or your own. Untick a part's box to keep it flat: it prints in flat layers, as if
-        the plane didn't cut it, and its layers wait for the cut parts so the head doesn't hit a taller neighbour.</li>
+        the plane didn't cut it, and its layers wait for the cut parts so the head doesn't hit a taller neighbor.</li>
       <li>With two filaments or more, each part can print in its own <b>filament</b>. Orca has to have that filament in the
         object somewhere: add a small modifier in it (right-click the object, Add modifier, any shape, best inside that part).
         Parts that share layers change filament in each of them.</li>
@@ -220,7 +248,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
         through the others. A plane's shape never limits the planes above it.</li>
       <li><b>Save</b>, then slice again. On printers other than Bambu Lab, check the exported G-code in <code>tools/gcode-viewer.html</code>.</li>
     </ol>
-    <p>Planes are kept per object name and size. <code>np:cut</code> modifiers still work; they show here as dashed planes.
+    <p>Planes are kept for each object and its size; a part you delete and import again starts without them (one click brings them back). <code>np:cut</code> modifiers still work; they show here as dashed planes.
       Steeper than your print head clears? You get a warning, and it still slices.</p>
   </details>
 </div>
@@ -250,6 +278,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   });
 })();
 </script>
+<script src="view3d.js"></script>
 <script>
 (function () {
   "use strict";
@@ -258,7 +287,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   var PALETTE = ["#26a69a", "#ef8a3c", "#5b8def", "#d6588c", "#8bbf3f", "#a57be0", "#e8b931", "#45b6e6"];
   var S = {objects: [], oid: null, name: "", mesh: null, size: [1, 1, 1], planes: [], mods: [], pv: null, seq: 0, dirty: false,
     limits: {max_tilt: 0, segment_tilt: 40}, view: {yaw: -0.75, pitch: 0.42, zoom: 1, px: 0, py: 0},
-    sel: 0, pick: false, cam: null, gz: null, centres: [], hover: ""};
+    sel: 0, pick: false, cam: null, gz: null, centres: [], hover: "", lit: ""};
   function $(id) { return document.getElementById(id); }
   function send(m) { try { if (host && host.postMessage) host.postMessage(m); } catch (e) {} }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]; }); }
@@ -281,31 +310,44 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
 
   // ------------------------------------------------------------ messages
   if (host && host.onMessage) host.onMessage(function (m) { try { onMessage(m); } catch (e) { status(String(e), "bad"); } });
+  // (R150) what Orca sends while a button is held down waits for the click: drawing it would replace the box or line
+  // under the pointer. Sliders and the 3D view go on getting their pictures while they are dragged.
+  var held = false, waiting = [];
+  function release() { if (held) setTimeout(function () { held = false; waiting.splice(0).forEach(onMessage); }, 0); }
+  window.addEventListener("pointerdown", function (e) { held = !(e.target.closest && e.target.closest("select, canvas, input[type=range]")); }, true);
+  window.addEventListener("pointermove", function (e) { if (!e.buttons) release(); }, true);
+  ["pointerup", "pointercancel", "blur"].forEach(function (n) { window.addEventListener(n, function (e) { if (n !== "blur" || e.target === window) release(); }, true); });
   function onMessage(m) {
     if (!m || typeof m !== "object") return;
+    if (held) { waiting.push(m); return; }
     if (m.type === "objects") {
       S.objects = m.objects || []; S.limits = m.limits || S.limits; S.filaments = m.filaments || []; S.filamentNames = m.filament_names || []; slotFil = null;
       var sel = $("obj"); sel.innerHTML = "";
       S.objects.forEach(function (o) {
-        sel.appendChild(new Option(o.name + (o.planes ? "  • " + o.planes + (o.planes > 1 ? " planes" : " plane") : ""), o.id));
+        sel.appendChild(new Option(labelOf(o), o.id));
       });
-      if (!S.objects.length) { S.mesh = null; $("empty").textContent = "No objects on the plate."; $("empty").hidden = false; render(); return; }
+      sel.disabled = !S.objects.length;
+      if (!S.objects.length) { sel.appendChild(new Option("No objects", "")); S.mesh = null; sayEmpty("No objects on the plate", "Add a part in Orca, then reload with the round arrow above."); S.oid = null; S.planes = []; S.mods = []; S.pv = null; buildCards(); renderWarnings(); legend(); status(""); render(); return; }
       var keep = S.objects.some(function (o) { return o.id === S.oid; }) ? S.oid : (S.objects.filter(function (o) { return o.planes; })[0] || S.objects[0]).id;
       sel.value = keep; load(keep);
     } else if (m.type === "mesh") {
       if (m.object !== S.oid) return;
       S.name = m.name; S.size = m.size; S.mods = m.modifier_cuts || [];
       S.mesh = {v: new Float32Array(m.vertices), f: new Uint32Array(m.faces)};
-      S.mesh.n = normals(S.mesh);
+      S.mesh.n = View3D.normals(S.mesh);
       S.planes = (m.planes || []).map(function (p) { return withAngles(Object.assign({split: true, parts: []}, p)); });
-      S.pv = null; S.dirty = false; S.sel = 0; $("stale").hidden = !m.stale; $("empty").hidden = true; resetHistory();
+      $("was").hidden = !m.earlier;
+      if (m.earlier) $("was").firstElementChild.textContent = "An earlier part with this name had " + m.earlier + " cut plane" +
+        (m.earlier > 1 ? "s" : "") + ". This one is new, so " + (m.earlier > 1 ? "they aren't" : "it isn't") + " used.";
+      $("wasUse").textContent = m.earlier > 1 ? "Use them" : "Use it";
+      S.pv = null; S.dirty = !!m.unsaved; S.sel = 0; $("stale").hidden = !m.stale; $("empty").hidden = true; resetHistory();
       setView("iso"); buildCards(); preview(true); status("");
     } else if (m.type === "preview") {
       if (m.seq !== S.seq) return;
       S.pv = m; slotFil = null; syncParts(); buildParts(); renderWarnings(); legend(); render();
     } else if (m.type === "auto") {
       if (m.object !== S.oid) return;
-      if (m.planes.length) { S.planes = m.planes.map(withAngles); S.dirty = true; buildCards(); preview(); }
+      if (m.planes.length) { S.planes = m.planes.map(withAngles); S.sel = 0; S.dirty = true; buildCards(); preview(); }
       status(m.message, m.planes.length ? "" : "bad");
     } else if (m.type === "pipeline") {
       // inside the Non-planar settings window, that window shows this once, above its tabs
@@ -314,17 +356,19 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     } else if (m.type === "stored") {
       if (m.selected != null) onMessage({type: "pipeline", selected: m.selected});
       if (m.ok) status("Saved in the process settings." + (m.mode === "tilted" ? " The mode was Off: it is now Tilted layers." : "") + " Press Slice plate.", "ok");
-      else status("Saved, but Orca didn't take it (" + m.message + "). Change any process setting and back, then slice.", "bad");
+      else { S.dirty = true; status("Not saved: " + m.message, "bad"); }
     } else if (m.type === "saved") {
       if (m.ok) { S.dirty = false; status("Saving…", "");
         S.objects.forEach(function (o) { if (o.id === m.object) o.planes = m.count; }); refreshNames(); }
-      else status("Couldn't save the planes.", "bad");
+      else { S.dirty = true; status("Couldn't save the planes.", "bad"); }
     } else if (m.type === "error") {
       status(m.message, "bad");
     }
   }
+  $("wasUse").addEventListener("click", function () { send({cmd: "load", object: S.oid, earlier: true}); });
   $("pipeSelect").addEventListener("click", function () { send({cmd: "select"}); status("Selecting…"); });
-  function load(oid) { S.oid = oid; S.mesh = null; S.pv = null; $("empty").textContent = "Loading…"; $("empty").hidden = false; render(); send({cmd: "load", object: oid}); }
+  function sayEmpty(title, text) { $("empty").innerHTML = "<b>" + esc(title) + "</b>" + esc(text); $("empty").hidden = false; }
+  function load(oid) { S.oid = oid; S.mesh = null; S.pv = null; sayEmpty("Loading…", ""); render(); send({cmd: "load", object: oid}); }
   // ------------------------------------------------------------ undo: back to the planes before each change
   // every change ends in a preview request: the planes as they were before a run of changes (a drag, a slider
   // pulled, typing) are kept, one step per run
@@ -362,10 +406,8 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     if (now) go(); else pvTimer = setTimeout(go, 140);
   }
   function changed() { S.dirty = true; status(); render(); preview(); }
-  function refreshNames() {
-    var sel = $("obj");
-    S.objects.forEach(function (o, i) { if (sel.options[i]) sel.options[i].text = o.name + (o.planes ? "  • " + o.planes + (o.planes > 1 ? " planes" : " plane") : ""); });
-  }
+  function labelOf(o) { return (o.label || o.name) + (o.planes ? "  • " + o.planes + (o.planes > 1 ? " planes" : " plane") : ""); }  // (label: tells two of one name apart)
+  function refreshNames() { var sel = $("obj"); S.objects.forEach(function (o, i) { if (sel.options[i]) sel.options[i].text = labelOf(o); }); }
 
   // parts follow the preview: the slicer matched each part to its saved build
   function syncParts() {
@@ -383,12 +425,10 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
 
   // ------------------------------------------------------------ cards
   function slider(i, key, label, min, max, step, unit, title, colour) {
-    var v = num(S.planes[i][key], 0);
-    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '"' +
-      (colour ? ' class="ring" style="color:' + colour + '"' : "") + '>' + label + '</label><div class="ctl">' +
-      '<input type="range" data-i="' + i + '" data-k="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '" aria-label="' + label + '">' +
-      '<input type="number" id="p' + i + key + '" data-i="' + i + '" data-k="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '">' +
-      '<span class="unit">' + unit + "</span></div></div>";
+    var v = num(S.planes[i][key], 0), at = '" data-i="' + i + '" data-k="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '"';
+    return '<div class="pf' + (unit === "°" ? " deg" : "") + '" title="' + esc(title) + '"><input type="number" id="p' + i + key + at + '><label for="p' + i + key + '"' +
+      (colour ? ' class="ring" style="color:' + colour + '"' : "") + ">" + label + '</label><span class="unit">' + unit + "</span>" +
+      '<input type="range" tabindex="-1" class="' + (min < 0 ? "mid" : "") + at + ' aria-label="' + label + '"></div>';
   }
   // the plane as two slopes that don't affect each other: ax, its slope front to back (+ turns its face towards
   // you: the back edge rises), and ay, its slope left to right (+ turns its face to the right: the left edge rises).
@@ -420,47 +460,52 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     var w = ["to the right", "to the back right", "to the back", "to the back left", "to the left", "to the front left", "to the front", "to the front right"];
     return w[Math.round((((d % 360) + 360) % 360) / 45) % 8];
   }
-  function angleHint(i) {
-    var el = $("ah" + i), p = S.planes[i]; if (!el || !p) return;
-    var t = num(p.tilt, 0), cl = t > 0.5 ? clearsTowards(num(p.dir, 0) + 180) : null;
-    if (t < 0.5) { el.textContent = "Flat plane: the part above prints in flat layers."; el.className = "ahint"; return; }
-    el.textContent = "Layers lean " + fmt(t, 1) + "° " + leanWord(num(p.dir, 0)) + (cl != null ? (t > cl + 0.5 ? " — your head clears about " + fmt(cl, 0) + "° that way: it slices, with a warning" : " — your head clears about " + fmt(cl, 0) + "° that way") : "");
-    el.className = "ahint" + (cl != null && t > cl + 0.5 ? " warn" : "");
+  function angleHint(i) {  // how the layers above lean, and what the head clears that way; the line a closed plane shows
+    var el = $("ah" + i), p = S.planes[i], meta = $("meta" + i); if (!el || !p) return;
+    var t = num(p.tilt, 0), cl = t > 0.5 ? clearsTowards(num(p.dir, 0) + 180) : null, over = cl != null && t > cl + 0.5;
+    var pi = S.pv && S.pv.planes && S.pv.planes[i], lean = t < 0.5 ? "flat" : fmt(t, 1) + "° " + leanWord(num(p.dir, 0));
+    el.innerHTML = t < 0.5 ? "<b>Flat plane</b>flat layers above" : "<b>" + lean + "</b>" + (cl != null ? " <span>your head clears " + fmt(cl, 0) + "°</span>" : "");
+    el.title = t < 0.5 ? "The part above prints in flat layers." : "The layers above lean " + lean + "." + (cl == null ? "" : " Your head clears about " + fmt(cl, 0) + "° that way" + (over ? ": it slices, with a warning." : "."));
+    el.className = "ahint" + (over ? " warn" : "");
+    meta.textContent = p.enabled === false ? "off: kept, not used" : (i === S.sel ? "" : "at " + fmt(num(p.z, 0), 1) + " mm, " + lean + (pi && pi.parts.length ? ", " : "")) +
+      (pi && !pi.off && pi.parts.length ? pi.parts.length + (pi.parts.length > 1 ? " parts" : " part") : "");
   }
   // a plane's size and shape under More; "Standard" (no shape) reaches across the whole object as before
-  var SHAPES = [["", "Standard (whole object)"], ["rect", "Rectangle"], ["circle", "Circle"]];
+  var SHAPES = [["", "Standard"], ["rect", "Rectangle"], ["circle", "Circle"]];
   function sizeRow(i, key, label, title) {
     return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + label + '</label><div class="ctl">' +
       '<input type="number" id="p' + i + key + '" data-i="' + i + '" data-k="' + key + '" min="1" max="2000" step="0.5" value="' + num(S.planes[i][key], 0) + '">' +
       '<span class="unit">mm</span></div></div>';
   }
+  function spun(p) { return num(p.spin, 0) ? ", turned " + fmt(num(p.spin, 0), 1) + "° with the object" : ""; }
   function buildCards() {
     var H = Math.max(1, S.size[2]), R = Math.ceil(Math.max(S.size[0], S.size[1]) / 2), open = {};
     document.querySelectorAll("details.more[open]").forEach(function (d) { open[d.getAttribute("data-more")] = true; });
+    $("add").classList.toggle("primary", !S.planes.length); S.lit = "";
     $("planes").innerHTML = S.planes.map(function (p, i) {
-      return '<div class="card' + (i === S.sel ? " sel" : "") + '" data-card="' + i + '"><div class="card-h"><span class="sw" style="background:' + planeColor(i) + '"></span>' +
-        '<span class="name">Plane ' + (i + 1) + '</span><span class="meta" id="meta' + i + '"></span>' +
+      return '<div class="card' + (i === S.sel ? " sel" : "") + (p.enabled === false ? " off" : "") + '" data-card="' + i + '"><div class="card-h"><button type="button" class="open" data-open="' + i + '" aria-expanded="' + (i === S.sel) + '">' +
+        '<span class="sw" style="background:' + planeColor(i) + '"></span><span class="name">Plane ' + (i + 1) + '</span><span class="meta" id="meta' + i + '"></span></button>' +
+        '<button type="button" class="reset" data-reset="' + i + '" title="Back to a flat plane at half the object\'s height" aria-label="Reset plane ' + (i + 1) + '">Reset</button>' +
         '<label class="onoff" title="Off: the plane is kept but not used (preview and slicing)"><input type="checkbox" data-i="' + i + '" data-k="enabled"' +
         (p.enabled !== false ? " checked" : "") + ' aria-label="Use plane ' + (i + 1) + '"> On</label>' +
-        '<button class="reset" data-reset="' + i + '" title="Back to a flat plane at half the object\'s height" aria-label="Reset plane ' + (i + 1) + '">Reset</button>' +
-        '<button class="del" data-del="' + i + '" title="Remove this plane" aria-label="Remove plane ' + (i + 1) + '">×</button></div><div class="card-b">' +
+        '<button type="button" class="icon" data-del="' + i + '" title="Remove this plane" aria-label="Remove plane ' + (i + 1) + '"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg></button></div><div class="card-b"><div class="nums">' +
         slider(i, "x", "Move X", -R, R, 0.5, "mm", "Slides the plane left / right") +
         slider(i, "y", "Move Y", -R, R, 0.5, "mm", "Slides the plane to the front / back") +
         slider(i, "z", "Move Z", 0, fmt(H, 1), 0.1, "mm", "Raises / lowers the plane") +
         slider(i, "ay", "φ (phi)", -75, 75, 0.5, "°", "Tilts the plane left / right, around the Y axis (the green ring): + its face turns to the right (its left edge rises). Never changes θ", RING.ry) +
         slider(i, "ax", "θ (theta)", -75, 75, 0.5, "°", "Tilts the plane towards / away from you, around the X axis (the red ring): + its face turns towards you (its back edge rises). Never changes φ", RING.rx) +
-        '<div class="ahint" id="ah' + i + '"></div>' +
+        '<div class="ahint" id="ah' + i + '"></div></div>' +
+        '<div class="parts" id="parts' + i + '"></div>' +
         '<details class="more" data-more="' + i + '"' + (open[i] ? " open" : "") + '><summary>More</summary>' +
         '<label class="switchrow"><input type="checkbox" data-i="' + i + '" data-k="split"' + (p.split !== false ? " checked" : "") + '> Separate pieces above it are separate parts</label>' +
         '<div class="row" title="Standard: the plane reaches across the whole object. A rectangle or a circle cuts only inside its shape, around the plane\'s centre; a branch it cuts right through keeps its tilt to the tip">' +
         '<label for="shape' + i + '">Shape</label><div class="ctl"><select id="shape' + i + '" data-i="' + i + '" data-k="shape">' +
         SHAPES.map(function (o) { return '<option value="' + o[0] + '"' + ((sized(p) ? p.shape : "") === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
         "</select></div></div>" +
-        (p.shape === "rect" ? sizeRow(i, "w", "Width", "Along X") + sizeRow(i, "l", "Length", "Along Y") : p.shape === "circle" ? sizeRow(i, "d", "Diameter", "") : "") +
+        (p.shape === "rect" ? sizeRow(i, "w", "Width", "Along X" + spun(p)) + sizeRow(i, "l", "Length", "Along Y" + spun(p)) : p.shape === "circle" ? sizeRow(i, "d", "Diameter", "") : "") +
         '<label class="switchrow" title="On: the plane goes through other planes and cuts on past the line where they meet (as planes did before). Off: it stops at that line">' +
-        '<input type="checkbox" data-i="' + i + '" data-k="intersect"' + (p.intersect ? " checked" : "") + "> Intersectable: goes through other planes</label></details>" +
-        '<div class="parts" id="parts' + i + '"></div></div></div>';
-    }).join("");
+        '<input type="checkbox" data-i="' + i + '" data-k="intersect"' + (p.intersect ? " checked" : "") + "> Intersectable: goes through other planes</label></details></div></div>";
+    }).join("") || (S.mesh ? '<div class="empty"><b>No cut planes yet</b>Add one where the part starts to lean or overhang: everything above it prints in tilted layers. Or let the plugin find the leaning branches.</div>' : "");
     $("mods").innerHTML = S.mods.length ? '<div class="note">From modifiers (move them in Orca): ' + S.mods.map(function (m) {
       return "<code>" + esc(m.name) + "</code> at " + fmt(m.z, 1) + " mm, " + fmt(m.tilt, 0) + "°"; }).join(", ") + "</div>" : "";
     buildParts();
@@ -494,13 +539,14 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   }
   function stdHalf() { var sz = S.size || [10, 10, 10]; return Math.max(sz[0], sz[1], sz[2]) * 0.62 + 2; }
   function sized(p) { return !!p && (p.shape === "rect" || p.shape === "circle"); }
-  function planeAxes(n) {  // its edges as drawn: along X and along Y, lifted onto the plane (cutplanes.plane_axes)
-    var nz = Math.max(1e-6, n[2]), u = [1, 0, -n[0] / nz], v = [0, 1, -n[1] / nz];
+  function planeAxes(n, spin) {  // its edges as drawn: along X and along Y (turned by spin), lifted onto the plane (cutplanes.plane_axes)
+    var nz = Math.max(1e-6, n[2]), a = (spin || 0) * Math.PI / 180, c = Math.cos(a), s = Math.sin(a);
+    var u = [c, s, -(c * n[0] + s * n[1]) / nz], v = [-s, c, (s * n[0] - c * n[1]) / nz];
     var lu = Math.hypot(u[0], u[1], u[2]), lv = Math.hypot(v[0], v[1], v[2]);
     return [[u[0] / lu, u[1] / lu, u[2] / lu], [v[0] / lv, v[1] / lv, v[2] / lv]];
   }
   function outlineOf(p, half) {  // the plane's outline: its shape, or the standard square (cutplanes.shape_outline)
-    var o = originOf(p), n = normalOf(p), ax = planeAxes(n), u = ax[0], v = ax[1];
+    var o = originOf(p), n = normalOf(p), ax = planeAxes(n, p.shape === "rect" ? num(p.spin, 0) : 0), u = ax[0], v = ax[1];
     if (p.shape === "circle") {
       var ln = Math.hypot(n[0], n[1], n[2]) || 1, w = [(n[1] * u[2] - n[2] * u[1]) / ln, (n[2] * u[0] - n[0] * u[2]) / ln, (n[0] * u[1] - n[1] * u[0]) / ln];
       var r = num(p.d, 0) / 2, out = [];
@@ -595,14 +641,24 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   function select(i) {
     if (i < 0 || i >= S.planes.length) return;
     S.sel = i;
-    document.querySelectorAll(".card").forEach(function (c) { c.classList.toggle("sel", +c.getAttribute("data-card") === i); });
+    document.querySelectorAll(".card").forEach(function (c) { var k = +c.getAttribute("data-card"); c.classList.toggle("sel", k === i); c.querySelector(".open").setAttribute("aria-expanded", k === i); angleHint(k); });
     updateHint(); render();
   }
+  // the number or slider under the pointer, else the one with the cursor: its handle stands out in the 3D view
+  function light(ev) {
+    var at = function (e) { var f = e && e.closest && e.closest(".pf"), o = f && f.querySelector("[data-k]"); return o ? o.getAttribute("data-k") : ""; };
+    var k = (/^pointer(over|move)$/.test(ev.type) && at(ev.target)) || at(document.activeElement);
+    k = {x: "move", y: "move", z: "height", ax: "rx", ay: "ry"}[k] || "";
+    if (k !== S.lit) { S.lit = k; render(); }
+  }
+  ["pointerover", "pointerleave", "focusin"].forEach(function (e) { $("planes").addEventListener(e, light); });
+  $("planes").addEventListener("focusout", function (ev) { setTimeout(function () { light(ev); }, 0); });
+  function hot(k) { return S.hover === k || S.dragging === k || S.lit === k; }
   function updateHint() {
     var h = $("hint"); if (!h) return;
-    if (S.pick) h.textContent = "Click a face: the plane lies on it. Esc to cancel.";
-    else if (S.planes.length) h.textContent = "Plane " + (S.sel + 1) + ": drag the arrows to raise it, the red / green rings to turn it, ● to slide it · double-click a face: the plane lies on it";
-    else h.textContent = "Drag to turn · scroll to zoom · Shift-drag to move · double-click a face to cut along it";
+    h.textContent = S.pick ? "Click a face: the plane lies on it. Esc to cancel." :
+      S.planes.length ? "Arrows raise plane " + (S.sel + 1) + ", rings turn it, the ball slides it · double-click a face to lay it there" :
+      "Drag turns · wheel zooms · Shift-drag moves · double-click a face to cut along it";
   }
   function planeColor(i) {
     var info = S.pv && S.pv.planes && S.pv.planes[i], slot = info && info.parts[0] ? info.parts[0].slot : (S.mods.length + i + 1);
@@ -610,31 +666,36 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   }
   // "vertical" (flat layers) is a part's Cut box unticked: kept flat, it waits for the plane's cut parts
   var BUILDS = [["plane", "Same as the plane"], ["lean", "Follow its lean"], ["custom", "Custom"]];
+  var late = false;
+  $("planes").addEventListener("focusout", function () { setTimeout(function () { var a = document.activeElement; if (late && !(a && a.hasAttribute("data-pc"))) { late = false; buildParts(); } }, 0); });
   function buildParts() {
     var info = (S.pv && S.pv.planes) || [], ae = document.activeElement, refocus = ae && ae.classList && ae.classList.contains("fpick") ? ae.getAttribute("data-fil") : null;
     S.planes.forEach(function (p, i) {
-      var el = $("parts" + i), meta = $("meta" + i); if (!el) return;
-      var pi = info[i];
+      var el = $("parts" + i); if (!el) return;
+      if (ae && ae.hasAttribute && ae.hasAttribute("data-pc") && el.contains(ae)) { late = true; return; }  // drawn when the box is left
+      var pi = info[i]; angleHint(i);
       var head = document.querySelector('[data-card="' + i + '"] .sw'); if (head) head.style.background = planeColor(i);
       if (!pi) { el.innerHTML = '<div class="lbl">Working…</div>'; return; }
-      if (pi.off) { el.innerHTML = '<div class="lbl">Off: kept, but not used when slicing.</div>'; if (meta) meta.textContent = "off"; return; }
-      if (!pi.parts.length) { el.innerHTML = '<div class="lbl">This plane doesn’t cut the object.</div>'; if (meta) meta.textContent = ""; return; }
-      if (meta) meta.textContent = pi.parts.length + (pi.parts.length > 1 ? " parts" : " part");
-      el.innerHTML = '<div class="lbl">Build direction of each part' + (pi.parts.length > 1 ? " · untick one to keep it flat" : "") + "</div>" + pi.parts.map(function (q, j) {
+      if (pi.off) { el.innerHTML = '<div class="lbl">Off: kept, but not used when slicing.</div>'; return; }
+      if (!pi.parts.length) { el.innerHTML = '<div class="lbl">This plane doesn’t cut the object.</div>'; return; }
+      var many = pi.parts.length > 1, fils = S.filaments && S.filaments.length > 1;
+      el.classList.toggle("fils", !!fils);
+      el.innerHTML = '<div class="cols lbl"><span>' + (many ? "Untick to keep flat" : "Part") + "</span><span>Build direction</span>" + (fils ? "<span>Filament</span>" : "") + "</div>" + pi.parts.map(function (q, j) {
         var b = p.split === false ? (p.build || "plane") : q.build || "plane", kind = typeof b === "object" ? "custom" : b;
         var lean = q.lean ? "the part leans " + fmt(q.lean[0], 0) + "°" + (q.lean[0] > 0.5 ? " " + leanWord(q.lean[1]) : "") : "";
-        var flat = kind === "vertical", many = pi.parts.length > 1;
+        var flat = kind === "vertical";
         var layers = flat ? "kept flat: flat layers, they wait for the cut parts" : q.tilt > 0.5 ? "its layers " + fmt(q.tilt, 0) + "° " + leanWord(q.dir) : "flat layers";
         var ct = typeof b === "object" ? b : {tilt: Math.round(q.tilt), dir: Math.round(q.dir)};
         return '<div class="part' + (flat ? " flat" : "") + '"><div class="pn">' +
-          (many ? '<label class="cutp" title="Untick: this part stays in flat layers, as if the plane didn’t cut it. Its layers wait for the cut parts, so the head doesn’t hit a taller neighbour.">' +
+          (many ? '<label class="cutp" title="Untick: this part stays in flat layers, as if the plane didn’t cut it. Its layers wait for the cut parts, so the head doesn’t hit a taller neighbor.">' +
             '<input type="checkbox" data-cut="' + i + ":" + j + '"' + (flat ? "" : " checked") + ' aria-label="Cut part ' + String.fromCharCode(97 + j) + '"></label>' : "") +
           '<span class="sw" style="background:' + (colorOf(q.slot) || "#999") + '"></span>' +
-          (many ? "Part " + String.fromCharCode(97 + j) : "Above the plane") + "<small>" + [lean, layers].filter(Boolean).join(" · ") + "</small></div>" +
+          (many ? "Part " + String.fromCharCode(97 + j) : "Above the plane") + "</div>" +
           '<select data-part="' + i + ":" + j + '" aria-label="Build direction"' + (flat ? " disabled" : "") + ">" + BUILDS.map(function (o) {
             return '<option value="' + o[0] + '"' + (o[0] === kind ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
             (flat ? '<option value="vertical" selected>Flat layers</option>' : "") + "</select>" +
-          (S.filaments && S.filaments.length > 1 ? '<div class="fil">Filament ' + filPicker(i, j, q.filament) + "</div>" : "") +
+          (fils ? '<div class="fil">' + filPicker(i, j, q.filament) + "</div>" : "") +
+          "<small>" + [lean, layers].filter(Boolean).join(", ") + "</small>" +
           (kind === "custom" ? '<div class="custom">Tilt <input type="number" data-pc="' + i + ":" + j + ':tilt" min="0" max="85" step="1" value="' + ct.tilt + '">° towards ' +
             '<input type="number" data-pc="' + i + ":" + j + ':dir" min="0" max="359" step="15" value="' + ct.dir + '">°</div>' : "") + "</div>";
       }).join("");
@@ -733,11 +794,25 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     }
     q.filament = f; slotFil = null; changed(); buildParts(); legend();
   }
-  function renderWarnings() {
-    var w = (S.pv && S.pv.warnings) || [];
-    if (S.pv && S.pv.compression > 1.001) w = w.concat(["Layers come out " + fmt(S.pv.compression, 1) + "× your layer height so the tilted part fits Orca’s layer count. For tilted layers of your usual height, set the layer height to " +
-      fmt(100 / S.pv.compression, 0) + " % of it (0.2 mm → " + fmt(0.2 / S.pv.compression, 2) + " mm)."]);
-    $("warn").innerHTML = w.map(function (t) { return '<div class="w">' + esc(t) + "</div>"; }).join("");
+  function renderWarnings() {  // each one line that says the point; a click opens the whole of it
+    var out = [], lean = {}, open = [].map.call(document.querySelectorAll("#warn details[open]"), function (d) { return d.getAttribute("data-w"); });
+    if (S.pv && S.pv.compression > 1.001) {
+      var to = fmt(100 / S.pv.compression, 0) + " % ", mm = "(0.2 mm → " + fmt(0.2 / S.pv.compression, 2) + " mm)";
+      out.push(["height", "Lower the layer height to " + to + mm, "Layers come out " + fmt(S.pv.compression, 1) + "× your layer height so the tilted part fits Orca’s layer count. For tilted layers of your usual height, set the layer height to " + to + "of it " + mm + "."]);
+    }
+    ((S.pv && S.pv.warnings) || []).forEach(function (t) {
+      var m = /^([^:]*): layers lean .*(head clears|warning angle)/.exec(t);
+      if (m && lean[m[2]]) { lean[m[2]].push(t); return; }
+      if (m) { out.push(lean[m[2]] = [m[2], m[1], t]); return; }
+      // a longer one: its line is what comes before the first bracket, semicolon or full stop
+      var point = t.length > 64 ? t.split(/ \(|; |\. /)[0] : t; out.push(point === t ? [t, t] : [t, point, t]);
+    });
+    $("warn").innerHTML = out.map(function (w) {
+      var all = w.slice(2), line = !/^(head clears|warning angle)$/.test(w[0]) ? w[1] : (all.length > 1 ? all.length + " parts lean" : w[1] + " leans") + " more than your " + w[0];
+      line = line.charAt(0).toUpperCase() + line.slice(1);
+      if (!all.length) return '<div class="w">' + esc(line) + "</div>";
+      return '<details class="w" data-w="' + esc(w[0]) + '"' + (open.indexOf(w[0]) >= 0 ? " open" : "") + "><summary>" + esc(line) + "</summary>" + all.map(function (t) { return "<p>" + esc(t) + "</p>"; }).join("") + "</details>";
+    }).join("");
   }
   function legend() {
     var items = ['<span><i style="background:' + (dark() ? "#7c868b" : "#a8b2b7") + '"></i>flat layers</span>'];
@@ -757,8 +832,9 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
       var v = Number(t.value); if (!isFinite(v)) return;
       var pl0 = S.planes[+i];
       if (k === "w" || k === "l" || k === "d") { if (!(v > 0)) return; v = Math.max(1, v); }
-      if (k === "ax" || k === "ay") { var a0 = anglesOf(pl0); setAngles(pl0, k === "ax" ? v : a0[0], k === "ay" ? v : a0[1]); angleHint(+i); }
+      if (k === "ax" || k === "ay") { var a0 = anglesOf(pl0); setAngles(pl0, k === "ax" ? v : a0[0], k === "ay" ? v : a0[1]); }
       else pl0[k] = v;
+      angleHint(+i);
       document.querySelectorAll('[data-i="' + i + '"][data-k="' + k + '"]').forEach(function (o) { if (o !== t && o.tagName === "INPUT") o.value = v; });
       if (+i !== S.sel) select(+i);
       changed(); return;
@@ -766,15 +842,21 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     var pc = t.getAttribute("data-pc");
     if (pc) {
       var a = pc.split(":"), q = S.pv.planes[+a[0]].parts[+a[1]], cur = typeof q.build === "object" ? Object.assign({}, q.build) : {tilt: Math.round(q.tilt), dir: Math.round(q.dir)};
-      cur[a[2]] = Number(t.value) || 0; setPartBuild(+a[0], +a[1], cur);
+      cur[a[2]] = a[2] === "tilt" ? Math.max(0, Math.min(85, Number(t.value) || 0)) : (((Number(t.value) || 0) % 360) + 360) % 360; setPartBuild(+a[0], +a[1], cur);
     }
   });
   document.addEventListener("change", function (ev) {
     var t = ev.target;
+    if (t.type === "number") {  // a box shows the number that is used, not one past the limits
+      var at = t.getAttribute("data-k"), of = S.planes[+t.getAttribute("data-i")], pd = (t.getAttribute("data-pc") || "").split(":"), pq = pd[2] && S.pv && S.pv.planes[+pd[0]].parts[+pd[1]];
+      if (at && of) t.value = at === "ax" || at === "ay" ? anglesOf(of)[at === "ax" ? 0 : 1] : num(of[at], 0);
+      else if (pq && typeof pq.build === "object") t.value = pq.build[pd[2]];
+      return;
+    }
     if (t.getAttribute("data-k") === "split") { S.planes[+t.getAttribute("data-i")].split = t.checked; changed(); return; }
     if (t.getAttribute("data-k") === "shape") {  // a new shape starts at the size the standard plane is drawn
       var sp = S.planes[+t.getAttribute("data-i")], size = Math.round(2 * stdHalf()), to = t.value;
-      ["shape", "w", "l", "d"].forEach(function (k) { if (to !== "rect" || (k !== "w" && k !== "l")) delete sp[k]; });
+      ["shape", "w", "l", "d", "spin"].forEach(function (k) { if (to !== "rect" || (k !== "w" && k !== "l")) delete sp[k]; });
       if (to === "rect") { sp.shape = "rect"; if (!(num(sp.w, 0) > 0)) sp.w = size; if (!(num(sp.l, 0) > 0)) sp.l = size; }
       else if (to === "circle") { sp.shape = "circle"; sp.d = size; }
       buildCards(); changed(); return;
@@ -787,6 +869,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     if (t.getAttribute("data-k") === "enabled") {
       var ep = S.planes[+t.getAttribute("data-i")];
       if (t.checked) delete ep.enabled; else ep.enabled = false;
+      t.closest(".card").classList.toggle("off", !t.checked); angleHint(+t.getAttribute("data-i"));
       changed(); return;
     }
     var pcut = t.getAttribute("data-cut");
@@ -799,7 +882,11 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   });
   document.addEventListener("click", function (ev) {
     var b = ev.target.closest ? ev.target.closest("button") : null; if (!b) return;
-    if (b.hasAttribute("data-del")) { S.planes.splice(+b.getAttribute("data-del"), 1); S.sel = Math.max(0, Math.min(S.sel, S.planes.length - 1)); buildCards(); changed(); }
+    if (b.hasAttribute("data-open")) {  // the other plane closes: this one's line stays under the pointer
+      var y0 = b.getBoundingClientRect().top; select(+b.getAttribute("data-open")); window.scrollBy(0, b.getBoundingClientRect().top - y0);
+    } else if (b.hasAttribute("data-del")) {  // the selected plane stays selected
+      var gone = +b.getAttribute("data-del"); S.planes.splice(gone, 1); if (gone < S.sel) S.sel--; S.sel = Math.max(0, Math.min(S.sel, S.planes.length - 1)); buildCards(); changed();
+    }
     else if (b.hasAttribute("data-reset")) {  // like the Cut tool's reset: flat, centred, half the object's height
       var ri = +b.getAttribute("data-reset"), rp = S.planes[ri];
       rp.x = 0; rp.y = 0; setAngles(rp, 0, 0); rp.z = Math.round(S.size[2] * 5) / 10;
@@ -812,13 +899,13 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     load(this.value);
   });
   var leaveArmed = 0;
-  function confirmLeave() {
+  function confirmLeave(again) {
     if (leaveArmed) { leaveArmed = 0; return true; }
     leaveArmed = setTimeout(function () { leaveArmed = 0; }, 4000);
-    status("Unsaved planes: pick the object again to discard them, or Save first.", "bad");
+    status("Unsaved planes: " + (again || "pick the object") + " again to discard them, or Save first.", "bad");
     return false;
   }
-  $("reload").addEventListener("click", function () { send({cmd: "hello"}); });
+  $("reload").addEventListener("click", function () { if (!S.dirty || confirmLeave("press Reload")) send({cmd: "hello"}); });
   $("add").addEventListener("click", function () {
     if (!S.mesh) return;
     var last = S.planes[S.planes.length - 1];
@@ -837,22 +924,12 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     if (msg === undefined || msg === "") { st.textContent = S.dirty ? "Unsaved changes" : (S.mesh ? "Saved planes are used when you slice." : ""); st.className = S.dirty ? "dirty" : ""; }
     else { st.textContent = msg; st.className = cls || ""; }
     $("save").disabled = !S.oid || !S.mesh || !S.dirty;
+    $("add").disabled = $("auto").disabled = $("pick").disabled = !S.mesh;
   }
 
   // ------------------------------------------------------------ 3D view
-  function normals(m) {
-    var v = m.v, f = m.f, n = new Float32Array(f.length);
-    for (var t = 0; t < f.length; t += 3) {
-      var a = f[t] * 3, b = f[t + 1] * 3, c = f[t + 2] * 3;
-      var ux = v[b] - v[a], uy = v[b + 1] - v[a + 1], uz = v[b + 2] - v[a + 2], wx = v[c] - v[a], wy = v[c + 1] - v[a + 1], wz = v[c + 2] - v[a + 2];
-      var nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx, l = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
-      n[t] = nx / l; n[t + 1] = ny / l; n[t + 2] = nz / l;
-    }
-    return n;
-  }
-  var VIEWS = {iso: [-0.75, 0.42], front: [0, 0.02], side: [-Math.PI / 2, 0.02], top: [0, Math.PI / 2 - 0.001]};
   function setView(name) {
-    var v = VIEWS[name] || VIEWS.iso; S.view.yaw = v[0]; S.view.pitch = v[1]; S.view.zoom = 1; S.view.px = 0; S.view.py = 0;
+    View3D.look(S.view, name);
     document.querySelectorAll(".vbtns button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-view") === name); });
     render();
   }
@@ -865,66 +942,53 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     var out = "rgb(" + Math.min(255, Math.round(r * k)) + "," + Math.min(255, Math.round(g * k)) + "," + Math.min(255, Math.round(b * k)) + ")";
     colourCache[key] = out; return out;
   }
+  var painter = View3D.painter();
+  // Each piece's layers are flat, so their height runs straight across it: [a, b, c, d] of a x + b y + c z + d per colour,
+  // from what the plugin says about each face (null: not straight, then a face has one shade)
+  function layerRuns(slots, phi) {
+    var pv = S.pv; if (pv.runs && pv.runsOf === S.mesh) return pv.runs;
+    var v = S.mesh.v, f = S.mesh.f, sums = {}, out = {}, big = Math.max(S.size[0], S.size[1], S.size[2], 1), t, i, j, q;
+    function mid(t) { var c = [0, 0, 0, 1]; for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) c[j] += v[3 * f[3 * t + i] + j] / (3 * big); return c; }
+    for (t = 0; t < phi.length; t++) {
+      var s = slots ? slots[t] : 0, m = sums[s] || (sums[s] = [[1e-7, 0, 0, 0, 0], [0, 1e-7, 0, 0, 0], [0, 0, 1e-7, 0, 0], [0, 0, 0, 1e-7, 0]]), c = mid(t);
+      for (i = 0; i < 4; i++) { for (j = 0; j < 4; j++) m[i][j] += c[i] * c[j]; m[i][4] += c[i] * phi[t]; }
+    }
+    Object.keys(sums).forEach(function (s) {  // least squares, by elimination
+      var m = sums[s];
+      for (i = 0; i < 4; i++) {
+        for (q = i, j = i + 1; j < 4; j++) if (Math.abs(m[j][i]) > Math.abs(m[q][i])) q = j;
+        var row = m[i]; m[i] = m[q]; m[q] = row;
+        for (j = 0; j < 4; j++) if (j !== i) { var k = m[j][i] / m[i][i]; for (q = i; q < 5; q++) m[j][q] -= k * m[i][q]; }
+      }
+      out[s] = [m[0][4] / m[0][0] / big, m[1][4] / m[1][1] / big, m[2][4] / m[2][2] / big, m[3][4] / m[3][3]];
+    });
+    for (t = 0; t < phi.length; t++) {
+      var r = out[slots ? slots[t] : 0], c2 = mid(t);
+      if (r && Math.abs((r[0] * c2[0] + r[1] * c2[1] + r[2] * c2[2]) * big + r[3] - phi[t]) > 0.06 + big / 2000) out[slots ? slots[t] : 0] = null;
+    }
+    pv.runs = out; pv.runsOf = S.mesh; return out;
+  }
+  function paintPart(ctx, W, H, dpr, base, diag) {
+    var nf = S.mesh.f.length / 3, seen = {};
+    var slots = S.pv && S.pv.slots && S.pv.slots.length === nf ? S.pv.slots : null, phi = S.pv && S.pv.phi && S.pv.phi.length === nf ? S.pv.phi : null;
+    function ink(slot) { return seen[slot] || (seen[slot] = View3D.shades(colorOf(slot) || base)); }
+    painter.paint(ctx, W, H, dpr, S.cam, diag, [{mesh: S.mesh, at: [0, 0], ink: ink, slots: slots, phi: phi, runs: phi ? layerRuns(slots, phi) : {}, band: Math.max(0.6, diag / 60)}]);
+  }
   function draw() {
-    var dpr = window.devicePixelRatio || 1, W = cv.clientWidth, H = cv.clientHeight;
-    if (!W || !H) return;
-    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
-    var ctx = cv.getContext("2d"); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, W, H);
+    var on = View3D.canvas(cv); if (!on) return;
+    var ctx = on[0], W = on[1], H = on[2], dpr = on[3];
     if (!S.mesh) return;
     var dk = dark(), base = dk ? "#7c868b" : "#a8b2b7";
     var sz = S.size, diag = Math.sqrt(sz[0] * sz[0] + sz[1] * sz[1] + sz[2] * sz[2]) || 1, zc = sz[2] / 2;
-    var cy = Math.cos(S.view.yaw), sy = Math.sin(S.view.yaw), cp = Math.cos(S.view.pitch), sp = Math.sin(S.view.pitch);
-    var s = S.view.zoom * Math.min(W, H) * 0.78 / diag, ox = W / 2 + S.view.px, oy = H / 2 + S.view.py + 6;
-    function P(x, y, z) {  // -> [screen x, screen y, depth]
-      var xr = x * cy - y * sy, yr = x * sy + y * cy, zr = z - zc;
-      return [ox + xr * s, oy - (yr * sp + zr * cp) * s, yr * cp - zr * sp];
-    }
-    S.cam = {cy: cy, sy: sy, cp: cp, sp: sp, s: s, ox: ox, oy: oy, zc: zc, P: P, diag: diag};
-    // build plate with a grid
-    var B = Math.max(sz[0], sz[1]) * 0.8 + 6, step = B > 60 ? 20 : 10;
-    var c0 = P(-B, -B, 0), c1 = P(B, -B, 0), c2 = P(B, B, 0), c3 = P(-B, B, 0);
-    ctx.beginPath(); ctx.moveTo(c0[0], c0[1]); ctx.lineTo(c1[0], c1[1]); ctx.lineTo(c2[0], c2[1]); ctx.lineTo(c3[0], c3[1]); ctx.closePath();
-    ctx.fillStyle = dk ? "rgba(255,255,255,0.05)" : "rgba(40,60,70,0.06)"; ctx.fill();
-    ctx.strokeStyle = dk ? "rgba(255,255,255,0.08)" : "rgba(40,60,70,0.10)"; ctx.lineWidth = 1;
-    for (var g = -Math.floor(B / step) * step; g <= B; g += step) {
-      var a1 = P(g, -B, 0), a2 = P(g, B, 0), b1 = P(-B, g, 0), b2 = P(B, g, 0);
-      ctx.beginPath(); ctx.moveTo(a1[0], a1[1]); ctx.lineTo(a2[0], a2[1]); ctx.moveTo(b1[0], b1[1]); ctx.lineTo(b2[0], b2[1]); ctx.stroke();
-    }
-    // the X, Y and Z axes at the plate's front-left corner, as Orca draws them at the bed's origin; over the part
-    // when that corner is nearer than the part's middle
+    S.cam = View3D.camera(S.view, S.view.zoom * Math.min(W, H) * 0.78 / diag, W / 2 + S.view.px, H / 2 + S.view.py + 6, [0, 0, zc]);
+    S.cam.diag = diag;
+    var P = S.cam.P, B = Math.max(sz[0], sz[1]) * 0.8 + 6, step = B > 60 ? 20 : 10, from = -Math.floor(B / step) * step;
+    View3D.plate(ctx, P, -B, -B, B, B, step, [from, from], dk);
+    // the axes over the part when their corner is nearer than the part's middle
     var axesOver = P(-B, -B, 0)[2] < P(0, 0, zc)[2];
-    if (!axesOver) plateAxes(ctx, P, B);
-    // mesh
-    var v = S.mesh.v, f = S.mesh.f, nrm = S.mesh.n, nv = v.length / 3, nf = f.length / 3;
-    var X = new Float32Array(nv), Y = new Float32Array(nv), D = new Float32Array(nv);
-    for (var i = 0; i < nv; i++) { var p = P(v[3 * i], v[3 * i + 1], v[3 * i + 2]); X[i] = p[0]; Y[i] = p[1]; D[i] = p[2]; }
-    var vis = [], depth = new Float32Array(nf), lx = -0.42, ld = -0.62, lu = 0.66;
-    var slots = S.pv && S.pv.slots && S.pv.slots.length === nf ? S.pv.slots : null, phi = S.pv && S.pv.phi && S.pv.phi.length === nf ? S.pv.phi : null;
-    for (var t = 0; t < nf; t++) {
-      var nx = nrm[3 * t], ny = nrm[3 * t + 1], nz = nrm[3 * t + 2];
-      var nxr = nx * cy - ny * sy, nyr = nx * sy + ny * cy, nD = nyr * cp - nz * sp;
-      if (nD > 0.02) continue;  // back face
-      depth[t] = D[f[3 * t]] + D[f[3 * t + 1]] + D[f[3 * t + 2]];
-      vis.push(t);
-    }
-    vis.sort(function (a, b) { return depth[b] - depth[a]; });
-    var band = Math.max(0.6, diag / 60);
-    for (var q = 0; q < vis.length; q++) {
-      t = vis[q];
-      var nx2 = nrm[3 * t], ny2 = nrm[3 * t + 1], nz2 = nrm[3 * t + 2];
-      var nxr2 = nx2 * cy - ny2 * sy, nyr2 = nx2 * sy + ny2 * cy;
-      var nU = nyr2 * sp + nz2 * cp, nD2 = nyr2 * cp - nz2 * sp;
-      var lam = Math.max(0, nxr2 * lx + nD2 * ld + nU * lu);
-      var k = 0.5 + 0.55 * lam;
-      var slot = slots ? slots[t] : 0, col = colorOf(slot) || base;
-      if (phi && Math.floor(phi[t] / band) % 2) k *= 0.86;
-      k = Math.round(k * 40) / 40;
-      var fill = shadeColour(col, k);
-      var a = f[3 * t], b = f[3 * t + 1], c = f[3 * t + 2];
-      ctx.beginPath(); ctx.moveTo(X[a], Y[a]); ctx.lineTo(X[b], Y[b]); ctx.lineTo(X[c], Y[c]); ctx.closePath();
-      ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = fill; ctx.lineWidth = 0.6; ctx.stroke();
-    }
-    if (axesOver) plateAxes(ctx, P, B);
+    if (!axesOver) View3D.axes(ctx, P, -B, -B, B * 0.5);
+    paintPart(ctx, W, H, dpr, base, diag);
+    if (axesOver) View3D.axes(ctx, P, -B, -B, B * 0.5);
     // planes
     var half = Math.max(sz[0], sz[1], sz[2]) * 0.62 + 2;
     // the plane drawn like a table top: its edges run along X and Y and only rise or fall with the two
@@ -962,38 +1026,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
       ctx.beginPath(); ctx.arc(a0[0], a0[1], 2.6, 0, 2 * Math.PI); ctx.fill();
     });
     drawHandles(ctx, P, diag, dk);
-    cornerAxes(ctx, H);
-  }
-  // Orca's axis colours (its 3D view and view cube): X red, Y green, Z blue
-  var AXES = [["X", [1, 0, 0], "#ff3c5b"], ["Y", [0, 1, 0], "#64c818"], ["Z", [0, 0, 1], "#2f88e9"]];
-  function plateAxes(ctx, P, B) {
-    var L = B * 0.5, o = P(-B, -B, 0);
-    ctx.lineWidth = 2; ctx.lineCap = "butt";
-    AXES.forEach(function (a) {
-      var e = P(-B + L * a[1][0], -B + L * a[1][1], L * a[1][2]);
-      ctx.strokeStyle = a[2]; ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(e[0], e[1]); ctx.stroke();
-    });
-  }
-  // the axes again in the view's bottom-left corner, labelled and turning with the view (Orca's view cube)
-  function cornerAxes(ctx, H) {
-    var k = S.cam, ox = 30, oy = H - 30, L = 21;
-    var arms = AXES.map(function (a) {
-      var d = a[1], xr = d[0] * k.cy - d[1] * k.sy, yr = d[0] * k.sy + d[1] * k.cy;
-      return {a: a, x: xr, y: -(yr * k.sp + d[2] * k.cp), depth: yr * k.cp - d[2] * k.sp};
-    });
-    arms.sort(function (p, q) { return q.depth - p.depth; });  // the far ones first
-    ctx.fillStyle = dark() ? "rgba(38,38,42,0.78)" : "rgba(255,255,255,0.72)";  // a backing, as Orca's cube has
-    ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(3, H - 63, 60, 60, 6); else ctx.rect(3, H - 63, 60, 60); ctx.fill();
-    ctx.lineWidth = 2.5; ctx.lineCap = "round"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.font = "600 11px " + getComputedStyle(document.body).fontFamily;
-    arms.forEach(function (m) {
-      ctx.strokeStyle = m.a[2]; ctx.fillStyle = m.a[2];
-      ctx.beginPath(); ctx.moveTo(ox, oy); ctx.lineTo(ox + L * m.x, oy + L * m.y); ctx.stroke();
-      var r = Math.hypot(m.x, m.y);
-      if (r > 0.2) ctx.fillText(m.a[0], ox + (L + 8) * m.x / Math.max(r, 0.6), oy + (L + 8) * m.y / Math.max(r, 0.6));
-      else ctx.fillText(m.a[0], ox + 9, oy - 9);  // pointing at you: its letter beside the middle
-    });
-    ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+    View3D.cornerAxes(ctx, H, S.cam, dk);
   }
   // ------------------------------------------------------------ gizmo (Unlayered-style handles)
   // blue arrows: height; red ring: turn around X; green ring: turn around Y; grey ball: slide
@@ -1013,7 +1046,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     return out;
   }
   function drawRing(ctx, pts, colour, hot, P, C, b, R) {
-    ctx.strokeStyle = colour; ctx.lineWidth = hot ? 3.2 : 2; ctx.globalAlpha = hot ? 1 : 0.85;
+    ctx.strokeStyle = colour; ctx.lineWidth = hot ? 4.5 : 2; ctx.globalAlpha = hot ? 1 : S.lit ? 0.5 : 0.85;
     ctx.beginPath(); pts.forEach(function (q, k) { if (k) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); }); ctx.stroke();
     ctx.lineWidth = 1.2;
     for (var k = 0; k < 72; k += 3) {  // ticks every 15 degrees, longer every 45
@@ -1030,24 +1063,24 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     var c = P(x, y, z), tip = P(x + n[0] * L * 0.8, y + n[1] * L * 0.8, z + n[2] * L * 0.8), up = P(x, y, z + H), dn = P(x, y, z - H);
     var R = L * 1.05, bx = ringBasis(0, pl), by = ringBasis(1, pl), rx = ringPoints(P, C, bx, R), ry = ringPoints(P, C, by, R);
     ctx.lineCap = "round";
-    drawRing(ctx, rx, HANDLE.rx, S.hover === "rx" || (S.dragging === "rx"), P, C, bx, R);
-    drawRing(ctx, ry, HANDLE.ry, S.hover === "ry" || (S.dragging === "ry"), P, C, by, R);
+    drawRing(ctx, rx, HANDLE.rx, hot("rx"), P, C, bx, R);
+    drawRing(ctx, ry, HANDLE.ry, hot("ry"), P, C, by, R);
     // build direction (the plane's normal), for reference
     ctx.strokeStyle = HANDLE.stick; ctx.lineWidth = 2.2;
     ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(tip[0], tip[1]); ctx.stroke();
     ctx.fillStyle = HANDLE.stick; ctx.beginPath(); ctx.arc(tip[0], tip[1], 3.2, 0, 2 * Math.PI); ctx.fill();
     // height arrows (world Z)
     [[up, 1], [dn, -1]].forEach(function (a) {
-      var q = a[0], ang = Math.atan2(q[1] - c[1], q[0] - c[0]), big = S.hover === "height" || S.dragging === "height";
-      ctx.strokeStyle = HANDLE.height; ctx.lineWidth = big ? 3 : 2;
+      var q = a[0], ang = Math.atan2(q[1] - c[1], q[0] - c[0]), big = hot("height");
+      ctx.strokeStyle = HANDLE.height; ctx.lineWidth = big ? 4.5 : 2;
       ctx.beginPath(); ctx.moveTo(c[0], c[1]); ctx.lineTo(q[0], q[1]); ctx.stroke();
-      var r = big ? 11 : 9; ctx.fillStyle = HANDLE.height; ctx.beginPath(); ctx.moveTo(q[0] + r * Math.cos(ang), q[1] + r * Math.sin(ang));
+      var r = big ? 13 : 9; ctx.fillStyle = HANDLE.height; ctx.beginPath(); ctx.moveTo(q[0] + r * Math.cos(ang), q[1] + r * Math.sin(ang));
       ctx.lineTo(q[0] + r * 0.6 * Math.cos(ang + 2.1), q[1] + r * 0.6 * Math.sin(ang + 2.1)); ctx.lineTo(q[0] + r * 0.6 * Math.cos(ang - 2.1), q[1] + r * 0.6 * Math.sin(ang - 2.1));
       ctx.closePath(); ctx.fill();
     });
     // move ball
     ctx.fillStyle = HANDLE.move; ctx.strokeStyle = dk ? "#1d2326" : "#ffffff"; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.arc(c[0], c[1], S.hover === "move" ? 8.5 : 7, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.arc(c[0], c[1], hot("move") ? 10 : 7, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
     S.gz = {c: c, tip: tip, up: up, dn: dn, rx: rx, ry: ry, C: C, R: R};
   }
   function ray(mx, my) {  // the view ray under the mouse, in object coordinates (depth grows away from the viewer)
@@ -1159,8 +1192,6 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
   }
   $("pick").addEventListener("click", function () { if (S.mesh) setPick(!S.pick); });
   document.addEventListener("keydown", function (ev) { if (ev.key === "Escape" && S.pick) setPick(false); });
-  $("planes").addEventListener("focusin", function (ev) { var c = ev.target.closest ? ev.target.closest(".card") : null; if (c) { var i = +c.getAttribute("data-card"); if (i !== S.sel) select(i); } });
-  $("planes").addEventListener("pointerdown", function (ev) { var c = ev.target.closest ? ev.target.closest(".card") : null; if (c) { var i = +c.getAttribute("data-card"); if (i !== S.sel) select(i); } });
   // orbit / pan / zoom
   var drag = null;
   function local(ev) { var r = cv.getBoundingClientRect(); return [ev.clientX - r.left, ev.clientY - r.top]; }
@@ -1185,14 +1216,13 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
     if (drag.handle) { dragHandle(drag.handle, drag.start, m[0], m[1], ev.shiftKey); return; }
     var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y; drag.x = ev.clientX; drag.y = ev.clientY;
     if (drag.pan) { S.view.px += dx; S.view.py += dy; }
-    else { S.view.yaw += dx * 0.01;  // the model turns the way the mouse moves (as in Orca)
- S.view.pitch = Math.max(-0.2, Math.min(Math.PI / 2 - 0.001, S.view.pitch + dy * 0.01)); }
+    else View3D.turn(S.view, dx, dy);
     document.querySelectorAll(".vbtns button").forEach(function (b) { b.classList.remove("on"); });
     render();
   });
   cv.addEventListener("pointerup", function () { if (drag && drag.handle) preview(true); drag = null; S.dragging = ""; showTip(null); cv.classList.remove("drag"); render(); });
   cv.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
-  cv.addEventListener("wheel", function (ev) { ev.preventDefault(); S.view.zoom = Math.max(0.3, Math.min(8, S.view.zoom * Math.exp(-ev.deltaY * 0.0015))); render(); }, {passive: false});
+  cv.addEventListener("wheel", function (ev) { ev.preventDefault(); View3D.zoom(S.view, ev.deltaY); render(); }, {passive: false});
   // double-click a face of the part: the selected plane (a new one if none) lies on it; off the part: the 3D view
   cv.addEventListener("dblclick", function (ev) { var m = local(ev); if (S.mesh && pickFace(m[0], m[1])) return; setView("iso"); });
   if (window.ResizeObserver) new ResizeObserver(render).observe($("view")); else window.addEventListener("resize", render);
@@ -1202,7 +1232,7 @@ footer { position: fixed; left: 0; right: 0; bottom: 0; height: 49px; background
 
   status("");
   send({cmd: "hello"});
-  window.__cp = {state: S, onMessage: onMessage, pickFace: pickFace, select: select, setPick: setPick, anglesOf: anglesOf,
+  window.__cp = {state: S, renderWarnings: renderWarnings, onMessage: onMessage, pickFace: pickFace, select: select, setPick: setPick, anglesOf: anglesOf,
     normalFromAngles: normalFromAngles, ringAngle: ringAngle, hitHandle: hitHandle, rings: RING, colorOf: colorOf,
     palette: PALETTE, undo: undo, sideOf: sideOf, outlineOf: outlineOf, meets: meets, history: function () { return hist.stack.length; }};
 })();

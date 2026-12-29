@@ -153,7 +153,7 @@ class NozzleTemps:
             return None
         n = self._nozzle(int(t.group(1)) if t else tool)
         temp = float(s.group(1))
-        if temp <= 0 or self.per_tool and "cooldown" in com:  # off, or parked (Orca's mark for a standby temperature)
+        if temp <= 0 or "cooldown" in com:  # off, or parked (Orca's mark for a standby temperature)
             if self.per_tool:
                 self.temp.pop(n, None)
                 self.held.pop(n, None)

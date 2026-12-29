@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Non-planar preview</title>
+<style>
+/* Orca's own look, as the plugin's other pages; laid out as Orca's Preview: the plate, the layers beside it, the line types */
+:root { color-scheme: light dark;
+  --bg: #ffffff; --bg2: #f4f4f4; --fg: #262e30; --label: #363636; --muted: #666666; --dis: #8f8f8f;
+  --border: #d4d4d4; --rule: #e6e6e6; --tabline: #cecece; --accent: #009688; --fill: #009688; --fill-h: #26a69a; --accent-fg: #fefefe; --link: #00766b;
+  --btn: #e4e4e4; --btn-h: #d6d6d6; --pill: #dedede; --pill-fg: #565656; --soft: #e5f0ee; --scroll: #8a8f92;
+  --font: "HarmonyOS Sans SC", var(--orca-font, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16'%3E%3Cpolyline points='11.5 6.5 6.5 9.5 1.5 6.5' style='fill:none;stroke:%23949494;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --tick: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 15 15'%3E%3Cpolyline points='12 5 5.5 10 2.5 6.5' style='fill:none;stroke:%23fff;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E");
+  --warn: #f07e4a; --warn-bg: rgba(240,126,74,.12); --err: #e14747; --err-t: #c42f2f; --err-bg: rgba(225,71,71,.11); --ok: #00766b;
+  --view-top: #f4f7f8; --view-bot: #e3e9eb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-orca-theme="light"]) { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #c6c7c9; --muted: #a2a2a6; --dis: #7c7c82;
+    --border: #4a4a51; --rule: #414148; --tabline: #54545b; --fill: #00675b; --fill-h: #008172; --link: #35b8aa; --ok: #35b8aa;
+    --btn: #43434a; --btn-h: #53535b; --pill: #27272a; --pill-fg: #a2a2a6; --soft: #283835; --scroll: #6e7477;
+    --warn-bg: rgba(240,126,74,.16); --err-t: #ff8d86; --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
+}
+:root[data-orca-theme="dark"] { --bg: #2d2d31; --bg2: #36363b; --fg: #efeff0; --label: #c6c7c9; --muted: #a2a2a6; --dis: #7c7c82;
+    --border: #4a4a51; --rule: #414148; --tabline: #54545b; --fill: #00675b; --fill-h: #008172; --link: #35b8aa; --ok: #35b8aa;
+    --btn: #43434a; --btn-h: #53535b; --pill: #27272a; --pill-fg: #a2a2a6; --soft: #283835; --scroll: #6e7477;
+    --warn-bg: rgba(240,126,74,.16); --err-t: #ff8d86; --err-bg: rgba(225,71,71,.16); --view-top: #30363a; --view-bot: #1f2326; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { scrollbar-color: var(--scroll) var(--bg); }
+html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); color: var(--fg); }
+body { display: flex; font: 13px/1.4 var(--font); }
+.view { position: relative; flex: 1 1 auto; min-width: 0; overflow: hidden; background: linear-gradient(180deg, var(--view-top), var(--view-bot)); }
+#cv { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#cv.drag { cursor: grabbing; }
+.stale #cv { opacity: .45; }
+.vbtns { position: absolute; top: 12px; right: 72px; display: flex; height: 22px; border-radius: 11px; background: var(--pill); }
+.vbtns button { font: 12px/22px var(--font); border: 0; border-radius: 11px; background: transparent; color: var(--pill-fg); padding: 0 9px; cursor: pointer; }
+.vbtns button:hover { color: var(--fg); }
+.vbtns button.on { background: var(--fill); color: var(--accent-fg); }
+input[type="range"] { -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 14px; margin: 0; padding: 0; border: 0; background: none; cursor: pointer; }
+input[type="range"]::-webkit-slider-runnable-track { height: 2px; background: var(--border); }
+input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 10px; height: 10px; margin-top: -4px; border: 0; border-radius: 50%; background: var(--accent); }
+input[type="range"]::-moz-range-track { height: 2px; background: var(--border); }
+input[type="range"]::-moz-range-thumb { width: 10px; height: 10px; border: 0; border-radius: 50%; background: var(--accent); }
+.layers { position: absolute; top: 12px; right: 12px; bottom: 16px; width: 48px; display: flex; flex-direction: column; align-items: center; }
+.layers output { flex: none; width: 48px; padding: 3px 0; border-radius: 4px; background: var(--fill); color: var(--accent-fg); font-size: 11px; line-height: 14px; text-align: center; font-variant-numeric: tabular-nums; }
+.layers output b { display: block; font-weight: 600; }
+.track { position: relative; flex: 1 1 auto; width: 48px; margin-top: 8px; }
+.track input { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-90deg); }
+.msg { position: absolute; left: 24px; right: 84px; top: 50%; transform: translateY(-50%); text-align: center; color: var(--muted); font-size: 13px; pointer-events: none; }
+.msg b { display: block; margin-bottom: 4px; color: var(--label); font-size: 15px; }
+aside { flex: none; width: 300px; overflow-y: auto; padding: 12px; border-left: 1px solid var(--border); }
+h2 { margin: 16px 0 6px; font-size: 13px; font-weight: 700; color: var(--label); }
+h2:first-child { margin-top: 0; }
+select { width: 100%; height: 26px; margin: 0; font: 13px var(--font); color: var(--fg); border: 1px solid var(--border); outline: none; cursor: pointer; }
+:root select { appearance: none; -webkit-appearance: none; border-radius: 0; padding: 0 6px 0 24px; background-color: var(--bg);
+  background-image: var(--chevron); background-repeat: no-repeat; background-position: 4px 50%; background-size: 16px 16px; }
+:root select:hover, :root select:focus { border-color: var(--accent); }
+input[type="checkbox"] { appearance: none; -webkit-appearance: none; flex: none; position: relative; width: var(--cb, 15px); height: var(--cb, 15px); margin: 0; vertical-align: -3px;
+  min-width: var(--cb, 15px); max-width: var(--cb, 15px); min-height: var(--cb, 15px); max-height: var(--cb, 15px); padding: 0;  /* (R103) */
+  border: 1px solid var(--dis); border-radius: 0; background: var(--bg) center / contain no-repeat; background-origin: border-box; cursor: pointer; }
+input[type="checkbox"]:hover { border-color: var(--accent); }
+input[type="checkbox"]:checked { border-color: var(--accent); background-color: var(--accent); background-image: var(--tick); }
+input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
+// it took the arrow off every dropdown (Orca 2.5.4) and made the toggle boxes 18 x 15 (R103). This page styles all of
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#legend { margin-top: 6px; }
+#legend label { display: flex; align-items: center; min-height: 24px; color: var(--label); cursor: pointer; }
+#legend label.none { cursor: default; }
+#legend i { flex: none; width: 14px; height: 14px; margin-right: 8px; border-radius: 2px; box-shadow: inset 0 0 0 1px rgba(128,128,128,.35); }
+#legend span { flex: 1 1 auto; }
+#legend .off { color: var(--dis); }
+.kv { display: flex; justify-content: space-between; gap: 12px; min-height: 22px; color: var(--label); } .kv b { font-weight: 400; color: var(--fg); font-variant-numeric: tabular-nums; }
+.note { margin: 6px 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.w, .note.warn { margin: 6px 0 0; padding: 7px 10px 7px 30px; border-radius: 4px; background: var(--warn-bg) 10px 8px / 14px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 14 14'%3E%3Cpath d='M7 1.8L12.8 12H1.2zM7 5.6v3M7 10.3v.1' style='fill:none;stroke:%23f07e4a;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round'/%3E%3C/svg%3E"); box-shadow: inset 3px 0 0 var(--warn); color: var(--fg); font-size: 12px; }
+summary { cursor: pointer; color: var(--link); list-style: none; display: inline-flex; align-items: center; gap: 4px; min-height: 26px; }
+summary::-webkit-details-marker { display: none; }
+summary::before { content: ""; flex: none; width: 16px; height: 16px; margin-left: -4px; background: var(--chevron) center / 16px 16px no-repeat; transform: rotate(-90deg); }
+details[open] > summary::before { transform: none; }
+.w > summary { display: flex; align-items: center; gap: 6px; min-height: 17px; padding: 0; color: var(--fg); font-weight: 600; } .w > summary::before { order: 1; margin-left: auto; }
+.w p { margin: 6px 0 0; }
+@media (max-width: 700px) { aside { width: 220px; } }
+</style>
+<script>
+// (R105) Orca adds a sheet of its own to a plugin's docked panel (<style id="orca-plugin-defaults">: inputs, dropdowns
+// and buttons padded, on its background, with rounded corners), and it can land after this page's styles and win:
+// it took the arrow off every dropdown (Orca 2.5.4) and made the toggle boxes 18 x 15 (R103). This page styles all of
+// that itself, so the sheet is switched off wherever and whenever it lands.
+(function () {
+  function off() { var s = document.getElementById("orca-plugin-defaults"); if (s && s.media !== "not all") s.media = "not all"; }
+  off();
+  if (window.MutationObserver) new MutationObserver(off).observe(document.documentElement, {childList: true, subtree: true});
+  document.addEventListener("DOMContentLoaded", off);
+})();
+</script></head>
+<body>
+<div class="view" id="view">
+  <canvas id="cv" aria-label="3D view of the printed lines"></canvas>
+  <div class="vbtns" id="views" hidden><button data-view="iso" class="on">3D</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button></div>
+  <div class="layers" id="layers" hidden><output id="at"></output><div class="track" id="track"><input type="range" id="layer" min="1" max="1" step="1" value="1" aria-label="Layer"></div></div>
+  <div class="msg" id="msg" role="status"></div>
+</div>
+<aside id="side" hidden>
+  <h2 id="schemeName">Color scheme</h2>
+  <select id="scheme" aria-labelledby="schemeName"><option value="kind">Line type</option><option value="tool">Filament</option></select>
+  <div id="legend"></div>
+  <h2>This plate</h2>
+  <div class="kv" id="timeRow"><span>Print time</span><b id="time"></b></div>
+  <div class="kv"><span>Highest line</span><b id="top"></b></div>
+  <p class="note" id="summary"></p>
+  <div id="notes"></div>
+  <p class="note">These are the lines the exported G-code prints. On printers other than Bambu Lab, Orca's own Preview shows the plate as it was before Non-planar worked on it.</p>
+</aside>
+<script>
+// The toggle boxes sit on whole device pixels. At a fractional screen scale (Windows 125 / 150 / 175 %) a 15 px box is
+// 18.75 device pixels and its place is rarely a whole pixel, so its edges blur unevenly: not a perfect square, as
+// Orca's. The size is a whole number of device pixels (15 CSS px, or 16 where that is whole) and each box is
+// nudged onto the pixel grid (position: relative; left / top), again whenever the page changes or scrolls.
+(function () {
+  var root = document.documentElement, queued = false;
+  function snap() {
+    queued = false;
+    var r = window.devicePixelRatio || 1, S = 15, best = 9, c, e;
+    [15, 16, 14, 17, 13, 18].forEach(function (k) { e = Math.abs(k * r - Math.round(k * r)); if (e < best - 1e-9) { best = e; S = k; } });
+    root.style.setProperty("--cb", S + "px");
+    var all = [].slice.call(document.querySelectorAll("input[type=checkbox]")), rects = [];
+    all.forEach(function (el) { el.style.left = el.style.top = "0px"; });
+    all.forEach(function (el) { rects.push(el.offsetParent ? el.getBoundingClientRect() : null); });
+    all.forEach(function (el, i) { var b = rects[i]; if (!b) return;
+      el.style.left = ((Math.round(b.left * r) - b.left * r) / r) + "px"; el.style.top = ((Math.round(b.top * r) - b.top * r) / r) + "px"; });
+  }
+  function later() { if (!queued) { queued = true; requestAnimationFrame(snap); } }
+  window.addEventListener("resize", later); window.addEventListener("scroll", later, true); window.addEventListener("load", later);
+  document.addEventListener("DOMContentLoaded", function () {
+    snap(); new MutationObserver(later).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden", "class", "open"] });
+  });
+})();
+</script>
+<script src="view3d.js"></script>
+<script>
+(function () {
+  "use strict";
+  var host = window.orca, $ = function (id) { return document.getElementById(id); }, cv = $("cv");
+  function send(m) { try { if (host && host.postMessage) host.postMessage(m); } catch (e) {} }
+  // Orca's Preview colours (libvgcode)
+  var INK = {"inner wall": "#ffe64d", "outer wall": "#ff7d38", "overhang wall": "#1f1fff", "sparse infill": "#b03029", "internal solid infill": "#9654cc",
+    "top surface": "#f04040", "bottom surface": "#665cc7", "ironing": "#ff8c69", "bridge": "#4d80ba", "internal bridge": "#4d80ba", "gap infill": "#ffffff",
+    "skirt": "#00876e", "brim": "#003b6e", "support": "#00ff00", "support interface": "#008000", "support transition": "#004000", "prime tower": "#b3e3ab", "multiple": "#808080"};
+  // inside the walls: on a large plate not drawn far below the shown layer, where walls and tops cover them
+  var INSIDE = {"inner wall": 1, "sparse infill": 1, "internal solid infill": 1, "internal bridge": 1, "gap infill": 1}, DEEP = 30;
+  var S = {L: null, D: null, view: {}, off: {kind: {}, tool: {}}, scheme: "kind", layer: 0, cam: null};
+  View3D.look(S.view, "iso");
+  function dark() { var t = document.documentElement.getAttribute("data-orca-theme"); return t ? t === "dark" : !!(window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches); }
+  function numbers(b64, Kind) {
+    var s = atob(b64), n = s.length, a = new Uint8Array(n);
+    for (var i = 0; i < n; i++) a[i] = s.charCodeAt(i);
+    return new Kind(a.buffer);
+  }
+  function message(title, text) { $("msg").innerHTML = ""; if (title) { var b = document.createElement("b"); b.textContent = title; $("msg").appendChild(b); $("msg").appendChild(document.createTextNode(text || "")); } }
+
+  // ------------------------------------------------------------ what the plugin says
+  function onMessage(m) {
+    if (!m) return;
+    if (m.type === "state") {
+      document.body.classList.toggle("stale", !!S.L);
+      if (m.state === "slicing") message("Slicing…");
+      else if (m.state === "working") message("Working out the real lines…", "A large plate takes a while.");
+      else if (m.state === "error") { clear(); message("No preview", m.text); }
+      else if (m.state === "old" && S.L) { document.body.classList.remove("stale"); message(); }
+      else { clear(); message("Slice the plate", "Its lines show here as they will really print."); }
+    } else if (m.type === "picture") show(m);
+  }
+  function clear() { S.L = null; ["views", "layers", "side"].forEach(function (id) { $(id).hidden = true; }); document.body.classList.remove("stale"); draw(); }
+  function show(m) {
+    var D = m.lines, was = S.L && S.L.layers.length, whole = !S.L || S.layer === was;
+    S.D = m;
+    if (!D.count) { clear(); message("Nothing to show", m.why || "The sliced file has no printed lines."); return; }
+    S.L = {p: numbers(D.points, Int16Array), ends: numbers(D.ends, Uint32Array), kind: numbers(D.kind, Uint8Array), tool: numbers(D.tool, Uint8Array),
+      wide: numbers(D.width, Uint8Array), high: numbers(D.height, Uint8Array), layers: D.layers};
+    if (was !== D.layers.length || whole) S.layer = whole ? D.layers.length : Math.min(S.layer, D.layers.length);
+    $("layer").max = D.layers.length; $("layer").value = S.layer;
+    ["views", "layers", "side"].forEach(function (id) { $(id).hidden = false; });
+    document.body.classList.remove("stale"); message();
+    $("timeRow").hidden = !m.time; $("time").textContent = m.time; $("top").textContent = D.max[2].toFixed(2) + " mm";
+    $("summary").textContent = m.why || (m.summary ? "Non-planar: " + m.summary + "." : ""); $("summary").hidden = !$("summary").textContent;
+    $("notes").innerHTML = ""; m.notes.forEach(function (t) {  // a long one: its point as one line, the whole of it on a click (as in Cut planes)
+      var point = t.length > 64 ? t.split(/ \(|; |\. /)[0] : t, w = document.createElement(point === t ? "div" : "details"), s = w;
+      w.className = "w";
+      if (point !== t) { s = document.createElement("summary"); w.appendChild(s); var p = document.createElement("p"); p.textContent = t; w.appendChild(p); }
+      s.textContent = point.charAt(0).toUpperCase() + point.slice(1); $("notes").appendChild(w);
+    });
+    var many = {}; for (var i = 0; i < S.L.tool.length; i++) many[S.L.tool[i]] = 1;
+    S.tools = Object.keys(many).map(Number);
+    track(); legend(); layerAt(S.layer);
+  }
+
+  // ------------------------------------------------------------ colours
+  function rows() {  // [what it is, its name, its colour]
+    var m = S.D;
+    if (S.scheme === "tool") return S.tools.map(function (t) { return [t, "Filament " + (t + 1) + (m.names[t] ? "  " + m.names[t] : ""), m.colours[t] || "#ff7d38"]; });
+    return m.lines.kinds.map(function (n, k) { return [k, n, INK[n.toLowerCase()] || "#808080"]; });
+  }
+  function legend() {
+    if (!S.L) return;
+    var box = $("legend"), off = S.off[S.scheme]; box.innerHTML = "";
+    rows().forEach(function (r) {
+      var id = S.scheme === "kind" ? r[1] : r[0], lab = document.createElement("label"), i = document.createElement("i"), s = document.createElement("span"), c = document.createElement("input");
+      i.style.background = r[2]; s.textContent = r[1]; c.type = "checkbox"; c.checked = !off[id]; lab.className = off[id] ? "off" : "";
+      c.onchange = function () { off[id] = !c.checked; lab.className = c.checked ? "" : "off"; draw(); };
+      lab.appendChild(i); lab.appendChild(s); lab.appendChild(c); box.appendChild(lab);
+    });
+  }
+
+  // ------------------------------------------------------------ the picture: every line a round bead, the nearest kept at each pixel
+  var pic = null, fine = 2, still = 0, BULGE = [], EDGE = [];
+  for (var q = 0; q <= 16; q++) { BULGE.push(Math.sqrt(1 - q * q / 256)); EDGE.push(Math.round(14 * (1 - BULGE[q]))); }
+  function paint(ctx, W, H, dpr, k, quick) {
+    var begun = Date.now(), best = Math.min(fine * dpr, Math.sqrt(4e6 / (W * H))), scale = quick ? Math.min(best, quick) : best, w = Math.round(W * scale), h = Math.round(H * scale);
+    if (!pic || pic.w !== w || pic.h !== h) {
+      var c = document.createElement("canvas"); c.width = w; c.height = h;
+      var img = c.getContext("2d").createImageData(w, h);
+      pic = {w: w, h: h, c: c, img: img, px: new Uint32Array(img.data.buffer), z: new Float32Array(w * h)};
+    }
+    var px = pic.px, zb = pic.z, L = S.L, D = S.D.lines, p = L.p, unit = D.unit, off = S.off, inks = {}, i, x, y;
+    px.fill(0); zb.fill(1e30);
+    rows().forEach(function (r) { inks[r[0]] = View3D.shades(r[2]); });
+    var hideKind = D.kinds.map(function (n) { return S.scheme === "kind" && !!off.kind[n]; }), any = hideKind.some(Boolean) || Object.keys(off.tool).some(function (t) { return off.tool[t]; });
+    var inside = D.kinds.map(function (n) { return !any && !!INSIDE[n.toLowerCase()]; });
+    var s = k.s * scale, a = s * unit, mz = D.mid[2] - k.zc, ox = k.ox * scale, oy = k.oy * scale - mz * k.cp * s, d0 = -mz * k.sp;
+    var ux = k.cy * a, uy = -k.sy * a, vx = -k.sy * k.sp * a, vy = -k.cy * k.sp * a, vz = -k.cp * a, ex = k.sy * k.cp * unit, ey = k.cy * k.cp * unit, ez = -k.sp * unit;
+    var from = 0, last = S.layer < L.layers.length ? L.layers[S.layer] : L.ends.length, deep = D.count > 4e5 && S.layer > DEEP ? L.layers[S.layer - DEEP] : 0;
+    for (var n = 0; n < last; n++) {
+      var a0 = n ? L.ends[n - 1] : 0, a1 = L.ends[n], kind = L.kind[n], tool = L.tool[n];
+      if (hideKind[kind] || (S.scheme === "tool" && off.tool[tool]) || (n < deep && inside[kind])) continue;
+      var ink = inks[S.scheme === "tool" ? tool : kind], hw = L.wide[n] * 0.005 * s, hh = L.high[n] * 0.005 * s, bump = L.wide[n] * 0.004;
+      var X = p[3 * a0], Y = p[3 * a0 + 1], Z = p[3 * a0 + 2], x0 = ox + X * ux + Y * uy, y0 = oy + X * vx + Y * vy + Z * vz, z0 = d0 + X * ex + Y * ey + Z * ez;
+      for (var j = a0 + 1; j < a1; j++) {
+        X = p[3 * j]; Y = p[3 * j + 1]; Z = p[3 * j + 2];
+        var x1 = ox + X * ux + Y * uy, y1 = oy + X * vx + Y * vy + Z * vz, z1 = d0 + X * ex + Y * ey + Z * ez;
+        // which way the bead's side faces: its light, and how wide it looks from here
+        var gx = p[3 * j] - p[3 * j - 3], gy = p[3 * j + 1] - p[3 * j - 2], g = Math.sqrt(gx * gx + gy * gy) || 1, sx = -gy / g, sy = gx / g;
+        var side = sx * k.cy - sy * k.sy, deepness = sx * k.sy + sy * k.cy;
+        if (deepness > 0) { side = -side; deepness = -deepness; }
+        var light = Math.round(50 * (0.72 - 0.34 * deepness * (0.8 - 0.35 * side) * k.cp + 0.22 * k.sp));
+        var dx = x1 - x0, dy = y1 - y0, len = Math.sqrt(dx * dx + dy * dy), nx, ny;
+        if (len > 1e-6) { nx = -dy / len; ny = dx / len; } else { nx = 0; ny = 1; }
+        var r1 = hw * (side * nx - deepness * k.sp * ny), r2 = hh * k.cp * ny, half = Math.max(0.55, Math.sqrt(r1 * r1 + r2 * r2));
+        line(x0, y0, z0, x1, y1, z1, dx, dy, len, half, ink, Math.min(80, light), bump);
+        x0 = x1; y0 = y1; z0 = z1;
+      }
+    }
+    function line(x0, y0, z0, x1, y1, z1, dx, dy, len, half, ink, light, bump) {
+      var e = len > 1e-6 ? 0.7 * half / len : 0, t, u, v, at, col, d, m, hv, c, lo, hi, i0, i1, f;
+      if (len <= 1e-6) { dx = 0.7 * half; dy = 0; x0 -= dx / 2; }
+      if (Math.abs(dx) >= Math.abs(dy)) {
+        if (dx < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = z0; z0 = z1; z1 = t; dx = -dx; dy = -dy; }
+        m = dy / dx; hv = half * Math.sqrt(1 + m * m); f = (z1 - z0) / dx;
+        i0 = Math.max(0, Math.ceil(x0 - e * dx - 0.5)); i1 = Math.min(w - 1, Math.floor(x0 + dx + e * dx - 0.5));
+        for (u = i0; u <= i1; u++) {
+          t = Math.max(0, Math.min(dx, u + 0.5 - x0)); c = y0 + m * (u + 0.5 - x0); d = z0 + f * t;
+          lo = Math.max(0, Math.ceil(c - hv - 0.5)); hi = Math.min(h - 1, Math.floor(c + hv - 0.5));
+          for (v = lo, at = lo * w + u; v <= hi; v++, at += w) { q = Math.abs(v + 0.5 - c) / hv * 16 | 0; col = d - bump * BULGE[q]; if (col < zb[at]) { zb[at] = col; px[at] = ink[light - EDGE[q]]; } }
+        }
+      } else {
+        if (dy < 0) { t = x0; x0 = x1; x1 = t; t = y0; y0 = y1; y1 = t; t = z0; z0 = z1; z1 = t; dx = -dx; dy = -dy; }
+        m = dx / dy; hv = half * Math.sqrt(1 + m * m); f = (z1 - z0) / dy;
+        i0 = Math.max(0, Math.ceil(y0 - e * dy - 0.5)); i1 = Math.min(h - 1, Math.floor(y0 + dy + e * dy - 0.5));
+        for (v = i0; v <= i1; v++) {
+          t = Math.max(0, Math.min(dy, v + 0.5 - y0)); c = x0 + m * (v + 0.5 - y0); d = z0 + f * t;
+          lo = Math.max(0, Math.ceil(c - hv - 0.5)); hi = Math.min(w - 1, Math.floor(c + hv - 0.5));
+          for (u = lo, at = v * w + lo; u <= hi; u++, at++) { q = Math.abs(u + 0.5 - c) / hv * 16 | 0; col = d - bump * BULGE[q]; if (col < zb[at]) { zb[at] = col; px[at] = ink[light - EDGE[q]]; } }
+        }
+      }
+    }
+    pic.c.getContext("2d").putImageData(pic.img, 0, 0);
+    ctx.imageSmoothingQuality = "high"; ctx.drawImage(pic.c, 0, 0, W, H);
+    S.took = Date.now() - begun;
+  }
+  function render(quick) {
+    var on = View3D.canvas(cv); if (!on || !S.L) return;
+    var ctx = on[0], W = on[1], H = on[2], dpr = on[3], D = S.D.lines, dk = dark(), lo = D.min, hi = D.max, b = S.D.bed;
+    var mid = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, hi[2] / 2], size = Math.max(10, Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2]));
+    var room = Math.max(120, W - 70);
+    S.cam = View3D.camera(S.view, S.view.zoom * Math.min(room, H) * 0.86 / size, room / 2 + S.view.px, H / 2 + S.view.py, [D.mid[0], D.mid[1], mid[2]]);
+    var P = S.cam.P, B = b || [lo[0] - 20, lo[1] - 20, hi[0] + 20, hi[1] + 20];
+    View3D.plate(ctx, P, B[0], B[1], B[2], B[3], 10, [B[0], B[1]], dk);
+    var over = P(B[0], B[1], 0)[2] < P(mid[0], mid[1], mid[2])[2], arm = 0.12 * Math.max(B[2] - B[0], B[3] - B[1]);
+    if (!over) View3D.axes(ctx, P, B[0], B[1], arm);
+    paint(ctx, W, H, dpr, S.cam, quick);
+    if (over) View3D.axes(ctx, P, B[0], B[1], arm);
+    View3D.cornerAxes(ctx, H, S.cam, dk);
+  }
+  // while the view turns: as fine as the computer keeps up with; then once more, sharp
+  var asked = 0, sharp = 1;
+  function draw(moving) {
+    clearTimeout(still);
+    if (moving) still = setTimeout(function () { render(); }, 160);
+    if (!asked) asked = requestAnimationFrame(function () {
+      asked = 0; render(moving ? sharp : 0);
+      if (moving && S.took > 45) sharp = Math.max(0.35, sharp * 0.8); else if (moving && S.took < 18) sharp = Math.min(2, sharp * 1.15);
+    });
+  }
+
+  // ------------------------------------------------------------ layers
+  function track() { $("layer").style.width = $("track").clientHeight + "px"; }
+  function layerAt(n) {
+    S.layer = Math.max(1, Math.min(S.L.layers.length, n)); $("layer").value = S.layer;
+    var D = S.D.lines, z = D.tops[S.layer - 1], low = D.lows[S.layer - 1], b = document.createElement("b");
+    b.textContent = z == null ? "-" : z.toFixed(2); $("at").innerHTML = ""; $("at").appendChild(b); $("at").appendChild(document.createTextNode(S.layer));
+    $("at").title = "Layer " + S.layer + " of " + S.L.layers.length + (z == null ? "" : z - low > 0.05 ? ": from " + low.toFixed(2) + " to " + z.toFixed(2) + " mm" : ": at " + z.toFixed(2) + " mm");
+    draw(true);
+  }
+  $("layer").addEventListener("input", function () { layerAt(+this.value); });
+  $("layers").addEventListener("wheel", function (ev) { ev.preventDefault(); if (S.L) layerAt(S.layer - Math.sign(ev.deltaY)); }, {passive: false});
+  $("scheme").addEventListener("change", function () { S.scheme = this.value; legend(); draw(); });
+
+  // ------------------------------------------------------------ the mouse, as in Orca
+  var drag = null;
+  function lit(name) { document.querySelectorAll(".vbtns button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-view") === name); }); }
+  cv.addEventListener("pointerdown", function (ev) { if (!S.L) return; drag = {x: ev.clientX, y: ev.clientY, pan: ev.shiftKey || ev.button > 0}; cv.classList.add("drag"); try { cv.setPointerCapture(ev.pointerId); } catch (e) {} });
+  cv.addEventListener("pointermove", function (ev) {
+    if (!drag) return;
+    var dx = ev.clientX - drag.x, dy = ev.clientY - drag.y; drag.x = ev.clientX; drag.y = ev.clientY;
+    if (drag.pan) { S.view.px += dx; S.view.py += dy; } else { View3D.turn(S.view, dx, dy); lit(""); }
+    draw(true);
+  });
+  ["pointerup", "pointercancel"].forEach(function (n) { cv.addEventListener(n, function () { drag = null; cv.classList.remove("drag"); }); });
+  cv.addEventListener("contextmenu", function (ev) { ev.preventDefault(); });
+  cv.addEventListener("wheel", function (ev) {  // towards the mouse, as in Orca
+    ev.preventDefault(); if (!S.cam) return;
+    var r = cv.getBoundingClientRect(), z = S.view.zoom, mx = ev.clientX - r.left, my = ev.clientY - r.top;
+    View3D.zoom(S.view, ev.deltaY, 80); var f = S.view.zoom / z;
+    S.view.px += (mx - S.cam.ox) * (1 - f); S.view.py += (my - S.cam.oy) * (1 - f); draw(true);
+  }, {passive: false});
+  function setView(name) { View3D.look(S.view, name); lit(name); draw(); }
+  cv.addEventListener("dblclick", function () { setView("iso"); });
+  document.querySelectorAll(".vbtns button").forEach(function (b) { b.addEventListener("click", function () { setView(b.getAttribute("data-view")); }); });
+  function again() { track(); draw(); }
+  if (window.ResizeObserver) new ResizeObserver(again).observe($("view")); else window.addEventListener("resize", again);
+  if (window.matchMedia) try { matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function () { draw(); }); } catch (e) {}
+  if (window.MutationObserver) new MutationObserver(function () { draw(); }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-orca-theme"]});
+
+  onMessage({type: "state", state: "empty"});
+  if (host && host.onMessage) host.onMessage(function (m) { try { onMessage(m); } catch (e) { message("No preview", String(e)); } });
+  send({cmd: "hello"});
+  window.__pv = {state: S, onMessage: onMessage, layer: layerAt, render: render};
+})();
+</script>
+</body></html>
