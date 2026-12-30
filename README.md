@@ -1,6 +1,6 @@
 # Non-planar OrcaSlicer plugin
 
-Non-planar printing for **stock OrcaSlicer 2.5+**, as a slicing-pipeline plugin: no forked slicer.
+Non-planar printing for **stock OrcaSlicer 2.5.1 or newer**, as a slicing-pipeline plugin: no forked slicer.
 
 <p align="center">
 <img src="images/printing.gif" width="720" alt="Animation: a print head laying curved top layers on a wavy plate">
@@ -103,7 +103,7 @@ fan, settings per mode). Twenty-six **[test models](test-kit/)** come with the s
 **From OrcaSlicer's plugin hub:** open the [Non-planar plugin page](https://cloud.orcaslicer.com/app/plugins/plugin-hub/303b49b9-6419-4c2e-87d3-ff3f7a895732) and add it to your OrcaSlicer, then
 go on at step 4. **Or by hand:**
 
-1. OrcaSlicer **2.5.0 or newer**, in **Advanced** mode.
+1. OrcaSlicer **2.5.1 or newer**, in **Advanced** mode.
 2. Download [`nonplanar_orca_plugin.py`](nonplanar_orca_plugin.py) (on GitHub: *Download raw file*).
 3. **Plugins → Install local plugin**, pick the file. Orca installs `numpy` and `shapely` for it and asks
    once whether the plugin may start threads (for its notifications) and read Orca's own folder of sliced files (for the

@@ -125,8 +125,7 @@ table are for the part as it loads.
 ## The extras (Flat + extras)
 
 Layers tab: **Flat + extras**, then turn on one extra at a time in the *Extras* cards below the mode cards and
-press **Save**. Each file below shows one extra; leave the others off so you can tell what changed. These parts
-are new and haven't been sliced in real Orca yet.
+press **Save**. Each file below shows one extra; leave the others off so you can tell what changed.
 
 | # | File | Orca settings | Extras settings | What to look for |
 |---|---|---|---|---|

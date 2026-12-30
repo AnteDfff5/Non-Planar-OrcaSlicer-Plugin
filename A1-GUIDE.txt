@@ -1,20 +1,19 @@
 NON-PLANAR ORCASLICER PLUGIN - BAMBU LAB A1
 ===========================================
 
-For OrcaSlicer 2.5.3 (the current release). Everything below was checked in OrcaSlicer 2.5.1, and the test
-parts (extras, a cut plane, the PETG interface) again in 2.5.3: same results.
-Full reference: README.md. Test parts: test-kit/.
+For OrcaSlicer 2.5.1 or newer, plugin 0.1.6. The G-code was checked in OrcaSlicer 2.5.1 to 2.5.5, and every mode was
+printed on an A1. Full reference: README.md. Test parts: test-kit/.
 
 
 1. INSTALL / UPDATE
 -------------------
-- Orca in Advanced mode. Plugins > Install local plugin > nonplanar_orca_plugin.py.
-  Allow threads (Yes) and "open" (Yes) when asked.
-- Update: same, Overwrite, then re-tick Activate in the Plugins list (Orca disables it) and allow threads.
-  The settings window's title shows the build.
-- Enable per process: Process > Others > Slicing pipeline plugin = Non-planar.
-- Settings: Space > "Non-planar settings" (tabs: Layers, Print head, Cut planes, Advanced). Save writes into
-  the process preset; save the preset in Orca to keep it.
+- Orca in Advanced mode. Plugins > Install local plugin > nonplanar_orca_plugin.py, then tick Activate.
+  Answer Yes to its questions (threads, and reading Orca's sliced files): with No it doesn't load.
+- Update: the same, press Overwrite, then tick Activate again (Orca switches it off) and answer Yes.
+  The end of the Advanced tab shows the version and build.
+- Settings: Space > "Non-planar settings" (tabs: Layers, Cut planes, By group, Print head, Advanced). Save writes into the
+  process preset and selects the plugin for slicing (Process > Others > Slicing pipeline plugin); save the preset in
+  Orca to keep the settings for new projects.
 
 
 2. A1 SET-UP
@@ -29,9 +28,11 @@ Measured on an A1:
   -------------------------------------  --------- -------- -------- ---------  ------------------------------
   STOCK A1: part fan, ducts and          10        10        8       10        9 sides/front, 7 back, 5.5 on
   silicone sock fitted                                                          the worst diagonal: gentle
-                                                                                curved tops and the extras
-                                                                                only; no tilted, conical or
-                                                                                conformal layers
+                                                                                curved tops, Overhangs,
+                                                                                Helical, Flat + extras, By
+                                                                                group; no tilted, conical,
+                                                                                spherical or conformal
+                                                                                layers
   MODIFIED A1: part fan, ducts and       45        45       38       45        43.8 sides/front, 36.8 back,
   silicone sock removed                                                         30.7 on the worst diagonal
 
@@ -52,15 +53,26 @@ a curved ramp = that angle is too high.
 
 3. WORKFLOW
 -----------
-Modes (Layers tab): Curved tops (sloped/domed tops, limited by the head check: stock A1 5.5-9 deg; with the
-fan and sock off ~31 deg in the worst direction, up to ~44 to the sides), Tilted layers (overhangs and leaning parts via cut planes), Conical (mushrooms, flared rims; or
-inward over a cavity), Conformal (wavy/domed tops on a taller part; steeper than "Steepest layer slope" ends
-in steps), Flat + extras (waves, curved bottoms, catenary bridges; curved bottoms need supports: Enable support on).
+Modes (Layers tab). "Stock" = works with the stock head, "modified" = needs the fan, ducts and sock off:
+
+  Mode            Head       Use it for
+  --------------  ---------  -----------------------------------------------------------------------------------------
+  Curved tops     stock      Sloped and domed tops, up to 5.5-9 deg with the stock head (modified: ~31 deg in the worst
+                             direction, up to ~44 to the sides).
+  Overhangs       stock      Shelves, flanges, caps over air, without support: Arcs, Waves or Curved. Turn Support off.
+                             The lines print at 2 mm/s, so it takes time.
+  Helical         stock      Vases, cups, round parts: walls that spiral up without a seam. Single wall (like Orca's Spiral
+                             vase) or woven walls. Print the object alone.
+  Flat + extras   stock      Waves, curved bottoms (turn Support on), catenary bridges, helical walls.
+  Tilted layers   modified   Overhangs and leaning parts, with cut planes.
+  Conical         modified   Mushrooms, flared rims; or inward over a cavity.
+  Spherical       modified   Bells, lamp shades, domed tops; or inward over a cavity. No point in the middle.
+  Conformal       modified   Wavy or domed tops on a taller part; steeper than "Steepest layer slope" ends in steps.
 
 Cut planes tab: Add plane / Select face / Find leaning branches. Move X/Y/Z, phi (tilt about Y, + = face
 turns right, towards +X), theta (tilt about X, + = towards you). Everything above a plane prints in its own
 tilted layers, after the part below; each separate piece above a plane can follow the plane, stay flat,
-follow its own lean, or a custom direction. Planes are stored by object name and turn with the object about
+follow its own lean, or a custom direction. Planes are stored for each object and turn with the object about
 Z; tipping, scaling or mirroring the object drops them (with a warning).
 
 Layer height: stock Orca only makes layers up to the part's real height, so tilted layers come out 1/c
@@ -70,8 +82,11 @@ np: modifiers (win over the window): np:off, np:curved_tops shells=4 max_angle=3
 dir=90, np:conical angle=15 inward, np:conformal max_angle=20, np:cut (thin box = cut plane), np:block /
 np:enforce.
 
-Preview: on the A1 Orca previews the rewritten G-code (the non-planar result). Its time, filament totals
-and change count are those of the flat plan.
+Preview: on the A1 Orca's own Preview shows the non-planar result, and so does the Non-planar preview tab in Orca's top bar.
+
+Print time: the plugin's message after slicing, the G-code and the printer's countdown have the real time and filament.
+Only Orca's own Preview and side panel still show those of the flat layers (an overhang printed as arcs can take an hour
+where Orca says 15 min).
 
 
 4. SUPPORTS AND A SECOND FILAMENT (AMS LITE)
@@ -88,30 +103,57 @@ and change count are those of the flat plan.
   the head), the change purges everything into the chute instead (Orca's chute + tower amounts, +20 %).
 
 
-5. TEST MODELS: all assume the MODIFIED head (fan and sock removed). With the STOCK head only test 1 and
-the extras work; the head check keeps the rest flat or warns. (test-kit/, import without rotating)
----------------------------------------------------------
-  #  File                       Settings                                              Shows
-  -- -------------------------  ----------------------------------------------------  -------------------------
-  1  07-wave-coaster.stl        Flat + extras, Waves: Top shells, Ripple, 0.4, 12     top ripples, < half a layer
-  2  01-ramp-15deg.stl          Curved tops (defaults)                                smooth 15 deg slope
-  3  02-dome.stl                Curved tops (defaults)                                smooth dome, spiral top
-  4  06-mushroom.stl            Conical, 15 deg, outward, start 1 mm                  40 deg cap on cone layers
-  5  03-bracket-45deg.stl       Cut plane: Z 8, phi +20 (towards the arm), X -3       45 deg overhang, 20 deg layers
-  6  05-leaning-column.stl      Cut planes > Find leaning branches                    automatic cut, 30 deg lean
-  7  04-y-branches.stl          Cut plane: Z 11, flat; both parts: own lean           two leans from one plane
-  8  08-slope-ladder.stl        Curved tops, steepest top shell 40                   checks your head angles
-  9  12-upside-down-l.stl       Tilted layers; cut plane Z 12, phi +20 (towards the    tilted arm over flat support;
-     (30 x 15 x 30, arm +X,     arm); Support normal or tree; optional: interface =   with filament 2: one change
-     underside at 15 mm)        filament 2 + prime tower                              pair, primed on the tower
-  10 13-wavy-plate.stl          Conformal, Steepest layer slope 25                    layers morph into an 8-lobe
-     (50 mm round, waves to                                                           wavy top; steeper than 25
-     2.5 mm, ~38 deg)                                                                 ends in steps (reported)
-
-Extras (curved bottoms, catenary bridges, infill waves): see test-kit/README.md.
+5. BY GROUP (PROTOTYPE): SEVERAL COLORS ON ONE PLATE
+----------------------------------------------------
+- Prints the parts of one color first, then the next color: eight parts in three colors take 2 filament changes instead
+  of 80. Works with every mode and with the mode Off.
+- By group tab > Print by group, pick Color, Shape or Manual, Save, Slice plate. The best order is found by itself.
+- Needs: Print sequence "By layer", Label objects on, no pause or custom G-code of your own at a layer.
+- Room: about 60 mm between the parts lets each group print in one go. Parts up to 4.4 mm high need only 6 mm. Too close,
+  and the groups take turns, still with far fewer changes. "Where to put the parts" shows where they would have to stand.
+- Parts over 25 mm (the gantry) need rows of their own, front to back.
+- The prime tower is left out: each change purges out the back. You can turn the tower off; turn it on again for
+  prints without By group.
+- It is new: watch the first print.
 
 
-6. CHECKS AND LIMITS
+6. TEST MODELS (test-kit/, import without rotating)
+---------------------------------------------------
+With the STOCK head (Print head tab as it comes):
+
+  File                       Settings                                              Shows
+  -------------------------  ----------------------------------------------------  --------------------------------
+  07-wave-coaster.stl        Flat + extras, Waves: Top shells, Ripple, 0.4, 12     top ripples, the safest first print
+  09-vault-curved-bottom.stl Flat + extras, Curved bottoms: Automatic, 10;         arched underside without steps
+                             Support on
+  11-bridge-span.stl         Flat + extras, Catenary bridges, 0.0125, 4            a bridge that hangs like a cable
+  17-vase-bulb.stl           Helical                                               a vase without a seam
+  20-overhang-round-cap.stl  Overhangs, Arcs; Support off                          a wide cap over air
+  23-overhang-hook.stl       Overhangs, Arcs; Support off                          an arm that turns a corner in the air
+
+With the MODIFIED head (fan, ducts and sock removed); with the stock head these stay flat or the plugin warns:
+
+  File                       Settings                                              Shows
+  -------------------------  ----------------------------------------------------  -------------------------
+  01-ramp-15deg.stl          Curved tops (defaults)                                smooth 15 deg slope
+  02-dome.stl                Curved tops (defaults)                                smooth dome, spiral top
+  06-mushroom.stl            Conical, 15 deg, outward, start 1 mm                  40 deg cap on cone layers
+  14-bell.stl                Spherical (defaults)                                  a bell on bowl-shaped layers
+  03-bracket-45deg.stl       Cut plane: Z 8, phi +20 (towards the arm), X -3       45 deg overhang, 20 deg layers
+  05-leaning-column.stl      Cut planes > Find leaning branches                    automatic cut, 30 deg lean
+  04-y-branches.stl          Cut plane: Z 11, flat; both parts: own lean           two leans from one plane
+  08-slope-ladder.stl        Curved tops, steepest top shell 40                   checks your head angles
+  12-upside-down-l.stl       Tilted layers; cut plane Z 12, phi +20 (towards the    tilted arm over flat support;
+  (30 x 15 x 30, arm +X,     arm); Support normal or tree; optional: interface =   with filament 2: one change
+  underside at 15 mm)        filament 2 + prime tower                              pair, primed on the tower
+  13-wavy-plate.stl          Conformal, Steepest layer slope 25                    layers morph into an 8-lobe
+  (50 mm round, waves to                                                           wavy top; steeper than 25
+  2.5 mm, ~38 deg)                                                                 ends in steps (reported)
+
+More parts, exact settings and what to look for: test-kit/README.md.
+
+
+7. CHECKS AND LIMITS
 --------------------
 - Read the plugin's notifications after every slice: they report what it changed and what to change.
 - The plugin never lets a travel or step-down go into printed plastic (final check over the whole file),
