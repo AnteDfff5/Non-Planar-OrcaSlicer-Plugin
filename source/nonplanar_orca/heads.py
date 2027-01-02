@@ -6,6 +6,8 @@ and never over 15: a head taken from drawings can miss a cable or a screw. Nobod
 printer, and the window says so. A printer that isn't listed gets an estimate from its Orca profile: how far the head
 reaches, how long the nozzle is, how high the gantry, with sides as low as three quarters of the known heads' are.
 
+A head that users measured themselves (:data:`MEASURED`) goes before all of these.
+
 Where they come from (facts about the heads, worked out anew; December 2026):
 
 * the maker's CAD: Prusa's collision models in PrusaSlicer 2.9.4, Creality's Ender-3 (github.com/Creality3DPrinting),
@@ -20,6 +22,7 @@ import copy
 import re
 from dataclasses import dataclass
 
+from . import lang
 from .head import CLEARANCE_DEFAULTS
 
 SIDES = ("angle_xpos", "angle_xneg", "angle_ypos", "angle_yneg")
@@ -27,6 +30,7 @@ KEYS = SIDES + ("nozzle_height", "envelope_radius", "gantry_height")
 
 #: where a head's numbers come from, as the window says it
 MADE_FROM = {
+    "measured": "measured by users",
     "stock": "a stock head with its part fan",
     "maker": "from the maker's CAD of the head",
     "users": "from users' CAD of the head",
@@ -81,7 +85,19 @@ KNOWN = (
     ((7.5, 7.5, 3.5, 15.0, 2.0, 100.0, 60.0), "maker", tuple(f"RatRig V-Core 4 {k}{n}{m}" for n in (300, 400, 500) for k, m in (
         ("", ""), ("HYBRID ", ""), ("IDEX ", ""), ("IDEX ", " COPY MODE"), ("IDEX ", " MIRROR MODE")))),
 )
-_BY_MODEL = {name.lower(): (numbers, made) for numbers, made, names in KNOWN for name in names}
+#: Heads measured by users on their printers: numbers as in KNOWN, who measured (the window names them), the printer models.
+#: Each angle is checked against the two distances behind it (how far out and how high the first thing in the way is), and
+#: isn't cut off at 15. Where two people measured one printer, the lower number of each side counts, and both are named.
+#: (The idea and these rules: Augustuluss, issue 4 of the public repo.)
+MEASURED: tuple = ()
+
+
+def _by_model(known=KNOWN, measured=MEASURED) -> dict:
+    return {**{name.lower(): (numbers, made, "") for numbers, made, names in known for name in names},
+            **{name.lower(): (numbers, "measured", who) for numbers, who, names in measured for name in names}}
+
+
+_BY_MODEL = _by_model()
 GUESS_ANGLE = 6.0  # deg: of the 33 known heads' 132 sides three in four clear at least this
 
 
@@ -92,9 +108,13 @@ class Head:
     model: str  # Orca's printer model ("": not known, a stock A1's numbers)
     clearance: dict
     made: str = "stock"  # MADE_FROM
+    by: str = ""  # who measured it
 
     def for_page(self) -> dict:
-        return {"model": self.model, "clearance": self.clearance, "from": MADE_FROM[self.made]}
+        return {"model": self.model, "clearance": self.clearance, "from": self.source(lang.say)}
+
+    def source(self, say=str) -> str:
+        return say(MADE_FROM[self.made]) + (f" ({self.by})" if self.by else "")
 
 
 def _number(v, default: float = 0.0) -> float:
@@ -115,10 +135,10 @@ def of_printer(get) -> Head:
         return Head("", dict(CLEARANCE_DEFAULTS))
     rod = _number(ask("extruder_clearance_height_to_rod"))
     if model.lower() in _BY_MODEL:
-        numbers, made = _BY_MODEL[model.lower()]
+        numbers, made, by = _BY_MODEL[model.lower()]
         c = dict(zip(KEYS, numbers))
         c["gantry_height"] = c["gantry_height"] or min(rod, 60.0) or 25.0
-        return Head(model, c, made)
+        return Head(model, c, made, by)
     reach = max(_number(ask("extruder_clearance_max_radius")), _number(ask("extruder_clearance_radius"))) or 65.0
     return Head(model, {**{k: GUESS_ANGLE for k in SIDES}, "nozzle_height": min(max(_number(ask("nozzle_height")) or 2.5, 1.0), 6.0),
                         "envelope_radius": min(max(reach, 45.0), 100.0), "gantry_height": min(rod, 60.0) or 25.0}, "guess")
@@ -154,7 +174,7 @@ def resolve(cfg: dict, head: Head, note: bool = False) -> dict:
     mine = _mine(cfg, head)
     out = {**cfg, "clearance": {**head.clearance, **(mine or {})}}
     if note and not mine and head.made != "stock":
-        out["clearance"]["_name"] = f"{head.model}: {MADE_FROM[head.made]}, not measured: enter yours on the Print head tab"
+        out["clearance"]["_name"] = f"{head.model}: {head.source()}, not measured{' on yours' if head.made == 'measured' else ''}: enter yours on the Print head tab"
     return out
 
 

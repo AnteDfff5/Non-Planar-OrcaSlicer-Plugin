@@ -1,0 +1,2968 @@
+# The texts of the Non-planar plugin's windows (github.com/AnteDfff5/non-planar-orca-slicer-plugin), AGPL-3.0-or-later.
+# How to translate them: README.md beside this file.
+msgid ""
+msgstr ""
+"Project-Id-Version: non-planar-orca-slicer-plugin\n"
+"Last-Translator: \n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#: Settings window
+msgid "Settings for"
+msgstr ""
+
+#: Settings window
+msgid "Global"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Object"
+msgstr ""
+
+#: Settings window
+msgid "Find a setting"
+msgstr ""
+
+#: Settings window
+msgid "Find any setting, on any tab (Ctrl+F)"
+msgstr ""
+
+#: Settings window
+msgid "Search"
+msgstr ""
+
+#: Settings window
+msgid "Results"
+msgstr ""
+
+#: Settings window
+msgid "Reset to global"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Orca isn't running Non-planar when it slices: it isn't selected in this process preset (Process → Others → Slicing pipeline plugin, shown in Advanced mode). Saving selects it, or:"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Select it"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Use them"
+msgstr ""
+
+#: Settings window
+msgid "Settings"
+msgstr ""
+
+#: Settings window
+msgid "Layers"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Cut planes"
+msgstr ""
+
+#: Settings window
+msgid "By group"
+msgstr ""
+
+#: Settings window
+msgid "Print head"
+msgstr ""
+
+#: Settings window
+msgid "Advanced"
+msgstr ""
+
+#: Settings window
+msgid "Layer shape"
+msgstr ""
+
+#: Settings window
+msgid "Pick how the layers are shaped. Its settings show up once you pick one."
+msgstr ""
+
+#: Settings window
+msgid "Mode"
+msgstr ""
+
+#: Settings window
+msgid "Arcs or waves, seen from above"
+msgstr ""
+
+#: Settings window
+msgid "More settings"
+msgstr ""
+
+#: Settings window
+msgid "Z contouring"
+msgstr ""
+
+#: Settings window
+msgid "Where a layer meets the part's real top at an angle, its top surface ends in small steps. With this on, top-surface points move up or down within their layer to the real top. Orca's own Z contouring (Quality) smooths flat layers only: in these layers the plugin prints its moves at their layer."
+msgstr ""
+
+#: Settings window
+msgid "Curved bottoms"
+msgstr ""
+
+#: Settings window
+msgid "also with Curved tops, Helical"
+msgstr ""
+
+#: Settings window
+msgid "The first shells over a gently curved underside on support (a vault, a lid) follow it instead of flat steps. Needs supports: Enable support in Orca."
+msgstr ""
+
+#: Settings window
+msgid "Curved support interface: only under curved bottom shells. Set Curved bottom shells to Automatic (with Enable support on in Orca) to use it."
+msgstr ""
+
+#: Settings window
+msgid "Waves"
+msgstr ""
+
+#: Settings window
+msgid "top shells and infill also with Curved tops, Helical"
+msgstr ""
+
+#: Settings window
+msgid "Catenary bridges"
+msgstr ""
+
+#: Settings window
+msgid "Bridge lines are laid along the curve they sag into anyway, anchored at both ends; the layer above gets more plastic over the dip."
+msgstr ""
+
+#: Settings window
+msgid "Off: the plugin changes nothing. Pick a mode above to print non-planar."
+msgstr ""
+
+#: Settings window
+msgid "Measure your print head"
+msgstr ""
+
+#: Settings window
+msgid "How to measure it"
+msgstr ""
+
+#: Settings window
+msgid "With the nozzle touching the bed, hold a straight edge against the nozzle tip. On each side, find the steepest line that still clears the heater block, sock, fan duct and anything else, and read its angle from the bed (90° = flush with the nozzle). Every mode is checked against this shape."
+msgstr ""
+
+#: Settings window
+msgid "Front view of the head"
+msgstr ""
+
+#: Settings window
+msgid "Front: left (−X), right (+X)"
+msgstr ""
+
+#: Settings window
+msgid "Side view of the head"
+msgstr ""
+
+#: Settings window
+msgid "Right side: front (−Y), back (+Y)"
+msgstr ""
+
+#: Settings window
+msgid "Slopes your head follows"
+msgstr ""
+
+#: Settings window
+msgid "Clearance"
+msgstr ""
+
+#: Settings window
+msgid "One angle per side"
+msgstr ""
+
+#: Settings window
+msgid "Print by group"
+msgstr ""
+
+#: Settings window
+msgid "Prints the plate group after group, not all parts layer by layer: several colors on one plate with only a few filament changes. The head and the gantry keep clear of finished parts, and travels go round them. Where one group would be in the way of another, they take turns in steps as tall as the head clears."
+msgstr ""
+
+#: Settings window
+msgid "Groups"
+msgstr ""
+
+#: Settings window
+msgid "Group by"
+msgstr ""
+
+#: Settings window
+msgid "The parts on the plate"
+msgstr ""
+
+#: Settings window, Cut planes tab, Non-planar preview tab
+msgid "Front"
+msgstr ""
+
+#: Settings window, Cut planes tab, Non-planar preview tab
+msgid "Side"
+msgstr ""
+
+#: Settings window, Cut planes tab, Non-planar preview tab
+msgid "Top"
+msgstr ""
+
+#: Settings window
+msgid "Make group"
+msgstr ""
+
+#: Settings window
+msgid "Take out of its group"
+msgstr ""
+
+#: Settings window
+msgid "Select none"
+msgstr ""
+
+#: Settings window
+msgid "Order: first to print on top"
+msgstr ""
+
+#: Settings window
+msgid "Goes back to the plugin's order: fewest filament changes and turns, light colors before dark ones, tall thin parts last"
+msgstr ""
+
+#: Settings window
+msgid "Best order"
+msgstr ""
+
+#: Settings window
+msgid "Where the parts would have to stand for each group to print in one go"
+msgstr ""
+
+#: Settings window
+msgid "Where to put the parts"
+msgstr ""
+
+#: Settings window
+msgid "Last slice"
+msgstr ""
+
+#: Settings window
+msgid "Group"
+msgstr ""
+
+#: Settings window
+msgid "Time"
+msgstr ""
+
+#: Settings window
+msgid "Parts"
+msgstr ""
+
+#. filament thrown away at filament changes
+#: Settings window
+msgid "Flushed"
+msgstr ""
+
+#: Settings window
+msgid "Checked with the head on the Print head tab and the gantry of your printer profile. Supports and brims are added at the export, which checks again. Print by group needs Orca's Print sequence at By layer. Prototype: watch the first print."
+msgstr ""
+
+#: Settings window
+msgid "Guide: cut planes and settings for one object"
+msgstr ""
+
+#: Settings window
+msgid "Cut planes tool"
+msgstr ""
+
+#: Settings window
+msgid "Tilted layers where you want them: a plane through the part, and everything above it leans."
+msgstr ""
+
+#: Settings window
+msgid "A cut plane"
+msgstr ""
+
+#: Settings window
+msgid "Everything above a plane prints in its own tilted layers, after the part below."
+msgstr ""
+
+#: Settings window
+msgid "Use the tool below (or press <b>Space</b> in the 3D view and run <b>Cut planes</b> for a panel of its own)."
+msgstr ""
+
+#: Settings window
+msgid "<b>Add plane</b> where the part starts to lean or overhang, or <b>Select face</b> and click the face to cut along. <b>Find leaning branches</b> places planes for you."
+msgstr ""
+
+#: Settings window
+msgid "Place it with <b>Move X</b>, <b>Move Y</b>, <b>Move Z</b>, <b>φ (phi)</b>: tilt left / right, and <b>θ (theta)</b>: tilt towards / away from you. The two tilts never change each other. Or drag it in the panel: blue arrows raise it, the green ring changes φ, the red ring θ, the gray ball slides it."
+msgstr ""
+
+#: Settings window
+msgid "<b>Save</b>, then <b>Slice plate</b>. With the mode Off, saving switches it to <b>Tilted layers</b>."
+msgstr ""
+
+#: Settings window
+msgid "Each separate piece above a plane is a part with its own build direction (the plane's, flat, its own lean or custom). Planes are stored in the process preset (and so in the project) for each object, and turn with the object about Z; a resized, tipped or mirrored object prints without them, with a warning."
+msgstr ""
+
+#: Settings window
+msgid "Only cut planes? Pick <b>Tilted layers</b>. Objects with planes print in tilted layers whatever the mode, unless the mode is Off or an <code>np:</code> modifier on the object says otherwise."
+msgstr ""
+
+#: Settings window
+msgid "Settings for one object"
+msgstr ""
+
+#: Settings window
+msgid "The easy way: switch <b>Global / Object</b> at the top of this window to <b>Object</b>, pick the object and change what you want, then <b>Save</b>. Only what you change is its own (marked); the rest follows Global, and <b>Reset to global</b> clears it. Objects that share a name have settings each (“clip #1”, “clip #2”). Orca slices exact copies once, so those print alike: to print one its own way, turn it by 0.1° in Orca. A part you delete and import again is a new part: it follows Global, and the old settings are one click away here."
+msgstr ""
+
+#: Settings window
+msgid "<code>np:</code> modifiers"
+msgstr ""
+
+#: Settings window
+msgid "For more control (a cut plane or an area), right-click the object → <b>Add modifier</b> → a box, place it with Orca's gizmos, then right-click it → <b>Rename</b> to one of these names. The modifier changes no Orca setting; the plugin reads its name, place and size, and it is saved in your project."
+msgstr ""
+
+#: Settings window
+msgid "Loading the Cut planes tool…"
+msgstr ""
+
+#: Settings window
+msgid "Supports with tilted layers"
+msgstr ""
+
+#: Settings window
+msgid "Limits and travel"
+msgstr ""
+
+#: Settings window
+msgid "Messages"
+msgstr ""
+
+#: Settings window
+msgid "No messages yet."
+msgstr ""
+
+#: Settings window
+msgid "All settings as JSON"
+msgstr ""
+
+#: Settings window
+msgid "For copying settings between computers, or for anything the form doesn't show."
+msgstr ""
+
+#: Settings window
+msgid "Apply JSON"
+msgstr ""
+
+#: Settings window
+msgid "About"
+msgstr ""
+
+#: Settings window
+msgid "The official version, its source and its guide:"
+msgstr ""
+
+#: Settings window
+msgid "Copy"
+msgstr ""
+
+#: Settings window
+msgid "With ideas from"
+msgstr ""
+
+#: Settings window
+msgid "What came from whom: the Credits in the guide."
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Save"
+msgstr ""
+
+#: Settings window
+msgid "The global settings go back to the plugin's defaults. The mode, cut planes, groups, print head and the parts' own settings stay."
+msgstr ""
+
+#: Settings window
+msgid "Restore defaults"
+msgstr ""
+
+#: Settings window
+msgid "Off"
+msgstr ""
+
+#: Settings window
+msgid "No changes."
+msgstr ""
+
+#: Settings window
+msgid "Curved tops"
+msgstr ""
+
+#: Settings window
+msgid "Top shells follow sloped and curved tops."
+msgstr ""
+
+#: Settings window
+msgid "Tilted layers"
+msgstr ""
+
+#: Settings window
+msgid "Overhangs: cut planes, or the whole part tilts."
+msgstr ""
+
+#: Settings window
+msgid "Conical"
+msgstr ""
+
+#: Settings window
+msgid "Cone layers for mushrooms and domes."
+msgstr ""
+
+#: Settings window
+msgid "Spherical"
+msgstr ""
+
+#: Settings window
+msgid "Dome or bowl layers, level in the middle."
+msgstr ""
+
+#: Settings window
+msgid "Conformal"
+msgstr ""
+
+#: Settings window
+msgid "Layers morph into the top surface."
+msgstr ""
+
+#: Settings window
+msgid "Helical"
+msgstr ""
+
+#: Settings window
+msgid "Walls spiral up: no seam line."
+msgstr ""
+
+#: Settings window
+msgid "Overhangs"
+msgstr ""
+
+#: Settings window
+msgid "Wide or shallow overhangs without support."
+msgstr ""
+
+#: Settings window
+msgid "Flat + extras"
+msgstr ""
+
+#: Settings window
+msgid "Flat layers; waves, bottoms, bridges."
+msgstr ""
+
+#: Settings window
+msgid "Flat layers up to the top, then shells that follow sloped and curved tops (up to the steepest slope). Good for domes, gentle slopes, lids."
+msgstr ""
+
+#: Settings window
+msgid "Above a cut plane the layers lean with the part, so overhangs print without support. Place planes with the Cut planes tool (the Cut planes tab)."
+msgstr ""
+
+#: Settings window
+msgid "Layers are cones: outward for mushrooms and flared rims, inward for a dome closing over a cavity."
+msgstr ""
+
+#: Settings window
+msgid "Layers are caps of a sphere: a dome (highest in the middle) for mushroom caps, bells and lamp shades, or a bowl for the closing top of a hollow dome. Level in the middle, leaning more towards the edge, never more than the steepest slope."
+msgstr ""
+
+#: Settings window
+msgid "Layers morph from flat at the bottom into the shape of the top, so every layer follows it a little more. Each top (walls and drops part them) is followed on its own level; flat tops stay flat."
+msgstr ""
+
+#: Settings window
+msgid "Flat layers, with walls that wind up the part like a spring: each loop rises one layer and goes on where the last ended, so there is no seam step. Single wall (standard): Orca's Spiral vase, one wall. Off: woven walls: every wall spirals and the nozzle steps through them, inward on one layer and back out on the next, so the outer wall never stops; infill and the top print flat, as Orca slices them."
+msgstr ""
+
+#: Settings window
+msgid "Flat layers. No support needed."
+msgstr ""
+
+#: Settings window
+msgid "Orca's flat layers, with the extras below: curved bottoms, waves, catenary bridges."
+msgstr ""
+
+#: Settings window
+msgid "Curved tops leave the rest of the part as Orca slices it. The steepest slope your head clears is on the Print head tab."
+msgstr ""
+
+#: Settings window
+msgid "Tilted layers come out thicker than your layer height (stock Orca only makes layers up to the part's real height): the plugin tells you which layer height to set."
+msgstr ""
+
+#: Settings window
+msgid "Conical layers come out thicker towards the edge; the plugin tells you which layer height to set."
+msgstr ""
+
+#: Settings window
+msgid "Like cones, but no point in the middle. Radius 0 picks the sphere that reaches the steepest slope right at the part's edge; layers come out thicker towards the edge and the plugin tells you which layer height to set."
+msgstr ""
+
+#: Settings window
+msgid "Steeper than the steepest layer slope the layers can't follow the top and it ends in steps (the plugin says so); Finish with curved top shells lays shells over the real top there."
+msgstr ""
+
+#: Settings window
+msgid "Turn on the extras you want below. Curved bottoms need supports: turn on Enable support in Orca (Support tab); they print on the support under a curved underside. Waves need no support, and catenary bridges are for bridges over air. Curved bottoms, top-shell and infill waves and bridges also work with Curved tops and Helical."
+msgstr ""
+
+#: Settings window
+msgid "Turn Support off (with it on, Orca's support holds the overhangs and none are printed this way). The lines cool in the air: the plugin turns the part fan to full for them (Part fan) and back to Orca's after them; print slower if they droop. The layer above bridges over them. An overhang with no supported edge to start from (floating in the air) is left to Orca. Curved layers print the skin by height, a little before each flat layer; an underside that falls away from its edge (an umbrella) or is held at two sides (a bridge) is left to Orca."
+msgstr ""
+
+#: Settings window
+msgid "Single wall: Orca's Spiral vase done by the plugin, no retraction or lift at the layer changes, without switching Orca's setting (with Orca's own Spiral vase on, the plugin leaves the object to Orca). Woven walls: Orca's Seam position picks where the walls change lanes (Aligned keeps it in one place). Both need the object to print alone in its layers (one object, or Print sequence: By object); beside other objects only the outer wall spirals (set the seam to Aligned). Curved bottoms, top-shell and infill waves and bridges set under Flat + extras also work here."
+msgstr ""
+
+#: Settings window
+msgid "Curved top shells"
+msgstr ""
+
+#: Settings window
+msgid "How many shells follow the top. They are the top of Orca's top skin there: with fewer shells than Top shell layers the rest stays solid under them."
+msgstr ""
+
+#: Settings window
+msgid "Steepest top shell (°)"
+msgstr ""
+
+#: Settings window
+msgid "Steeper tops stay flat (Orca's steps)."
+msgstr ""
+
+#: Settings window
+msgid "Flattest top shell (°)"
+msgstr ""
+
+#: Settings window
+msgid "Flatter tops stay as Orca prints them."
+msgstr ""
+
+#: Settings window
+msgid "Smallest area (mm²)"
+msgstr ""
+
+#: Settings window
+msgid "Top pattern"
+msgstr ""
+
+#: Settings window
+msgid "Auto: a spiral on round tops, else lines."
+msgstr ""
+
+#: Settings window
+msgid "Auto"
+msgstr ""
+
+#. a pattern of the top surface
+#: Settings window
+msgid "Lines"
+msgstr ""
+
+#: Settings window
+msgid "Concentric"
+msgstr ""
+
+#: Settings window
+msgid "Spiral"
+msgstr ""
+
+#: Settings window
+msgid "Fill angle (°)"
+msgstr ""
+
+#: Settings window
+msgid "Edge loops"
+msgstr ""
+
+#: Settings window
+msgid "Line width (mm)"
+msgstr ""
+
+#: Settings window
+msgid "0: Orca's top surface width."
+msgstr ""
+
+#: Settings window
+msgid "Speed (mm/s)"
+msgstr ""
+
+#: Settings window
+msgid "0: Orca's top surface speed."
+msgstr ""
+
+#: Settings window
+msgid "Top shell flow"
+msgstr ""
+
+#: Settings window, Non-planar preview tab
+msgid "Ironing"
+msgstr ""
+
+#: Settings window
+msgid "A low-flow pass over the curved top."
+msgstr ""
+
+#: Settings window
+msgid "Tip lift on slopes"
+msgstr ""
+
+#: Settings window
+msgid "Lifts the top shell so the flat nozzle face doesn't gouge it."
+msgstr ""
+
+#: Settings window
+msgid "Join fill lines"
+msgstr ""
+
+#: Settings window
+msgid "Grid (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Layer slope without planes (°)"
+msgstr ""
+
+#: Settings window
+msgid "When the part has no cut planes, the whole part tilts (Find leaning branches off, or none found)."
+msgstr ""
+
+#: Settings window
+msgid "Tilt towards (°)"
+msgstr ""
+
+#: Settings window
+msgid "0 = right (+X), 90 = back (+Y): where the overhang leans."
+msgstr ""
+
+#: Settings window
+msgid "Layers start at (mm)"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Find leaning branches"
+msgstr ""
+
+#: Settings window
+msgid "Off: without cut planes the whole part tilts. On: automatic cut planes on leaning branches when the part has none."
+msgstr ""
+
+#: Settings window
+msgid "Smallest lean (°)"
+msgstr ""
+
+#: Settings window
+msgid "Steepest automatic cut (°)"
+msgstr ""
+
+#: Settings window
+msgid "Thickest layer (× height)"
+msgstr ""
+
+#: Settings window
+msgid "Past this the plugin says which layer height to set."
+msgstr ""
+
+#: Settings window
+msgid "Layer slope (°)"
+msgstr ""
+
+#: Settings window
+msgid "0 (standard): what your print head clears (Print head tab)."
+msgstr ""
+
+#: Settings window
+msgid "Outward (mushroom)"
+msgstr ""
+
+#: Settings window
+msgid "Off: inward (a dome closing over a cavity)."
+msgstr ""
+
+#: Settings window
+msgid "Outward (mushroom, bell)"
+msgstr ""
+
+#: Settings window
+msgid "Off: bowl, for a dome closing over a cavity."
+msgstr ""
+
+#: Settings window
+msgid "Sphere radius (mm)"
+msgstr ""
+
+#: Settings window
+msgid "0: the sphere that reaches the steepest slope at the part's edge. Smaller: the layers lean sooner."
+msgstr ""
+
+#: Settings window
+msgid "Steepest layer slope (°)"
+msgstr ""
+
+#: Settings window
+msgid "0 (standard): what your print head clears (Print head tab). Beyond it the layers carry on as a cone."
+msgstr ""
+
+#: Settings window
+msgid "Flat below this (bed adhesion, a flat foot)."
+msgstr ""
+
+#: Settings window
+msgid "Lower: better walls, the shape starts higher."
+msgstr ""
+
+#: Settings window
+msgid "Up to what your head clears (Print head tab)."
+msgstr ""
+
+#: Settings window
+msgid "Finish with curved top shells"
+msgstr ""
+
+#: Settings window
+msgid "0: off. The top layers become curved shells over the real top (as Curved tops), so it is one continuous surface even where it is steeper than the layers may lean."
+msgstr ""
+
+#: Settings window
+msgid "Thinnest layer (× height)"
+msgstr ""
+
+#: Settings window
+msgid "0: the Curved tops setting. Shells follow the real top: keep it within what your head clears."
+msgstr ""
+
+#: Settings window
+msgid "Contour these layers"
+msgstr ""
+
+#: Settings window
+msgid "Top surfaces follow the real top within their layer (Z anti-aliasing for the plugin's layers)."
+msgstr ""
+
+#: Settings window
+msgid "Largest shift (× height)"
+msgstr ""
+
+#: Settings window
+msgid "How far a point may move from its layer. Lower if the slopes look over- or under-extruded."
+msgstr ""
+
+#: Settings window
+msgid "Thinnest local layer (× height)"
+msgstr ""
+
+#: Settings window
+msgid "No point gets a layer thinner than this. Higher for strength, lower to smooth more."
+msgstr ""
+
+#: Settings window
+msgid "Lower wall edges on slopes over (°)"
+msgstr ""
+
+#: Settings window
+msgid "Walls always go down to the real top, never up. Where the top is steeper than this, the outer edge of the wall line follows the slope too, so it shows no step. 0: off. As Orca's Minimize wall height angle."
+msgstr ""
+
+#: Settings window
+msgid "Nozzle tip check"
+msgstr ""
+
+#: Settings window
+msgid "Fix: a point goes down only as far as the nozzle's flat tip stays out of the line printed beside it. Report: only say how many points would press into it."
+msgstr ""
+
+#. what the nozzle tip check does
+#: Settings window
+msgid "Fix"
+msgstr ""
+
+#. what the nozzle tip check does: only say it
+#: Settings window
+msgid "Report"
+msgstr ""
+
+#: Settings window
+msgid "Nozzle tip diameter (mm)"
+msgstr ""
+
+#: Settings window
+msgid "The flat face around the hole. 0: 2.5 × the nozzle (1 mm for 0.4). About 1 mm on Bambu nozzles: measure yours."
+msgstr ""
+
+#: Settings window
+msgid "Style"
+msgstr ""
+
+#: Settings window
+msgid "Waves: rows that follow the supported edge. Arcs: circles grown from start points on the edge, as many as the overhang's shape needs (as Steven McCulloch's arc overhangs). Curved layers: the skin under shallow overhangs leans down to the free edge (as PancakeSlicer's curved overhangs)."
+msgstr ""
+
+#: Settings window
+msgid "Arcs"
+msgstr ""
+
+#: Settings window
+msgid "Curved layers"
+msgstr ""
+
+#: Settings window
+msgid "Arcs and waves. Slow: each line must set before the next hangs on it."
+msgstr ""
+
+#: Settings window
+msgid "Part fan (%)"
+msgstr ""
+
+#: Settings window
+msgid "While the plugin prints its hanging lines (all styles); Orca's fan after them. -1 (standard): as Orca has it; on the A1 the arcs warped less with it than at full fan (the arc-overhang programs' 100)."
+msgstr ""
+
+#: Settings window
+msgid "Travel between lines (mm/s)"
+msgstr ""
+
+#: Settings window
+msgid "Between the hanging lines (all styles): a fast travel beside a line still soft drags it (the PrusaSlicer wave fork: 40, the PrusaSlicer arc port: 30). 0: Orca's travel speed."
+msgstr ""
+
+#: Settings window
+msgid "Short lines: at least (s)"
+msgstr ""
+
+#: Settings window
+msgid "A line that would print faster slows down to take this long, so a tiny arc cools before the next one hangs on it (the PrusaSlicer arc port: 3 s). 0: off."
+msgstr ""
+
+#: Settings window
+msgid "Short lines: slowest (mm/s)"
+msgstr ""
+
+#: Settings window
+msgid "... but never slower than this."
+msgstr ""
+
+#: Settings window
+msgid "Arcs: size (mm)"
+msgstr ""
+
+#: Settings window
+msgid "The largest arc: how far one start point is asked to reach (its radius) before another is added along the edge. 0: 1.5 × how far the overhang goes out (4-12 mm). Smaller: more start points and shorter arcs, which set sooner. Larger: fewer start points, a smoother surface (the arc-overhang projects found fewer start points print better and suggest up to 40 mm), but each arc hangs longer. To test: 8, 12, 20."
+msgstr ""
+
+#: Settings window
+msgid "Arcs: small arcs (%)"
+msgstr ""
+
+#: Settings window
+msgid "How many small arcs fill the pockets the big ones leave (the cusp between two circles, a corner, the mouth of a spike). 100: standard. 0: none (the front grows on as pieces of the big circles). More: smaller pockets get an arc too, and each reaches less."
+msgstr ""
+
+#: Settings window
+msgid "Arcs: start inside the edge (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Moves each first start point this far into the printed side, so the first arcs leave the edge long and shallow, not as small circles: more time to cool before the next arc hangs on them (the arc-overhang forks call it ArcCenterOffset: bigger smallest arcs). 0: on the edge. To test: 2-6."
+msgstr ""
+
+#: Settings window
+msgid "Arcs: later start points set back (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Where the first arcs can't reach, new ones start on their front. 0 (standard): each starts as a point on the front, as the first ones do on the edge. More: each starts this far back inside what is printed, so its first arc leaves the front as a long, shallow piece of a circle that hangs on it at both ends (the PrusaSlicer arc port: 2)."
+msgstr ""
+
+#: Settings window
+msgid "Waves: denser lines at sharp corners (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Round a sharp corner of the overhang (under 90°) the lines go twice as dense, this far from the tip, so the tip is filled and each line rests on the one before. 0: off. The wave-overhang authors use 3."
+msgstr ""
+
+#: Settings window
+msgid "Flow of hanging lines"
+msgstr ""
+
+#: Settings window
+msgid "Round (standard): a round bead 1.1 × the nozzle across (0.15 mm³/mm on a 0.4 mm nozzle, 0.34 on 0.6), as a line hanging in air takes; it is wider than the line spacing, so each line holds on to the one before. Layer: a bead at the layer's height, as Orca extrudes (0.07 mm³/mm at 0.2 mm layers): it hangs about 0.31 mm across, narrower than the spacing, and in a test print the lines did not stick to each other."
+msgstr ""
+
+#: Settings window
+msgid "Round bead"
+msgstr ""
+
+#: Settings window
+msgid "Layer height"
+msgstr ""
+
+#: Settings window
+msgid "Line spacing (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Between neighbouring lines of an arc or wave: denser holds each line better and takes longer. 0: 0.875 × the line width (0.37 mm with Orca's 0.42 mm walls on a 0.4 mm nozzle; the wave-overhang authors use 0.35). 0.28-0.30 denser; up to 0.40 faster: a hanging line is 0.44 mm across (Flow: Round), and lines further apart than that no longer touch."
+msgstr ""
+
+#: Settings window
+msgid "Curved layers: speed (mm/s)"
+msgstr ""
+
+#: Settings window
+msgid "The lines that hang (the first of each curved layer); the others print three times as fast."
+msgstr ""
+
+#: Settings window
+msgid "Curved layers: lean up to (°)"
+msgstr ""
+
+#: Settings window
+msgid "How far the skin's layers may lean down towards the free edge. More: level undersides hold better; 40° suits most nozzles."
+msgstr ""
+
+#: Settings window
+msgid "Overhangs wider than (mm)"
+msgstr ""
+
+#: Settings window
+msgid "0: one line width. Narrower overhangs stay as Orca prints them."
+msgstr ""
+
+#: Settings window
+msgid "0: Orca's outer wall width."
+msgstr ""
+
+#: Settings window
+msgid "Loops along the free edge, printed after the arcs or waves (they hang on their ends)."
+msgstr ""
+
+#: Settings window
+msgid "Layers above: height (mm)"
+msgstr ""
+
+#: Settings window
+msgid "The layers on top of an arc or wave overhang warp it most while it cools. Those up to this far over it print slower, over the overhang only (below). The arc-overhang programs treat about 3 mm so. 0: as Orca prints them."
+msgstr ""
+
+#: Settings window
+msgid "Layers above: speed (%)"
+msgstr ""
+
+#: Settings window
+msgid "Of Orca's speed, for the paths over the overhang. 100: no change."
+msgstr ""
+
+#: Settings window
+msgid "Layers above: at most (mm/s)"
+msgstr ""
+
+#: Settings window
+msgid "And never faster than this over the overhang (the PrusaSlicer arc port: 10 for solid fill, 3 for walls; McCulloch 6, CNC Kitchen 20). 0: no limit."
+msgstr ""
+
+#: Settings window
+msgid "Layers above: part fan (%)"
+msgstr ""
+
+#: Settings window
+msgid "The part fan for the whole of those layers. -1 (standard): as Orca has it. The layers on the arcs shrink as they cool and pull them up, more the further out: a print on the A1 bent less with Orca's fan than with 10 % (the PrusaSlicer arc port's). 100: full fan, to test."
+msgstr ""
+
+#: Settings window
+msgid "Layers above: nozzle cooler by (°C)"
+msgstr ""
+
+#: Settings window
+msgid "In the overhang's layer and the layers above, the nozzle prints this much under the filament's temperature (M104), then goes back: the hanging lines and the lines on them set before they curl (the wave-overhang authors print PLA hanging lines at 170-180 °C). 0: the filament's temperature."
+msgstr ""
+
+#: Settings window
+msgid "Curved layers: skin (mm)"
+msgstr ""
+
+#: Settings window
+msgid "How much of the overhang's bottom is printed in curved layers. 0: Orca's bottom shells."
+msgstr ""
+
+#: Settings window
+msgid "Clearance angle (°)"
+msgstr ""
+
+#: Settings window
+msgid "One angle for every side, measured up from the bed."
+msgstr ""
+
+#: Settings window
+msgid "Size"
+msgstr ""
+
+#: Settings window
+msgid "Envelope radius (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Nothing on the head is further than this from the tip. 0: no check."
+msgstr ""
+
+#: Settings window
+msgid "Gantry height (mm)"
+msgstr ""
+
+#: Settings window
+msgid "From the tip to the gantry above it. 0: not measured."
+msgstr ""
+
+#: Settings window
+msgid "Nozzle length (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Below the heater block; the sloped sides start there."
+msgstr ""
+
+#: Settings window
+msgid "When slicing"
+msgstr ""
+
+#: Settings window
+msgid "Head check"
+msgstr ""
+
+#: Settings window
+msgid "Warn: slice as set and say where the head may touch. Avoid: keep those areas flat (conformal layers: rise no faster than the head clears)."
+msgstr ""
+
+#. what the head check does
+#: Settings window
+msgid "Warn"
+msgstr ""
+
+#. what the head check does
+#: Settings window
+msgid "Avoid"
+msgstr ""
+
+#: Settings window
+msgid "Right (+X)"
+msgstr ""
+
+#: Settings window
+msgid "Left (−X)"
+msgstr ""
+
+#: Settings window
+msgid "Back (+Y)"
+msgstr ""
+
+#: Settings window
+msgid "Front (−Y)"
+msgstr ""
+
+#: Settings window
+msgid "Off: Orca prints all parts of the plate layer by layer."
+msgstr ""
+
+#: Settings window
+msgid "Pause after each group"
+msgstr ""
+
+#: Settings window
+msgid "The printer stops when a group is finished, as with Orca's Add Pause, and goes on when you press Resume on it. Groups that take turns: when all of the group is printed. No pause after the last one."
+msgstr ""
+
+#: Settings window
+msgid "Print all first layers first"
+msgstr ""
+
+#: Settings window
+msgid "The first layer of every part goes on the bed before the first group goes on, group after group in the order below. With groups of different colors that is one more filament change for each group."
+msgstr ""
+
+#: Settings window
+msgid "By object (Orca's own)"
+msgstr ""
+
+#: Settings window
+msgid "Orca's own Print sequence, By object (Process, Others), switched here: Orca prints one part after the other, in the order of its object list, and checks the room for the head itself. Nothing else on this tab applies then."
+msgstr ""
+
+#: Settings window
+msgid "Plan on the real shape"
+msgstr ""
+
+#: Settings window
+msgid "Orca supports only real overhangs, not a cut plane's gap."
+msgstr ""
+
+#: Settings window
+msgid "Flat supports between the layers"
+msgstr ""
+
+#: Settings window
+msgid "Cut planes: normal and tree supports as Orca plans them without the planes, printed flat; each piece goes in just before the tilted layers reach it."
+msgstr ""
+
+#: Settings window
+msgid "Re-slice tree supports"
+msgstr ""
+
+#: Settings window
+msgid "When the one above is off: trees printed in the tilted layers above a plane."
+msgstr ""
+
+#: Settings window
+msgid "Columns under floating support"
+msgstr ""
+
+#: Settings window
+msgid "Flat supports"
+msgstr ""
+
+#: Settings window
+msgid "Taller than a tilted part beside them while it prints: check the head clears them."
+msgstr ""
+
+#: Settings window
+msgid "Curved bottom shells"
+msgstr ""
+
+#: Settings window
+msgid "Automatic: wherever support holds a curved underside (2 shells). Needs Enable support on in Orca. The first shell is one uniform curved layer; the last meets Orca's flat layers, which step a layer at a time (with 1, a thin filler above the curved layer does that)."
+msgstr ""
+
+#: Settings window
+msgid "Automatic"
+msgstr ""
+
+#: Settings window
+msgid "Steepest bottom shell (°)"
+msgstr ""
+
+#: Settings window
+msgid "Steeper undersides keep Orca's bottom layers."
+msgstr ""
+
+#: Settings window
+msgid "Curved pieces"
+msgstr ""
+
+#: Settings window
+msgid "Whole: each curved underside is one piece if the nozzle reaches all of it under the heater block, else as few pieces as it needs (with a warning); the part's layers over and beside a piece wait and are printed flat and solid right after it. Bands: as the old curved bottoms did it, strips as high as the shells fill on their own (0.25 mm with 2 shells of 0.2 mm), each printed when the support under it is done."
+msgstr ""
+
+#. curved bottoms: each underside in one piece
+#: Settings window
+msgid "Whole"
+msgstr ""
+
+#. curved bottoms: each underside in strips
+#: Settings window
+msgid "Bands"
+msgstr ""
+
+#: Settings window
+msgid "Curved support interface"
+msgstr ""
+
+#: Settings window
+msgid "Auto: one curved layer of support interface under each curved piece (in Orca's support interface filament), printed with it; Orca's support under it bends up to it. Needs Curved bottom shells (Automatic or a number)."
+msgstr ""
+
+#: Settings window
+msgid "Support layers that bend"
+msgstr ""
+
+#: Settings window
+msgid "Orca's support layers under the curved interface that bend up to it. 1: the least. More: a smoother change from the flat support to the curve."
+msgstr ""
+
+#: Settings window
+msgid "Gap to the part (mm)"
+msgstr ""
+
+#: Settings window
+msgid "-1: Orca's Top Z distance. 0 for a PETG or soluble interface."
+msgstr ""
+
+#. waves: in which layers
+#: Settings window
+msgid "Where"
+msgstr ""
+
+#: Settings window
+msgid "Top shells"
+msgstr ""
+
+#: Settings window, Non-planar preview tab
+msgid "Sparse infill"
+msgstr ""
+
+#: Settings window
+msgid "Whole object"
+msgstr ""
+
+#: Settings window
+msgid "Pattern"
+msgstr ""
+
+#: Settings window
+msgid "Ripple"
+msgstr ""
+
+#: Settings window
+msgid "Crosshatch"
+msgstr ""
+
+#: Settings window
+msgid "Height (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Peak height. On top shells and infill at most half a layer."
+msgstr ""
+
+#: Settings window
+msgid "Wavelength (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Crest to crest."
+msgstr ""
+
+#: Settings window
+msgid "Direction (°)"
+msgstr ""
+
+#: Settings window
+msgid "The way the waves travel, seen from above (0 = +X)."
+msgstr ""
+
+#: Settings window
+msgid "Whole object: layers below this stay flat."
+msgstr ""
+
+#: Settings window
+msgid "Whole object."
+msgstr ""
+
+#: Settings window
+msgid "Single wall (as Orca's Spiral vase)"
+msgstr ""
+
+#: Settings window
+msgid "On: what Orca's Spiral vase prints, with Orca's settings left as they are. Above the bottom shells only the outline's outer wall, one loop rising one layer, with no retraction or lift between layers: inner walls, infill and the top are left out. Where the rim splits into points the spiral ends and each point goes on as a single wall in flat layers. Orca's Spiral vase settings (Others > Special mode: smooth, starting and finishing flow) are used. The object must print alone in its layers (one object, or Print sequence: By object). Off: woven walls (every wall spirals; the nozzle weaves through them)."
+msgstr ""
+
+#: Settings window
+msgid "Single wall: width (mm)"
+msgstr ""
+
+#: Settings window
+msgid "0: Orca's outer wall width. A wider wall is stiffer and stronger: up to about twice the nozzle (0.8 mm on a 0.4 nozzle). Its outside stays where it is; it grows inward, with the plastic for the wider bead, and its speed is held to the filament's flow limit."
+msgstr ""
+
+#: Settings window
+msgid "Woven walls: lane change (mm)"
+msgstr ""
+
+#: Settings window
+msgid "With Single wall off every wall spirals and the nozzle steps from one wall to the next beside the seam, easing across over this length of the outer wall and going down a layer. Longer: a gentler change; shorter: a smaller mark."
+msgstr ""
+
+#: Settings window
+msgid "Woven walls: scarf seam"
+msgstr ""
+
+#: Settings window
+msgid "On (standard): where the path leaves or reaches the outer wall it stays on that wall's spiral and eases across, so the outer face is one unbroken spiral. Off: it crosses straight over the whole lane change."
+msgstr ""
+
+#: Settings window
+msgid "Spiral starts at (mm)"
+msgstr ""
+
+#: Settings window
+msgid "-1: right above the bottom shells (the flat part)."
+msgstr ""
+
+#: Settings window
+msgid "Spiral stops below the top (mm)"
+msgstr ""
+
+#: Settings window
+msgid "-1: woven walls up to the top, levelled by a flat pass (beside other objects: under the top shells)."
+msgstr ""
+
+#: Settings window
+msgid "For bridges over air, with nothing under them."
+msgstr ""
+
+#: Settings window
+msgid "Sag (× span)"
+msgstr ""
+
+#: Settings window
+msgid "The dip in the middle as a share of the span: 0.0125 is 1 mm over 80 mm."
+msgstr ""
+
+#: Settings window
+msgid "Shortest bridge (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Deepest dip (layers)"
+msgstr ""
+
+#: Settings window
+msgid "Warn above tilt (°)"
+msgstr ""
+
+#: Settings window
+msgid "0: no warning."
+msgstr ""
+
+#: Settings window
+msgid "Max print height (mm)"
+msgstr ""
+
+#: Settings window
+msgid "0: the printer's height."
+msgstr ""
+
+#: Settings window
+msgid "Travel lift (mm)"
+msgstr ""
+
+#: Settings window
+msgid "Move length (mm)"
+msgstr ""
+
+#: Settings window
+msgid "No non-planar processing for this object."
+msgstr ""
+
+#: Settings window
+msgid "Curved tops, with its own settings."
+msgstr ""
+
+#: Settings window
+msgid "Tilted layers: 20° towards the back."
+msgstr ""
+
+#: Settings window
+msgid "Conical layers, inward."
+msgstr ""
+
+#: Settings window
+msgid "Spherical layers, a bowl."
+msgstr ""
+
+#: Settings window
+msgid "Conformal layers."
+msgstr ""
+
+#: Settings window
+msgid "Overhangs as arcs (wave: as waves; curved: curved layers)."
+msgstr ""
+
+#: Settings window
+msgid "Flat layers (with the extras)."
+msgstr ""
+
+#: Settings window
+msgid "A cut plane: a thin box whose thinnest side is the plane's normal; its shadow bounds the cut."
+msgstr ""
+
+#: Settings window
+msgid "No curved tops inside the box's shadow."
+msgstr ""
+
+#: Settings window
+msgid "Curved tops only inside the box's shadow."
+msgstr ""
+
+#. what a 0 or -1 stands for, beside the number
+#: Settings window
+msgid "as Orca"
+msgstr ""
+
+#: Settings window
+msgid "by the head"
+msgstr ""
+
+#. what a 0 or -1 stands for, beside the number
+#: Settings window
+msgid "automatic"
+msgstr ""
+
+#: Settings window
+msgid "off"
+msgstr ""
+
+#: Settings window
+msgid "as Curved tops"
+msgstr ""
+
+#: Settings window
+msgid "2.5 × nozzle"
+msgstr ""
+
+#: Settings window
+msgid "none"
+msgstr ""
+
+#. what a 0 stands for: where arcs start
+#: Settings window
+msgid "on the edge"
+msgstr ""
+
+#. what a 0 stands for: on the front of the arcs already there
+#: Settings window
+msgid "on the front"
+msgstr ""
+
+#: Settings window
+msgid "one line width"
+msgstr ""
+
+#: Settings window
+msgid "no limit"
+msgstr ""
+
+#: Settings window
+msgid "no check"
+msgstr ""
+
+#: Settings window
+msgid "not measured"
+msgstr ""
+
+#: Settings window
+msgid "no warning"
+msgstr ""
+
+#. beside 0 mm: the printer's height
+#: Settings window
+msgid "the printer's"
+msgstr ""
+
+#. a setting's value
+#: Settings window
+msgid "on"
+msgstr ""
+
+#. a setting and its limits
+#: Settings window
+msgid "{0}: {1} to {2}"
+msgstr ""
+
+#. a setting, its limits, its new value
+#: Settings window
+msgid "{0} takes {1} to {2}: set to {3}"
+msgstr ""
+
+#: Settings window
+msgid "Follow Global again ({0})"
+msgstr ""
+
+#: Settings window
+msgid "Back to the standard value ({0})"
+msgstr ""
+
+#: Settings window
+msgid "Set for this object only."
+msgstr ""
+
+#: Settings window
+msgid "{0}° to {1}°"
+msgstr ""
+
+#. followed by the slopes: (9° to 15°)
+#: Settings window
+msgid "Steeper than your head clears"
+msgstr ""
+
+#: Settings window
+msgid "Your head clears {0}, by direction. Lower the slope, or measure your head on the Print head tab: it may clear more."
+msgstr ""
+
+#: Settings window
+msgid "Where a layer reaches out over air further than a line width, the plugin prints that overhang itself, slowly, in the same layer: line after line, each hanging on the one before."
+msgstr ""
+
+#: Settings window
+msgid "Waves follow the supported edge, row after row."
+msgstr ""
+
+#: Settings window
+msgid "Arcs grow as circles from start points on the supported edge, as many as its shape needs."
+msgstr ""
+
+#: Settings window
+msgid "Under an overhang flatter than flat layers print (more than about 45° from upright: a cap flaring out wide, a level shelf), its bottom skin is printed in layers that lean down towards the free edge, so each line rests on the one before."
+msgstr ""
+
+#: Settings window
+msgid "Flat layers."
+msgstr ""
+
+#: Settings window
+msgid "No support needed."
+msgstr ""
+
+#: Settings window
+msgid "cut plane"
+msgstr ""
+
+#: Settings window
+msgid "Seen from the right side: the cut runs front to back (Y)"
+msgstr ""
+
+#: Settings window
+msgid "Seen from the front: the cut runs left to right (X)"
+msgstr ""
+
+#: Settings window
+msgid "gantry {0} mm"
+msgstr ""
+
+#: Settings window
+msgid "No head model: collision check off"
+msgstr ""
+
+#: Settings window
+msgid "radius {0} mm"
+msgstr ""
+
+#: Settings window
+msgid "reach {0} mm"
+msgstr ""
+
+#: Settings window
+msgid "Unsaved changes: press Save"
+msgstr ""
+
+#: Settings window
+msgid "Layers, mode"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "mode layer shape"
+msgstr ""
+
+#: Settings window
+msgid "Layers, {0}"
+msgstr ""
+
+#: Settings window
+msgid "Layers, Z contouring"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "z anti-aliasing"
+msgstr ""
+
+#: Settings window
+msgid "Layers, Flat + extras, {0}"
+msgstr ""
+
+#: Settings window
+msgid "Print head, one angle per side"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "clearance angle"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "color shape manual filament changes purge flush"
+msgstr ""
+
+#: Settings window
+msgid "Advanced, supports"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "support"
+msgstr ""
+
+#: Settings window
+msgid "Advanced, limits and travel"
+msgstr ""
+
+#: Settings window
+msgid "Groups: Color, Shape or Manual"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "filament make group"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "which group first"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "move arrange place"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "add plane face branches tilt phi theta"
+msgstr ""
+
+#: Settings window
+msgid "np: modifiers"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "area box np:cut np:block np:enforce np:off"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "warnings notes log"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "copy export import json backup"
+msgstr ""
+
+#. search words for Find
+#: Settings window
+msgid "object"
+msgstr ""
+
+#: Settings window
+msgid "This object's own settings:"
+msgstr ""
+
+#: Settings window
+msgid "Not at their standard value:"
+msgstr ""
+
+#: Settings window
+msgid "This object has no settings of its own."
+msgstr ""
+
+#: Settings window
+msgid "Everything is at its standard value."
+msgstr ""
+
+#: Settings window
+msgid "Type to search every tab."
+msgstr ""
+
+#: Settings window
+msgid "1 result"
+msgstr ""
+
+#: Settings window
+msgid "{0} results"
+msgstr ""
+
+#: Settings window
+msgid "Nothing found. Try another word, such as slope, fan or width."
+msgstr ""
+
+#. before the last name of a list: Tilted, Conical and Spherical
+#: Settings window
+msgid "and"
+msgstr ""
+
+#: Settings window
+msgid "“{0}” belongs to {1}: pick one of them to change it"
+msgstr ""
+
+#: Settings window
+msgid "“{0}” belongs to {1}: pick it to change it"
+msgstr ""
+
+#: Settings window
+msgid "Not used with what is chosen above it"
+msgstr ""
+
+#: Settings window
+msgid "Used by {0}"
+msgstr ""
+
+#: Settings window
+msgid "Color"
+msgstr ""
+
+#: Settings window
+msgid "Parts of one filament together."
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Shape"
+msgstr ""
+
+#: Settings window
+msgid "Copies of one part together."
+msgstr ""
+
+#: Settings window
+msgid "Manual"
+msgstr ""
+
+#: Settings window
+msgid "Groups you make yourself."
+msgstr ""
+
+#: Settings window, Non-planar preview tab
+msgid "Filament {0}"
+msgstr ""
+
+#: Settings window
+msgid "The parts show beside the plate: press Space and run Non-planar settings."
+msgstr ""
+
+#: Settings window
+msgid "Reading the plate…"
+msgstr ""
+
+#: Settings window
+msgid "No parts on this plate yet."
+msgstr ""
+
+#: Settings window
+msgid "{0} selected. Make group puts them together."
+msgstr ""
+
+#: Settings window
+msgid "Click parts to select them, or drag a box round them with Shift held. Double-click: every part of that name."
+msgstr ""
+
+#: Settings window
+msgid "Dashed: where to put the parts, numbered as in the list."
+msgstr ""
+
+#: Settings window
+msgid "The number at a part is its filament, as in Orca."
+msgstr ""
+
+#: Settings window
+msgid "The number at a part is its group's place in the order."
+msgstr ""
+
+#: Settings window
+msgid "{0} more on other plates or off the bed."
+msgstr ""
+
+#. a part's name and its group
+#: Settings window
+msgid "{0}, group {1}"
+msgstr ""
+
+#: Settings window
+msgid "first layer"
+msgstr ""
+
+#: Settings window
+msgid "{0} to {1} mm"
+msgstr ""
+
+#: Settings window
+msgid "What prints when in the sliced file, from left to right:"
+msgstr ""
+
+#: Settings window
+msgid "What prints when, from left to right:"
+msgstr ""
+
+#: Settings window
+msgid "all first layers, then {0} steps."
+msgstr ""
+
+#: Settings window
+msgid "{0} steps."
+msgstr ""
+
+#: Settings window
+msgid "Hide the places"
+msgstr ""
+
+#: Settings window
+msgid "Trying places…"
+msgstr ""
+
+#: Settings window
+msgid "All parts are where they should be."
+msgstr ""
+
+#: Settings window
+msgid "The best order. The arrows change it; Best order brings it back."
+msgstr ""
+
+#: Settings window
+msgid "{0} mm right"
+msgstr ""
+
+#: Settings window
+msgid "{0} mm left"
+msgstr ""
+
+#: Settings window
+msgid "{0} mm back"
+msgstr ""
+
+#: Settings window
+msgid "{0} mm forward"
+msgstr ""
+
+#: Settings window
+msgid "(to X {0}, Y {1})"
+msgstr ""
+
+#: Settings window
+msgid "Layer by layer"
+msgstr ""
+
+#: Settings window
+msgid "1 change"
+msgstr ""
+
+#: Settings window
+msgid "{0} changes"
+msgstr ""
+
+#: Settings window
+msgid "Start and end"
+msgstr ""
+
+#: Settings window
+msgid "By group, {0}"
+msgstr ""
+
+#: Settings window
+msgid "Layer by layer, {0}"
+msgstr ""
+
+#: Settings window
+msgid "Group {0}"
+msgstr ""
+
+#: Settings window
+msgid "Name of group {0}"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "1 part"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "{0} parts"
+msgstr ""
+
+#: Settings window
+msgid "Print earlier"
+msgstr ""
+
+#: Settings window
+msgid "Print later"
+msgstr ""
+
+#: Settings window
+msgid "Orca prints by object"
+msgstr ""
+
+#: Settings window
+msgid "This is Orca's own Print sequence: one part after the other, in the order of its object list. Nothing else on this tab applies then."
+msgstr ""
+
+#: Settings window
+msgid "One group"
+msgstr ""
+
+#: Settings window
+msgid "Nothing to print one after the other, so the plate prints as Orca sliced it."
+msgstr ""
+
+#: Settings window
+msgid "Finding the best order…"
+msgstr ""
+
+#: Settings window
+msgid "Checking the head and the gantry…"
+msgstr ""
+
+#: Settings window
+msgid "Not possible yet"
+msgstr ""
+
+#: Settings window
+msgid "The head clears: each group prints in one go."
+msgstr ""
+
+#: Settings window
+msgid "Something is in the head's way"
+msgstr ""
+
+#: Settings window
+msgid "The groups take turns"
+msgstr ""
+
+#: Settings window
+msgid "Orca starts with {0}, which adds one change at the start."
+msgstr ""
+
+#: Settings window
+msgid "Some parts have several filaments, which change within their group."
+msgstr ""
+
+#: Settings window
+msgid "Orca's order stays. With it on:"
+msgstr ""
+
+#: Settings window
+msgid "Print by group is off"
+msgstr ""
+
+#: Settings window
+msgid "{0} and others"
+msgstr ""
+
+#: Settings window
+msgid "(not on the plate)"
+msgstr ""
+
+#: Settings window
+msgid "Settings for “{0}” only; the marked ones are its own, the rest follow Global."
+msgstr ""
+
+#: Settings window
+msgid "“{0}” follows Global: change anything here to give it its own setting."
+msgstr ""
+
+#: Settings window
+msgid "The print head and limits are the same for every object."
+msgstr ""
+
+#: Settings window
+msgid "An earlier part named “{0}” had settings of its own ({1}). This one is new, so they aren't used."
+msgstr ""
+
+#: Settings window
+msgid "Its cut planes: Cut planes tab."
+msgstr ""
+
+#: Settings window
+msgid "Cut planes saved for {0}: they print in tilted layers unless the mode is Off or an np: modifier says otherwise."
+msgstr ""
+
+#: Settings window
+msgid "Cut planes saved for {0}: it prints in tilted layers unless the mode is Off or an np: modifier says otherwise."
+msgstr ""
+
+#: Settings window
+msgid "No cut planes saved in this process preset yet."
+msgstr ""
+
+#: Settings window
+msgid "curved bottoms"
+msgstr ""
+
+#: Settings window
+msgid "waves on the top shells"
+msgstr ""
+
+#: Settings window
+msgid "waves in the infill"
+msgstr ""
+
+#: Settings window
+msgid "catenary bridges"
+msgstr ""
+
+#: Settings window
+msgid "Also on (set under Flat + extras): {0}."
+msgstr ""
+
+#: Settings window
+msgid "+X right {0}°"
+msgstr ""
+
+#: Settings window
+msgid "{0}° left −X"
+msgstr ""
+
+#: Settings window
+msgid "+Y back {0}°"
+msgstr ""
+
+#: Settings window
+msgid "{0}° front −Y"
+msgstr ""
+
+#: Settings window
+msgid "Seen from above: a shelf on a post (dashed). Arcs grow from the middle of the post's edge, the edge loop last."
+msgstr ""
+
+#: Settings window
+msgid "The idea: each layer runs flat across, then under the lean bends down as a short straight piece to the underside, so every line rests on the one before."
+msgstr ""
+
+#: Settings window
+msgid "Seen from above: a shelf on a post (dashed). Waves follow the post's edge, row after row, the edge loop last."
+msgstr ""
+
+#: Settings window
+msgid "On the top shells: a texture."
+msgstr ""
+
+#: Settings window
+msgid "In the sparse infill: layers lock into each other."
+msgstr ""
+
+#: Settings window
+msgid "Through the whole object, from the flat base up."
+msgstr ""
+
+#: Settings window
+msgid "Off (the picture shows top shells). Top shells: a texture. Sparse infill: stronger layer bonding. Whole object: every layer waves."
+msgstr ""
+
+#: Settings window
+msgid "Copied"
+msgstr ""
+
+#: Settings window
+msgid "Paste it as the modifier's name"
+msgstr ""
+
+#: Settings window
+msgid "Couldn't copy: select the name and press Ctrl+C"
+msgstr ""
+
+#: Settings window
+msgid "These numbers are used for every printer."
+msgstr ""
+
+#: Settings window
+msgid "Each printer's own numbers are used until you change these."
+msgstr ""
+
+#: Settings window
+msgid "your own numbers. The arrow beside one goes back to the printer's."
+msgstr ""
+
+#: Settings window
+msgid "a stock Bambu Lab A1 head"
+msgstr ""
+
+#: Settings window
+msgid "Not measured on your printer: measure it and change the numbers below."
+msgstr ""
+
+#: Settings window
+msgid "Envelope radius 0: no head check."
+msgstr ""
+
+#. side of the print head
+#: Settings window
+msgid "Left"
+msgstr ""
+
+#. side of the print head
+#: Settings window
+msgid "Right"
+msgstr ""
+
+#. side of the print head
+#: Settings window
+msgid "Back"
+msgstr ""
+
+#. slope the head clears diagonally
+#: Settings window
+msgid "Diagonal"
+msgstr ""
+
+#: Settings window
+msgid "1° safety on each angle."
+msgstr ""
+
+#: Settings window
+msgid "Gantry at {0} mm."
+msgstr ""
+
+#: Settings window
+msgid "Saved"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Press Slice plate."
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Not saved: {0}"
+msgstr ""
+
+#: Settings window
+msgid "“{0}” is no longer on the plate: back to Global"
+msgstr ""
+
+#: Settings window
+msgid "No objects on the plate yet"
+msgstr ""
+
+#: Settings window
+msgid "Off (flat)"
+msgstr ""
+
+#: Settings window
+msgid "flat + extras"
+msgstr ""
+
+#: Settings window
+msgid "curved tops"
+msgstr ""
+
+#: Settings window
+msgid "tilted layers"
+msgstr ""
+
+#: Settings window
+msgid "conical"
+msgstr ""
+
+#: Settings window
+msgid "spherical"
+msgstr ""
+
+#: Settings window
+msgid "conformal"
+msgstr ""
+
+#: Settings window
+msgid "helical"
+msgstr ""
+
+#: Settings window
+msgid "overhangs"
+msgstr ""
+
+#: Settings window
+msgid "waves"
+msgstr ""
+
+#: Settings window
+msgid "Last slice: none yet. Press Slice plate."
+msgstr ""
+
+#: Settings window
+msgid "Orca hasn't run Non-planar since it started"
+msgstr ""
+
+#: Settings window
+msgid "{0} cut planes"
+msgstr ""
+
+#: Settings window
+msgid "1 cut plane"
+msgstr ""
+
+#: Settings window
+msgid "G-code done at {0} ({1})."
+msgstr ""
+
+#: Settings window
+msgid "Show less"
+msgstr ""
+
+#: Settings window
+msgid "Show more"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Selecting…"
+msgstr ""
+
+#: Settings window, Cut planes tab
+msgid "Saving…"
+msgstr ""
+
+#: Settings window
+msgid "Nothing changed since the last save"
+msgstr ""
+
+#: Settings window
+msgid "Sure? Restore"
+msgstr ""
+
+#: Settings window
+msgid "Defaults restored; press Save"
+msgstr ""
+
+#: Settings window
+msgid "the settings are one { } object"
+msgstr ""
+
+#: Settings window
+msgid "JSON applied; press Save"
+msgstr ""
+
+#: Settings window
+msgid "Save stores them in the process preset “{0}” (and with the project). To keep them for new projects too, save the preset in Orca (the disk icon beside its name)."
+msgstr ""
+
+#: Settings window
+msgid "Saved as the plugin's defaults."
+msgstr ""
+
+#: Settings window
+msgid "Saves to"
+msgstr ""
+
+#: Settings window
+msgid "Version {0}"
+msgstr ""
+
+#: Settings window
+msgid "Translated by {0}."
+msgstr ""
+
+#: Settings window
+msgid "Paste it in your browser"
+msgstr ""
+
+#: Settings window
+msgid "The Cut planes tool itself runs beside the plate: press Space and run Non-planar settings (its Cut planes tab) or Cut planes."
+msgstr ""
+
+#: Cut planes tab
+msgid "Undo: back to the planes before your last change (Ctrl+Z)"
+msgstr ""
+
+#: Cut planes tab
+msgid "Undo"
+msgstr ""
+
+#: Cut planes tab
+msgid "Reload the objects on the plate"
+msgstr ""
+
+#: Cut planes tab
+msgid "Reload"
+msgstr ""
+
+#: Cut planes tab
+msgid "3D view of the object and its cut planes"
+msgstr ""
+
+#: Cut planes tab
+msgid "Click a face of the part: the plane lies on it (or double-click a face any time)"
+msgstr ""
+
+#: Cut planes tab
+msgid "Select face"
+msgstr ""
+
+#: Cut planes tab
+msgid "Pick an object to start."
+msgstr ""
+
+#: Cut planes tab
+msgid "Drag to turn, scroll to zoom, Shift-drag to move the view"
+msgstr ""
+
+#: Cut planes tab, Non-planar preview tab
+msgid "Filament"
+msgstr ""
+
+#: Cut planes tab
+msgid "Planes"
+msgstr ""
+
+#: Cut planes tab
+msgid "Places planes where branches lean out"
+msgstr ""
+
+#: Cut planes tab
+msgid "+ Add plane"
+msgstr ""
+
+#: Cut planes tab
+msgid "These planes were placed before the object was resized, tilted or mirrored, so slicing ignores them. Check them, then save again."
+msgstr ""
+
+#: Cut planes tab
+msgid "How it works"
+msgstr ""
+
+#: Cut planes tab
+msgid "Pick an object. Gray parts print in normal flat layers."
+msgstr ""
+
+#: Cut planes tab
+msgid "<b>Add a plane</b> where a part starts to lean or overhang, or double-click the face to cut along (an overhang's underside, say): the selected plane lies on it. <b>Select face</b> does the same with one click."
+msgstr ""
+
+#: Cut planes tab
+msgid "Move it in the 3D view: drag the blue arrows to raise or lower it, the red ring to turn it around X, the green ring to turn it around Y, the gray ball to slide it. Or type its place and its two tilts, or use the slider under each number."
+msgstr ""
+
+#: Cut planes tab
+msgid "Everything above the plane gets a color and is printed after everything below it. The stripes show its layers."
+msgstr ""
+
+#: Cut planes tab
+msgid "Separate pieces above one plane (two branches, say) are separate <b>parts</b>. Each part gets a build direction: the plane's, following its own lean, or your own. Untick a part's box to keep it flat: it prints in flat layers, as if the plane didn't cut it, and its layers wait for the cut parts so the head doesn't hit a taller neighbor."
+msgstr ""
+
+#: Cut planes tab
+msgid "With two filaments or more, each part can print in its own <b>filament</b>. Orca has to have that filament in the object somewhere: add a small modifier in it (right-click the object, Add modifier, any shape, best inside that part). Parts that share layers change filament in each of them."
+msgstr ""
+
+#: Cut planes tab
+msgid "Where two planes meet, both stop at their line; past it they are gone and stop no other plane. A part's tilt carries on up to its top until another plane changes it. Under a plane's <b>More</b>: its <b>shape</b> (Standard reaches across the whole object; a rectangle or a circle cuts only inside it, around the plane's centre, but a branch it cuts right through keeps its tilt to the tip) and <b>Intersectable</b>, which lets that plane go on through the others. A plane's shape never limits the planes above it."
+msgstr ""
+
+#: Cut planes tab
+msgid "<b>Save</b>, then slice again. On printers other than Bambu Lab, check the exported G-code in <code>tools/gcode-viewer.html</code>."
+msgstr ""
+
+#: Cut planes tab
+msgid "Planes are kept for each object and its size; a part you delete and import again starts without them (one click brings them back). <code>np:cut</code> modifiers still work; they show here as dashed planes. Steeper than your print head clears? You get a warning, and it still slices."
+msgstr ""
+
+#: Cut planes tab
+msgid "No objects"
+msgstr ""
+
+#: Cut planes tab
+msgid "No objects on the plate"
+msgstr ""
+
+#: Cut planes tab
+msgid "Add a part in Orca, then reload with the round arrow above."
+msgstr ""
+
+#: Cut planes tab
+msgid "An earlier part with this name had {0} cut planes. This one is new, so they aren't used."
+msgstr ""
+
+#: Cut planes tab
+msgid "An earlier part with this name had 1 cut plane. This one is new, so it isn't used."
+msgstr ""
+
+#: Cut planes tab
+msgid "Use it"
+msgstr ""
+
+#: Cut planes tab
+msgid "Saved in the process settings."
+msgstr ""
+
+#: Cut planes tab
+msgid "The mode was Off: it is now Tilted layers."
+msgstr ""
+
+#: Cut planes tab
+msgid "Couldn't save the planes."
+msgstr ""
+
+#: Cut planes tab
+msgid "Loading…"
+msgstr ""
+
+#: Cut planes tab
+msgid "Back to the planes before your last change."
+msgstr ""
+
+#: Cut planes tab
+msgid "(Nothing more to undo.)"
+msgstr ""
+
+#: Cut planes tab
+msgid "{0} planes"
+msgstr ""
+
+#: Cut planes tab
+msgid "1 plane"
+msgstr ""
+
+#: Cut planes tab
+msgid "to the right"
+msgstr ""
+
+#: Cut planes tab
+msgid "to the back right"
+msgstr ""
+
+#: Cut planes tab
+msgid "to the back"
+msgstr ""
+
+#: Cut planes tab
+msgid "to the back left"
+msgstr ""
+
+#: Cut planes tab
+msgid "to the left"
+msgstr ""
+
+#: Cut planes tab
+msgid "to the front left"
+msgstr ""
+
+#: Cut planes tab
+msgid "to the front"
+msgstr ""
+
+#: Cut planes tab
+msgid "to the front right"
+msgstr ""
+
+#. how a plane leans
+#: Cut planes tab
+msgid "flat"
+msgstr ""
+
+#: Cut planes tab
+msgid "Flat plane"
+msgstr ""
+
+#: Cut planes tab
+msgid "flat layers above"
+msgstr ""
+
+#: Cut planes tab
+msgid "your head clears {0}°"
+msgstr ""
+
+#: Cut planes tab
+msgid "The part above prints in flat layers."
+msgstr ""
+
+#: Cut planes tab
+msgid "The layers above lean {0}."
+msgstr ""
+
+#: Cut planes tab
+msgid "Your head clears about {0}° that way: it slices, with a warning."
+msgstr ""
+
+#: Cut planes tab
+msgid "Your head clears about {0}° that way."
+msgstr ""
+
+#: Cut planes tab
+msgid "off: kept, not used"
+msgstr ""
+
+#. a plane's height and how it leans
+#: Cut planes tab
+msgid "at {0} mm, {1}"
+msgstr ""
+
+#: Cut planes tab
+msgid "Standard"
+msgstr ""
+
+#: Cut planes tab
+msgid "Rectangle"
+msgstr ""
+
+#: Cut planes tab
+msgid "Circle"
+msgstr ""
+
+#: Cut planes tab
+msgid "turned {0}° with the object"
+msgstr ""
+
+#: Cut planes tab
+msgid "Plane {0}"
+msgstr ""
+
+#: Cut planes tab
+msgid "Back to a flat plane at half the object's height"
+msgstr ""
+
+#: Cut planes tab
+msgid "Reset plane {0}"
+msgstr ""
+
+#: Cut planes tab
+msgid "Reset"
+msgstr ""
+
+#: Cut planes tab
+msgid "Off: the plane is kept but not used (preview and slicing)"
+msgstr ""
+
+#: Cut planes tab
+msgid "Use plane {0}"
+msgstr ""
+
+#. check box of a plane
+#: Cut planes tab
+msgid "On"
+msgstr ""
+
+#: Cut planes tab
+msgid "Remove this plane"
+msgstr ""
+
+#: Cut planes tab
+msgid "Remove plane {0}"
+msgstr ""
+
+#: Cut planes tab
+msgid "Move X"
+msgstr ""
+
+#: Cut planes tab
+msgid "Slides the plane left / right"
+msgstr ""
+
+#: Cut planes tab
+msgid "Move Y"
+msgstr ""
+
+#: Cut planes tab
+msgid "Slides the plane to the front / back"
+msgstr ""
+
+#: Cut planes tab
+msgid "Move Z"
+msgstr ""
+
+#: Cut planes tab
+msgid "Raises / lowers the plane"
+msgstr ""
+
+#: Cut planes tab
+msgid "φ (phi)"
+msgstr ""
+
+#: Cut planes tab
+msgid "Tilts the plane left / right, around the Y axis (the green ring): + its face turns to the right (its left edge rises). Never changes θ"
+msgstr ""
+
+#: Cut planes tab
+msgid "θ (theta)"
+msgstr ""
+
+#: Cut planes tab
+msgid "Tilts the plane towards / away from you, around the X axis (the red ring): + its face turns towards you (its back edge rises). Never changes φ"
+msgstr ""
+
+#: Cut planes tab
+msgid "More"
+msgstr ""
+
+#: Cut planes tab
+msgid "Separate pieces above it are separate parts"
+msgstr ""
+
+#: Cut planes tab
+msgid "Standard: the plane reaches across the whole object. A rectangle or a circle cuts only inside its shape, around the plane's centre; a branch it cuts right through keeps its tilt to the tip"
+msgstr ""
+
+#: Cut planes tab
+msgid "Width"
+msgstr ""
+
+#: Cut planes tab
+msgid "Along X"
+msgstr ""
+
+#: Cut planes tab
+msgid "Length"
+msgstr ""
+
+#: Cut planes tab
+msgid "Along Y"
+msgstr ""
+
+#: Cut planes tab
+msgid "Diameter"
+msgstr ""
+
+#: Cut planes tab
+msgid "On: the plane goes through other planes and cuts on past the line where they meet (as planes did before). Off: it stops at that line"
+msgstr ""
+
+#: Cut planes tab
+msgid "Intersectable: goes through other planes"
+msgstr ""
+
+#: Cut planes tab
+msgid "No cut planes yet"
+msgstr ""
+
+#: Cut planes tab
+msgid "Add one where the part starts to lean or overhang: everything above it prints in tilted layers. Or let the plugin find the leaning branches."
+msgstr ""
+
+#: Cut planes tab
+msgid "From modifiers (move them in Orca):"
+msgstr ""
+
+#: Cut planes tab
+msgid "Click a face: the plane lies on it. Esc to cancel."
+msgstr ""
+
+#: Cut planes tab
+msgid "Arrows raise plane {0}, rings turn it, the ball slides it · double-click a face to lay it there"
+msgstr ""
+
+#: Cut planes tab
+msgid "Drag turns · wheel zooms · Shift-drag moves · double-click a face to cut along it"
+msgstr ""
+
+#: Cut planes tab
+msgid "Same as the plane"
+msgstr ""
+
+#: Cut planes tab
+msgid "Follow its lean"
+msgstr ""
+
+#. build direction of a part
+#: Cut planes tab
+msgid "Custom"
+msgstr ""
+
+#: Cut planes tab
+msgid "Working…"
+msgstr ""
+
+#: Cut planes tab
+msgid "Off: kept, but not used when slicing."
+msgstr ""
+
+#: Cut planes tab
+msgid "This plane doesn’t cut the object."
+msgstr ""
+
+#: Cut planes tab
+msgid "Untick to keep flat"
+msgstr ""
+
+#. title of a column
+#: Cut planes tab
+msgid "Part"
+msgstr ""
+
+#: Cut planes tab
+msgid "Build direction"
+msgstr ""
+
+#. how it leans: 30° to the left
+#: Cut planes tab
+msgid "the part leans {0}"
+msgstr ""
+
+#: Cut planes tab
+msgid "kept flat: flat layers, they wait for the cut parts"
+msgstr ""
+
+#. how they lean: 30° to the left
+#: Cut planes tab
+msgid "its layers {0}"
+msgstr ""
+
+#: Cut planes tab
+msgid "flat layers"
+msgstr ""
+
+#: Cut planes tab
+msgid "Untick: this part stays in flat layers, as if the plane didn’t cut it. Its layers wait for the cut parts, so the head doesn’t hit a taller neighbor."
+msgstr ""
+
+#: Cut planes tab
+msgid "Cut part {0}"
+msgstr ""
+
+#: Cut planes tab
+msgid "Part {0}"
+msgstr ""
+
+#: Cut planes tab
+msgid "Above the plane"
+msgstr ""
+
+#: Cut planes tab
+msgid "Flat layers"
+msgstr ""
+
+#. Tilt 20° towards 90°
+#: Cut planes tab
+msgid "Tilt"
+msgstr ""
+
+#. Tilt 20° towards 90°
+#: Cut planes tab
+msgid "towards"
+msgstr ""
+
+#: Cut planes tab
+msgid "as in Orca"
+msgstr ""
+
+#. 75 % (0.2 mm → 0.15 mm)
+#: Cut planes tab
+msgid "Lower the layer height to {0} {1}"
+msgstr ""
+
+#: Cut planes tab
+msgid "Layers come out {0}× your layer height so the tilted part fits Orca’s layer count. For tilted layers of your usual height, set the layer height to {1} of it {2}."
+msgstr ""
+
+#: Cut planes tab
+msgid "{0} parts lean more than your head clears"
+msgstr ""
+
+#: Cut planes tab
+msgid "{0} leans more than your head clears"
+msgstr ""
+
+#: Cut planes tab
+msgid "{0} parts lean more than your warning angle"
+msgstr ""
+
+#: Cut planes tab
+msgid "{0} leans more than your warning angle"
+msgstr ""
+
+#. in the legend: 1a, 1b, 2
+#: Cut planes tab
+msgid "plane {0}"
+msgstr ""
+
+#: Cut planes tab
+msgid "Unsaved planes: pick the object again to discard them, or Save first."
+msgstr ""
+
+#: Cut planes tab
+msgid "Unsaved planes: press Reload again to discard them, or Save first."
+msgstr ""
+
+#: Cut planes tab
+msgid "Looking for leaning branches…"
+msgstr ""
+
+#: Cut planes tab
+msgid "Unsaved changes"
+msgstr ""
+
+#: Cut planes tab
+msgid "Saved planes are used when you slice."
+msgstr ""
+
+#: Cut planes tab
+msgid "That face is (almost) vertical. A cut plane can tilt at most {0}°: pick a sloped or flat face."
+msgstr ""
+
+#: Cut planes tab
+msgid "That face slopes {0}°; a cut plane can lean at most {1}°."
+msgstr ""
+
+#: Cut planes tab
+msgid "Plane {0} now lies on that face ({1}°)."
+msgstr ""
+
+#: Non-planar preview tab
+msgid "3D view of the printed lines"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Layer"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Color scheme"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Line type"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "This plate"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Print time"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Highest line"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "These are the lines the exported G-code prints. On printers other than Bambu Lab, Orca's own Preview shows the plate as it was before Non-planar worked on it."
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Inner wall"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Outer wall"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Overhang wall"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Internal solid infill"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Top surface"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Bottom surface"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Bridge"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Internal Bridge"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Gap infill"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Skirt"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Brim"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Support"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Support interface"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Support transition"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Prime tower"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Multiple"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Slicing…"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Working out the real lines…"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "A large plate takes a while."
+msgstr ""
+
+#: Non-planar preview tab
+msgid "No preview"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Slice the plate"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Its lines show here as they will really print."
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Nothing to show"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "The sliced file has no printed lines."
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Non-planar: {0}."
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Layer {0} of {1}"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Layer {0} of {1}: from {2} to {3} mm"
+msgstr ""
+
+#: Non-planar preview tab
+msgid "Layer {0} of {1}: at {2} mm"
+msgstr ""
+
+#. where the print head's numbers come from; after the printer's name and a colon
+#: Settings window, Print head tab
+msgid "measured by users"
+msgstr ""
+
+#. where the print head's numbers come from; after the printer's name and a colon
+#: Settings window, Print head tab
+msgid "a stock head with its part fan"
+msgstr ""
+
+#. where the print head's numbers come from; after the printer's name and a colon
+#: Settings window, Print head tab
+msgid "from the maker's CAD of the head"
+msgstr ""
+
+#. where the print head's numbers come from; after the printer's name and a colon
+#: Settings window, Print head tab
+msgid "from users' CAD of the head"
+msgstr ""
+
+#. where the print head's numbers come from; after the printer's name and a colon
+#: Settings window, Print head tab
+msgid "from photos of the head and the maker's clearances"
+msgstr ""
+
+#. where the print head's numbers come from; after the printer's name and a colon
+#: Settings window, Print head tab
+msgid "an estimate from Orca's printer profile (this head's shape isn't published)"
+msgstr ""

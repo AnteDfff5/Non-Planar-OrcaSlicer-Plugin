@@ -546,7 +546,7 @@ class CutPlanesTool(orca.script.ScriptPluginCapabilityBase):
 
     @without_bytecode
     def execute(self):
-        from .assets import read
+        from .lang import page
 
         try:
             if self._panel is not None and self._panel.is_open():
@@ -556,7 +556,7 @@ class CutPlanesTool(orca.script.ScriptPluginCapabilityBase):
             self._panel = None
         ui = orca.host.ui
         self._session.cache.clear()
-        self._panel = ui.create_dock_panel(read("ui/cutplanes.html"), title="Cut planes", width=400, height=760,
+        self._panel = ui.create_dock_panel(page("ui/cutplanes.html"), title="Cut planes", width=400, height=760,
                                            on_message=self._on_message, on_close=self._on_close, dock="right")
         return orca.ExecutionResult.success()
 

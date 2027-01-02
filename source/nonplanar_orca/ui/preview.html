@@ -96,20 +96,20 @@ details[open] > summary::before { transform: none; }
 <body>
 <div class="view" id="view">
   <canvas id="cv" aria-label="3D view of the printed lines"></canvas>
-  <div class="vbtns" id="views" hidden><button data-view="iso" class="on">3D</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button></div>
+  <div class="vbtns" id="views" hidden><button data-view="iso" class="on">3D</button><button data-view="front" data-t>Front</button><button data-view="side" data-t>Side</button><button data-view="top" data-t>Top</button></div>
   <div class="layers" id="layers" hidden><output id="at"></output><div class="track" id="track"><input type="range" id="layer" min="1" max="1" step="1" value="1" aria-label="Layer"></div></div>
   <div class="msg" id="msg" role="status"></div>
 </div>
 <aside id="side" hidden>
-  <h2 id="schemeName">Color scheme</h2>
-  <select id="scheme" aria-labelledby="schemeName"><option value="kind">Line type</option><option value="tool">Filament</option></select>
+  <h2 id="schemeName" data-t>Color scheme</h2>
+  <select id="scheme" aria-labelledby="schemeName"><option value="kind" data-t>Line type</option><option value="tool" data-t>Filament</option></select>
   <div id="legend"></div>
-  <h2>This plate</h2>
-  <div class="kv" id="timeRow"><span>Print time</span><b id="time"></b></div>
-  <div class="kv"><span>Highest line</span><b id="top"></b></div>
+  <h2 data-t>This plate</h2>
+  <div class="kv" id="timeRow"><span data-t>Print time</span><b id="time"></b></div>
+  <div class="kv"><span data-t>Highest line</span><b id="top"></b></div>
   <p class="note" id="summary"></p>
   <div id="notes"></div>
-  <p class="note">These are the lines the exported G-code prints. On printers other than Bambu Lab, Orca's own Preview shows the plate as it was before Non-planar worked on it.</p>
+  <p class="note" data-t>These are the lines the exported G-code prints. On printers other than Bambu Lab, Orca's own Preview shows the plate as it was before Non-planar worked on it.</p>
 </aside>
 <script>
 // The toggle boxes sit on whole device pixels. At a fractional screen scale (Windows 125 / 150 / 175 %) a 15 px box is
@@ -136,6 +136,7 @@ details[open] > summary::before { transform: none; }
   });
 })();
 </script>
+<script src="text.js"></script>
 <script src="view3d.js"></script>
 <script>
 (function () {
@@ -146,6 +147,12 @@ details[open] > summary::before { transform: none; }
   var INK = {"inner wall": "#ffe64d", "outer wall": "#ff7d38", "overhang wall": "#1f1fff", "sparse infill": "#b03029", "internal solid infill": "#9654cc",
     "top surface": "#f04040", "bottom surface": "#665cc7", "ironing": "#ff8c69", "bridge": "#4d80ba", "internal bridge": "#4d80ba", "gap infill": "#ffffff",
     "skirt": "#00876e", "brim": "#003b6e", "support": "#00ff00", "support interface": "#008000", "support transition": "#004000", "prime tower": "#b3e3ab", "multiple": "#808080"};
+  // the line types of Orca's G-code, which has them in English
+  var NAMES = {"inner wall": _L("Inner wall"), "outer wall": _L("Outer wall"), "overhang wall": _L("Overhang wall"),
+    "sparse infill": _L("Sparse infill"), "internal solid infill": _L("Internal solid infill"), "top surface": _L("Top surface"),
+    "bottom surface": _L("Bottom surface"), "ironing": _L("Ironing"), "bridge": _L("Bridge"), "internal bridge": _L("Internal Bridge"),
+    "gap infill": _L("Gap infill"), "skirt": _L("Skirt"), "brim": _L("Brim"), "support": _L("Support"), "support interface": _L("Support interface"),
+    "support transition": _L("Support transition"), "prime tower": _L("Prime tower"), "multiple": _L("Multiple")};
   // inside the walls: on a large plate not drawn far below the shown layer, where walls and tops cover them
   var INSIDE = {"inner wall": 1, "sparse infill": 1, "internal solid infill": 1, "internal bridge": 1, "gap infill": 1}, DEEP = 30;
   var S = {L: null, D: null, view: {}, off: {kind: {}, tool: {}}, scheme: "kind", layer: 0, cam: null};
@@ -163,18 +170,18 @@ details[open] > summary::before { transform: none; }
     if (!m) return;
     if (m.type === "state") {
       document.body.classList.toggle("stale", !!S.L);
-      if (m.state === "slicing") message("Slicing…");
-      else if (m.state === "working") message("Working out the real lines…", "A large plate takes a while.");
-      else if (m.state === "error") { clear(); message("No preview", m.text); }
+      if (m.state === "slicing") message(_L("Slicing…"));
+      else if (m.state === "working") message(_L("Working out the real lines…"), _L("A large plate takes a while."));
+      else if (m.state === "error") { clear(); message(_L("No preview"), m.text); }
       else if (m.state === "old" && S.L) { document.body.classList.remove("stale"); message(); }
-      else { clear(); message("Slice the plate", "Its lines show here as they will really print."); }
+      else { clear(); message(_L("Slice the plate"), _L("Its lines show here as they will really print.")); }
     } else if (m.type === "picture") show(m);
   }
   function clear() { S.L = null; ["views", "layers", "side"].forEach(function (id) { $(id).hidden = true; }); document.body.classList.remove("stale"); draw(); }
   function show(m) {
     var D = m.lines, was = S.L && S.L.layers.length, whole = !S.L || S.layer === was;
     S.D = m;
-    if (!D.count) { clear(); message("Nothing to show", m.why || "The sliced file has no printed lines."); return; }
+    if (!D.count) { clear(); message(_L("Nothing to show"), m.why || _L("The sliced file has no printed lines.")); return; }
     S.L = {p: numbers(D.points, Int16Array), ends: numbers(D.ends, Uint32Array), kind: numbers(D.kind, Uint8Array), tool: numbers(D.tool, Uint8Array),
       wide: numbers(D.width, Uint8Array), high: numbers(D.height, Uint8Array), layers: D.layers};
     if (was !== D.layers.length || whole) S.layer = whole ? D.layers.length : Math.min(S.layer, D.layers.length);
@@ -182,7 +189,7 @@ details[open] > summary::before { transform: none; }
     ["views", "layers", "side"].forEach(function (id) { $(id).hidden = false; });
     document.body.classList.remove("stale"); message();
     $("timeRow").hidden = !m.time; $("time").textContent = m.time; $("top").textContent = D.max[2].toFixed(2) + " mm";
-    $("summary").textContent = m.why || (m.summary ? "Non-planar: " + m.summary + "." : ""); $("summary").hidden = !$("summary").textContent;
+    $("summary").textContent = m.why || (m.summary ? _L("Non-planar: {0}.", m.summary) : ""); $("summary").hidden = !$("summary").textContent;
     $("notes").innerHTML = ""; m.notes.forEach(function (t) {  // a long one: its point as one line, the whole of it on a click (as in Cut planes)
       var point = t.length > 64 ? t.split(/ \(|; |\. /)[0] : t, w = document.createElement(point === t ? "div" : "details"), s = w;
       w.className = "w";
@@ -197,14 +204,14 @@ details[open] > summary::before { transform: none; }
   // ------------------------------------------------------------ colours
   function rows() {  // [what it is, its name, its colour]
     var m = S.D;
-    if (S.scheme === "tool") return S.tools.map(function (t) { return [t, "Filament " + (t + 1) + (m.names[t] ? "  " + m.names[t] : ""), m.colours[t] || "#ff7d38"]; });
-    return m.lines.kinds.map(function (n, k) { return [k, n, INK[n.toLowerCase()] || "#808080"]; });
+    if (S.scheme === "tool") return S.tools.map(function (t) { return [t, _L("Filament {0}", t + 1) + (m.names[t] ? "  " + m.names[t] : ""), m.colours[t] || "#ff7d38"]; });
+    return m.lines.kinds.map(function (n, k) { return [k, NAMES[n.toLowerCase()] || n, INK[n.toLowerCase()] || "#808080"]; });
   }
   function legend() {
     if (!S.L) return;
     var box = $("legend"), off = S.off[S.scheme]; box.innerHTML = "";
     rows().forEach(function (r) {
-      var id = S.scheme === "kind" ? r[1] : r[0], lab = document.createElement("label"), i = document.createElement("i"), s = document.createElement("span"), c = document.createElement("input");
+      var id = S.scheme === "kind" ? S.D.lines.kinds[r[0]] : r[0], lab = document.createElement("label"), i = document.createElement("i"), s = document.createElement("span"), c = document.createElement("input");
       i.style.background = r[2]; s.textContent = r[1]; c.type = "checkbox"; c.checked = !off[id]; lab.className = off[id] ? "off" : "";
       c.onchange = function () { off[id] = !c.checked; lab.className = c.checked ? "" : "off"; draw(); };
       lab.appendChild(i); lab.appendChild(s); lab.appendChild(c); box.appendChild(lab);
@@ -307,7 +314,8 @@ details[open] > summary::before { transform: none; }
     S.layer = Math.max(1, Math.min(S.L.layers.length, n)); $("layer").value = S.layer;
     var D = S.D.lines, z = D.tops[S.layer - 1], low = D.lows[S.layer - 1], b = document.createElement("b");
     b.textContent = z == null ? "-" : z.toFixed(2); $("at").innerHTML = ""; $("at").appendChild(b); $("at").appendChild(document.createTextNode(S.layer));
-    $("at").title = "Layer " + S.layer + " of " + S.L.layers.length + (z == null ? "" : z - low > 0.05 ? ": from " + low.toFixed(2) + " to " + z.toFixed(2) + " mm" : ": at " + z.toFixed(2) + " mm");
+    $("at").title = z == null ? _L("Layer {0} of {1}", S.layer, S.L.layers.length) : z - low > 0.05 ? _L("Layer {0} of {1}: from {2} to {3} mm", S.layer, S.L.layers.length, low.toFixed(2), z.toFixed(2)) :
+      _L("Layer {0} of {1}: at {2} mm", S.layer, S.L.layers.length, z.toFixed(2));
     draw(true);
   }
   $("layer").addEventListener("input", function () { layerAt(+this.value); });
@@ -341,7 +349,7 @@ details[open] > summary::before { transform: none; }
   if (window.MutationObserver) new MutationObserver(function () { draw(); }).observe(document.documentElement, {attributes: true, attributeFilter: ["data-orca-theme"]});
 
   onMessage({type: "state", state: "empty"});
-  if (host && host.onMessage) host.onMessage(function (m) { try { onMessage(m); } catch (e) { message("No preview", String(e)); } });
+  if (host && host.onMessage) host.onMessage(function (m) { try { onMessage(m); } catch (e) { message(_L("No preview"), String(e)); } });
   send({cmd: "hello"});
   window.__pv = {state: S, onMessage: onMessage, layer: layerAt, render: render};
 })();

@@ -200,13 +200,17 @@ are kept for that printer only; pick another printer and its own come up. Nobody
 
 | Where the numbers come from | Printers |
 |---|---|
+| Measured by users on their printers; the window names who | none yet: [how to send yours](https://github.com/AnteDfff5/non-planar-orca-slicer-plugin/issues/4) |
 | Stock A1 head, measured | Bambu Lab A1, A1 mini, A2L (the last two: the A1's numbers, not measured) |
 | The maker's CAD of the head | Prusa MK3S, MK3.5, MK4, MK4S, MINI, CORE One, CORE One L, XL; Creality Ender-3, Ender-3 Pro, Ender-3 V2, Ender-5, CR-10; Sovol SV06, SV06 ACE, SV08; Voron 2.4, 0.1; RatRig V-Core 3, 4 |
 | Users' CAD of the head | Creality Ender-3 V3, V3 KE, K1, K1 Max, K2; Anycubic Kobra 2, Kobra 3; Elegoo Centauri, Neptune 4; Flashforge Adventurer 5M; Qidi 3 series |
 | Photos and the maker's clearances | Bambu Lab P1P, P1S, P2S, X1, X1 Carbon, X1E, H2S, H2D, H2C, X2D; Snapmaker U1 |
 | An estimate from Orca's printer profile | every other printer |
 
-Angles are rounded down to half a degree and never over 15°. Most heads clear less than the A1's, so on other printers the
+Measured by users: each angle is measured twice and the lower one sent, with how far out and how high the first thing in the way
+is; where two people measured one printer, the lower number of each side counts. (Rules by Augustuluss.)
+
+Angles from drawings and photos are rounded down to half a degree and never over 15°. Most heads clear less than the A1's, so on other printers the
 same part may now get a head warning it didn't get before. Much of the data was gathered by
 [PancakeSlicer](https://github.com/ZimengXiong/PancakeSlicer), which names its sources one by one.
 
@@ -478,9 +482,9 @@ Two plates in real OrcaSlicer 2.5.4, A1, parts 8 mm high:
 - Orca's preview adds up the print time from its flat layers. The plugin's message after slicing gives the real one, and
   the file and the printer's countdown follow it (an overhang printed as arcs can take an hour where Orca says 15 min).
 - No part fan? Thick tilted layers sag on overhangs: print them slower.
-- Strength: curved layers improve the surface and save support, not strength (a 2025 study found planar domes
+- Strength: curved layers improve the surface and save support, not strength ([a 2025 study](https://link.springer.com/article/10.1007/s40964-025-01329-5) found planar domes
   16–24 % stiffer).
-- Nozzle tip: a sharper tip (0.6 mm flat instead of 1 mm) cut surface defects most in a 2024 Cambridge study; set
+- Nozzle tip: a sharper tip (0.6 mm flat instead of 1 mm) cut surface defects most in [a 2024 Cambridge study](https://doi.org/10.1017/pds.2024.175); set
   *Nozzle tip diameter* to yours.
 
 ## Source
@@ -495,6 +499,15 @@ python3 build_plugin.py        # writes source/dist/nonplanar_orca_plugin.py
 
 The result is the same file, byte for byte, as `nonplanar_orca_plugin.py` here.
 
+## Helping
+
+- **Your language:** the plugin's windows follow OrcaSlicer's language, and show English where nobody has translated them yet. One
+  file per language: [how to translate](source/nonplanar_orca/lang/README.md).
+- **Your print head:** numbers measured on a real printer are better than the ones from drawings:
+  [issue 4](https://github.com/AnteDfff5/non-planar-orca-slicer-plugin/issues/4).
+
+Who helps is named in the Credits and in the plugin.
+
 ## Reporting a problem
 
 Open an issue with: the exported G-code, screenshots of the plugin's message and of the Preview, photos of the
@@ -503,11 +516,30 @@ Configuration Folder → log*, the newest `python_*.log`).
 
 ## Credits
 
-Ideas from [PancakeSlicer](https://github.com/ZimengXiong/PancakeSlicer) (curved bottom shells, curved
-bridges, wave overhangs), Steven McCulloch's arc overhangs, Janis A. Andersons' wave overhangs and [Unlayered Slicer](https://github.com/Unlayered3D/Unlayered-Slicer) (tilted layers above cut planes,
-the print head measured as one clearance angle per side), both AGPL-3.0. The code here is our own; a line-by-line
-comparison with both found no copied code. The settings page and the Cut planes tool use OrcaSlicer's own section
-icons and colours (AGPL-3.0), so they look like Orca's panels.
+The code is our own; a line-by-line comparison with PancakeSlicer and Unlayered Slicer (both AGPL-3.0) found none of theirs.
+Many of the ideas are other people's:
+
+| What | Whose idea |
+|---|---|
+| Curved tops | [Ahlers and others](https://tams-www.informatik.uni-hamburg.de/publications/2019/case_ahlers_2019.pdf), University of Hamburg; fich-l's OrcaSlicer-Nonplanar |
+| Cut planes with tilted layers above them, the print head as one clearance angle per side, tip lift on slopes | [Unlayered Slicer](https://github.com/Unlayered3D/Unlayered-Slicer) |
+| Curved bottoms, catenary bridges, waves, curved overhangs, Conformal's morph into each top; the head shapes of many printers | [PancakeSlicer](https://github.com/ZimengXiong/PancakeSlicer) by Zimeng Xiong |
+| Arc overhangs | [Steven McCulloch](https://github.com/stmcculloch/arc-overhang) |
+| Slow, little cooled layers above arcs, start points set back | [Nicolai Wachenschwan](https://github.com/nicolai-wachenschwan/arc-overhang-prusaslicer-integration), [CNC Kitchen](https://github.com/CNCKitchen/arc-overhang) |
+| Wave overhangs | [Janis A. Andersons](https://waveoverhangs.com/); in slicers by Steven McCulloch and [Dennis Klappe](https://github.com/dennisklappe/OrcaSlicer-WaveOverhangs) |
+| Conical, spherical and helical layers | the [RotBot paper](https://www.mdpi.com/2076-3417/11/18/8760), [Rene K. Mueller](https://xyzdims.com/tag/tilted-slicing/), Yigit and Lazoglu |
+| Z contouring | [Song, Ray, Sokolov and Lefebvre](https://arxiv.org/abs/1609.03032); [adob's BambuStudio-ZAA](https://github.com/adob/BambuStudio-ZAA), now in OrcaSlicer |
+| Single wall, By object, the section icons and colors of the windows | [OrcaSlicer](https://github.com/OrcaSlicer/OrcaSlicer) (AGPL-3.0) |
+
+And from people who use the plugin:
+
+| Who | What |
+|---|---|
+| [Augustuluss](https://github.com/Augustuluss) | The windows in other languages ([issue 5](https://github.com/AnteDfff5/non-planar-orca-slicer-plugin/issues/5)) and print heads measured by users ([issue 4](https://github.com/AnteDfff5/non-planar-orca-slicer-plugin/issues/4)) |
+| [Renato](https://github.com/renatodg45-spec) | The first report of a print with Klipper, on a CoreXY of their own ([issue 6](https://github.com/AnteDfff5/non-planar-orca-slicer-plugin/issues/6)) |
+| [gmorenz](https://github.com/gmorenz) | Tried it on macOS and told us that it works ([issue 1](https://github.com/AnteDfff5/non-planar-orca-slicer-plugin/issues/1)) |
+
+Did we use an idea of yours and not say so? Open an issue, please.
 
 ## Authors
 

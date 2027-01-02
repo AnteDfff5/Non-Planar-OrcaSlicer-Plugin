@@ -1,4 +1,4 @@
-"""UI files (HTML, JS, CSS) under ``nonplanar_orca/``.
+"""UI files (HTML, JS, CSS) and translations (PO) under ``nonplanar_orca/``.
 
 From a source checkout they are read from disk; the single-file build puts
 them in :data:`EMBEDDED` (see ``build_plugin.py``).
@@ -13,6 +13,12 @@ import re
 EMBEDDED: dict[str, str] = {}
 
 _BASE = os.path.dirname(os.path.abspath(__file__))
+
+
+def names(start: str, end: str) -> list[str]:
+    """The assets ``start`` + name + ``end``: their names, sorted (``names("lang/", ".po")`` -> ``["es"]``)."""
+    all_ = EMBEDDED or [start + f for f in os.listdir(os.path.join(_BASE, *start.strip("/").split("/")))]
+    return sorted(f[len(start):-len(end)] for f in all_ if f.startswith(start) and f.endswith(end))
 
 
 def read(name: str) -> str:

@@ -15,10 +15,9 @@ import traceback
 
 import orca
 
-from . import HOME
+from . import HOME, IDEAS_FROM
 from . import config as cfgmod
-from . import cutplanes, heads, ownership, presetstore
-from .assets import read
+from . import cutplanes, heads, lang, ownership, presetstore
 from .head import clearance_summary, head_from_clearance
 from .notify import LAST_MESSAGES, page_message, trace, without_bytecode
 
@@ -80,10 +79,10 @@ def page(cfg: dict, preset: str = "", dialog: bool = False) -> str:
     boot = {"config": shown, "earlier": earlier, "defaults": cfgmod.DEFAULTS, "printer": head.for_page(),
             "preset": preset, "dialog": dialog, "planes": planes, "head": head_summary(cfg.get("clearance")),
             "plate": names, "labels": texts, "selected": True if dialog else presetstore.is_selected(),
-            "build": _build_label(), "home": HOME,
+            "build": _build_label(), "home": HOME, "ideas": "; ".join(IDEAS_FROM), "translator": lang.translator(),
             "messages": list(LAST_MESSAGES)}
     # "</" in the data (an object name, say) would end the page's <script> early
-    return read("ui/settings.html").replace("__BOOT__", json.dumps(boot).replace("</", "<\\/"))
+    return lang.page("ui/settings.html").replace("__BOOT__", json.dumps(boot).replace("</", "<\\/"))
 
 
 def _build_label() -> str:
@@ -319,6 +318,7 @@ class SettingsPanel(orca.script.ScriptPluginCapabilityBase):
             return
         cmd = data.get("cmd")
         if cmd == "hello":
+            lang.orca_language()  # (for the next window, should the preview tab not have been added)
             self._post({"type": "messages", "messages": list(LAST_MESSAGES)})
             self._post_plate()
             self._post({"type": "pipeline", "selected": presetstore.is_selected()})
@@ -334,7 +334,7 @@ class SettingsPanel(orca.script.ScriptPluginCapabilityBase):
 
             self.store_thread = presetstore.write_async(presetstore.select, done_select)
         elif cmd == "tool_page":  # the Cut planes tab: the tool's own page, run inside this panel
-            self._post({"type": "tool_page", "html": read("ui/cutplanes.html")})
+            self._post({"type": "tool_page", "html": lang.page("ui/cutplanes.html")})
         elif cmd == "tool":
             tool = cutplanes._TOOL
 

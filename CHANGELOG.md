@@ -1,5 +1,17 @@
 # Changelog
 
+## After 0.1.6 (2 Jan 2027)
+
+In the plugin file of this page; the version number is still 0.1.6.
+
+- **The plugin's windows can be shown in OrcaSlicer's language.** One file per language, English where a text isn't translated yet.
+  The list of texts is ready: [how to translate](source/nonplanar_orca/lang/README.md). No language is in it yet, and the messages
+  after slicing stay English for now. (Idea: Augustuluss, who offered Spanish.)
+- **Print heads can be measured by users.** Such numbers go before the ones from drawings and photos, and the window names who measured
+  them. None yet. (Idea and rules: Augustuluss.)
+- Fixed: in a narrow window the last tabs (*Print head*, *Advanced*) were out of sight; they now go into a second row (R178).
+- **Credits:** the README says which idea came from whom, and the *Advanced* tab names them.
+
 ## 0.1.6 (29 Dec 2026)
 
 **29 Dec 2026**, checked by slicing in real OrcaSlicer 2.5.3 to 2.5.5 and on a stand-in for it:

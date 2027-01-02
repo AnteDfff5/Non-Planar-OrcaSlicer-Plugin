@@ -21,7 +21,7 @@ import numpy as np
 
 import orca
 
-from . import assets, presetstore
+from . import lang, presetstore
 from .gcode import PROCESSED_MARKER
 from .gcode.scan import _WORD
 from .notify import no_bytecode, page_message, trace
@@ -373,10 +373,11 @@ else:
             return "Non-planar preview"
 
         def get_icon(self):
+            lang.orca_language()  # (on Orca's main thread, before any window of the plugin opens)
             return "tab_preview_active"  # Orca's own Preview's
 
         def get_ui(self):
-            return assets.read("ui/preview.html")
+            return lang.page("ui/preview.html")
 
         def on_message(self, message):
             self.preview.page(message)

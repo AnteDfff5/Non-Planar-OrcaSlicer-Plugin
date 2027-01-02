@@ -201,58 +201,58 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
 </script></head>
 <body>
 <div class="app">
-  <div class="pipe" id="pipe" role="alert" hidden>Orca isn't running Non-planar when it slices: it isn't selected in this process preset (Process → Others → Slicing pipeline plugin, shown in Advanced mode). Saving selects it, or: <button class="btn primary" id="pipeSelect">Select it</button></div>
+  <div class="pipe" id="pipe" role="alert" hidden><span data-t>Orca isn't running Non-planar when it slices: it isn't selected in this process preset (Process → Others → Slicing pipeline plugin, shown in Advanced mode). Saving selects it, or:</span> <button class="btn primary" id="pipeSelect" data-t>Select it</button></div>
   <header>
-    <div class="ttl" data-icon="cut">Cut planes</div>
+    <div class="ttl" data-icon="cut" data-t>Cut planes</div>
     <select id="obj" aria-label="Object"></select>
     <button class="icon" id="undo" title="Undo: back to the planes before your last change (Ctrl+Z)" aria-label="Undo" disabled><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M4.8 2.2L2.2 4.8l2.6 2.6M2.4 4.8h5.8a3.4 3.4 0 0 1 0 6.8H5"/></svg></button>
     <button class="icon" id="reload" title="Reload the objects on the plate" aria-label="Reload"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M12 7a5 5 0 1 1-1.5-3.5L12 5M12 1.8V5H8.8"/></svg></button>
   </header>
   <div class="view" id="view">
     <canvas id="cv" aria-label="3D view of the object and its cut planes"></canvas>
-    <div class="vbtns"><button data-view="iso" class="on">3D</button><button data-view="front">Front</button><button data-view="side">Side</button><button data-view="top">Top</button></div>
-    <div class="gbar"><button class="gbtn" id="pick" aria-pressed="false" title="Click a face of the part: the plane lies on it (or double-click a face any time)">Select face</button></div>
+    <div class="vbtns"><button data-view="iso" class="on">3D</button><button data-view="front" data-t>Front</button><button data-view="side" data-t>Side</button><button data-view="top" data-t>Top</button></div>
+    <div class="gbar"><button class="gbtn" id="pick" aria-pressed="false" title="Click a face of the part: the plane lies on it (or double-click a face any time)" data-t>Select face</button></div>
     <div class="gtip" id="gtip" hidden></div>
-    <div class="empty" id="empty">Pick an object to start.</div>
+    <div class="empty" id="empty" data-t>Pick an object to start.</div>
   </div>
   <div class="hint" id="hint" title="Drag to turn, scroll to zoom, Shift-drag to move the view"></div>
   <div class="fmenu" id="fmenu" role="listbox" aria-label="Filament" hidden></div>
   <div class="legend" id="legend"></div>
-  <div class="tools"><h2>Planes</h2>
-    <button class="gbtn" id="auto" title="Places planes where branches lean out">Find leaning branches</button>
-    <button class="gbtn primary" id="add">+ Add plane</button>
+  <div class="tools"><h2 data-t>Planes</h2>
+    <button class="gbtn" id="auto" title="Places planes where branches lean out" data-t>Find leaning branches</button>
+    <button class="gbtn primary" id="add" data-t>+ Add plane</button>
   </div>
-  <div id="was" class="note" hidden><span></span> <button class="gbtn" id="wasUse">Use them</button></div>
-  <div id="stale" class="note warn" hidden>These planes were placed before the object was resized, tilted or mirrored, so slicing ignores them. Check them, then save again.</div>
+  <div id="was" class="note" hidden><span></span> <button class="gbtn" id="wasUse" data-t>Use them</button></div>
+  <div id="stale" class="note warn" hidden data-t>These planes were placed before the object was resized, tilted or mirrored, so slicing ignores them. Check them, then save again.</div>
   <div id="planes"></div>
   <div id="mods"></div>
   <div id="warn"></div>
   <details class="help" id="help">
-    <summary>How it works</summary>
+    <summary data-t>How it works</summary>
     <ol>
-      <li>Pick an object. Gray parts print in normal flat layers.</li>
-      <li><b>Add a plane</b> where a part starts to lean or overhang, or double-click the face to cut along (an overhang's underside, say): the selected plane lies on it. <b>Select face</b> does the same with one click.</li>
-      <li>Move it in the 3D view: drag the blue arrows to raise or lower it, the red ring to turn it around X, the green ring to turn it around Y,
+      <li data-t>Pick an object. Gray parts print in normal flat layers.</li>
+      <li data-t><b>Add a plane</b> where a part starts to lean or overhang, or double-click the face to cut along (an overhang's underside, say): the selected plane lies on it. <b>Select face</b> does the same with one click.</li>
+      <li data-t>Move it in the 3D view: drag the blue arrows to raise or lower it, the red ring to turn it around X, the green ring to turn it around Y,
         the gray ball to slide it. Or type its place and its two tilts, or use the slider under each number.</li>
-      <li>Everything above the plane gets a color and is printed after everything below it. The stripes show its layers.</li>
-      <li>Separate pieces above one plane (two branches, say) are separate <b>parts</b>. Each part gets a build direction:
+      <li data-t>Everything above the plane gets a color and is printed after everything below it. The stripes show its layers.</li>
+      <li data-t>Separate pieces above one plane (two branches, say) are separate <b>parts</b>. Each part gets a build direction:
         the plane's, following its own lean, or your own. Untick a part's box to keep it flat: it prints in flat layers, as if
         the plane didn't cut it, and its layers wait for the cut parts so the head doesn't hit a taller neighbor.</li>
-      <li>With two filaments or more, each part can print in its own <b>filament</b>. Orca has to have that filament in the
+      <li data-t>With two filaments or more, each part can print in its own <b>filament</b>. Orca has to have that filament in the
         object somewhere: add a small modifier in it (right-click the object, Add modifier, any shape, best inside that part).
         Parts that share layers change filament in each of them.</li>
-      <li>Where two planes meet, both stop at their line; past it they are gone and stop no other plane. A part's tilt
+      <li data-t>Where two planes meet, both stop at their line; past it they are gone and stop no other plane. A part's tilt
         carries on up to its top until another plane changes it. Under a plane's <b>More</b>: its <b>shape</b> (Standard
         reaches across the whole object; a rectangle or a circle cuts only inside it, around the plane's centre, but a
         branch it cuts right through keeps its tilt to the tip) and <b>Intersectable</b>, which lets that plane go on
         through the others. A plane's shape never limits the planes above it.</li>
-      <li><b>Save</b>, then slice again. On printers other than Bambu Lab, check the exported G-code in <code>tools/gcode-viewer.html</code>.</li>
+      <li data-t><b>Save</b>, then slice again. On printers other than Bambu Lab, check the exported G-code in <code>tools/gcode-viewer.html</code>.</li>
     </ol>
-    <p>Planes are kept for each object and its size; a part you delete and import again starts without them (one click brings them back). <code>np:cut</code> modifiers still work; they show here as dashed planes.
+    <p data-t>Planes are kept for each object and its size; a part you delete and import again starts without them (one click brings them back). <code>np:cut</code> modifiers still work; they show here as dashed planes.
       Steeper than your print head clears? You get a warning, and it still slices.</p>
   </details>
 </div>
-<footer><button class="btn primary" id="save" disabled>Save</button><span id="status" role="status" aria-live="polite"></span></footer>
+<footer><button class="btn primary" id="save" disabled data-t>Save</button><span id="status" role="status" aria-live="polite"></span></footer>
 <script>
 // The toggle boxes sit on whole device pixels. At a fractional screen scale (Windows 125 / 150 / 175 %) a 15 px box is
 // 18.75 device pixels and its place is rarely a whole pixel, so its edges blur unevenly: not a perfect square, as
@@ -278,6 +278,7 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
   });
 })();
 </script>
+<script src="text.js"></script>
 <script src="view3d.js"></script>
 <script>
 (function () {
@@ -327,7 +328,7 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
         sel.appendChild(new Option(labelOf(o), o.id));
       });
       sel.disabled = !S.objects.length;
-      if (!S.objects.length) { sel.appendChild(new Option("No objects", "")); S.mesh = null; sayEmpty("No objects on the plate", "Add a part in Orca, then reload with the round arrow above."); S.oid = null; S.planes = []; S.mods = []; S.pv = null; buildCards(); renderWarnings(); legend(); status(""); render(); return; }
+      if (!S.objects.length) { sel.appendChild(new Option(_L("No objects"), "")); S.mesh = null; sayEmpty(_L("No objects on the plate"), _L("Add a part in Orca, then reload with the round arrow above.")); S.oid = null; S.planes = []; S.mods = []; S.pv = null; buildCards(); renderWarnings(); legend(); status(""); render(); return; }
       var keep = S.objects.some(function (o) { return o.id === S.oid; }) ? S.oid : (S.objects.filter(function (o) { return o.planes; })[0] || S.objects[0]).id;
       sel.value = keep; load(keep);
     } else if (m.type === "mesh") {
@@ -337,9 +338,9 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
       S.mesh.n = View3D.normals(S.mesh);
       S.planes = (m.planes || []).map(function (p) { return withAngles(Object.assign({split: true, parts: []}, p)); });
       $("was").hidden = !m.earlier;
-      if (m.earlier) $("was").firstElementChild.textContent = "An earlier part with this name had " + m.earlier + " cut plane" +
-        (m.earlier > 1 ? "s" : "") + ". This one is new, so " + (m.earlier > 1 ? "they aren't" : "it isn't") + " used.";
-      $("wasUse").textContent = m.earlier > 1 ? "Use them" : "Use it";
+      if (m.earlier) $("was").firstElementChild.textContent = m.earlier > 1 ? _L("An earlier part with this name had {0} cut planes. This one is new, so they aren't used.", m.earlier) :
+        _L("An earlier part with this name had 1 cut plane. This one is new, so it isn't used.");
+      $("wasUse").textContent = m.earlier > 1 ? _L("Use them") : _L("Use it");
       S.pv = null; S.dirty = !!m.unsaved; S.sel = 0; $("stale").hidden = !m.stale; $("empty").hidden = true; resetHistory();
       setView("iso"); buildCards(); preview(true); status("");
     } else if (m.type === "preview") {
@@ -355,20 +356,20 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
       if (m.message) status(m.message, m.ok === false ? "bad" : "ok");
     } else if (m.type === "stored") {
       if (m.selected != null) onMessage({type: "pipeline", selected: m.selected});
-      if (m.ok) status("Saved in the process settings." + (m.mode === "tilted" ? " The mode was Off: it is now Tilted layers." : "") + " Press Slice plate.", "ok");
-      else { S.dirty = true; status("Not saved: " + m.message, "bad"); }
+      if (m.ok) status(_L("Saved in the process settings.") + (m.mode === "tilted" ? " " + _L("The mode was Off: it is now Tilted layers.") : "") + " " + _L("Press Slice plate."), "ok");
+      else { S.dirty = true; status(_L("Not saved: {0}", m.message), "bad"); }
     } else if (m.type === "saved") {
-      if (m.ok) { S.dirty = false; status("Saving…", "");
+      if (m.ok) { S.dirty = false; status(_L("Saving…"), "");
         S.objects.forEach(function (o) { if (o.id === m.object) o.planes = m.count; }); refreshNames(); }
-      else { S.dirty = true; status("Couldn't save the planes.", "bad"); }
+      else { S.dirty = true; status(_L("Couldn't save the planes."), "bad"); }
     } else if (m.type === "error") {
       status(m.message, "bad");
     }
   }
   $("wasUse").addEventListener("click", function () { send({cmd: "load", object: S.oid, earlier: true}); });
-  $("pipeSelect").addEventListener("click", function () { send({cmd: "select"}); status("Selecting…"); });
+  $("pipeSelect").addEventListener("click", function () { send({cmd: "select"}); status(_L("Selecting…")); });
   function sayEmpty(title, text) { $("empty").innerHTML = "<b>" + esc(title) + "</b>" + esc(text); $("empty").hidden = false; }
-  function load(oid) { S.oid = oid; S.mesh = null; S.pv = null; sayEmpty("Loading…", ""); render(); send({cmd: "load", object: oid}); }
+  function load(oid) { S.oid = oid; S.mesh = null; S.pv = null; sayEmpty(_L("Loading…"), ""); render(); send({cmd: "load", object: oid}); }
   // ------------------------------------------------------------ undo: back to the planes before each change
   // every change ends in a preview request: the planes as they were before a run of changes (a drag, a slider
   // pulled, typing) are kept, one step per run
@@ -392,7 +393,7 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
     S.planes = JSON.parse(prev); hist.last = prev;
     S.sel = Math.max(0, Math.min(S.sel, S.planes.length - 1));
     S.dirty = true; closeFil(false); buildCards(); render(); preview(false, true); undoState();
-    status("Back to the planes before your last change." + (hist.stack.length ? "" : " (Nothing more to undo.)"));
+    status(_L("Back to the planes before your last change.") + (hist.stack.length ? "" : " " + _L("(Nothing more to undo.)")));
   }
   $("undo").addEventListener("click", undo);
   document.addEventListener("keydown", function (ev) {
@@ -406,7 +407,7 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
     if (now) go(); else pvTimer = setTimeout(go, 140);
   }
   function changed() { S.dirty = true; status(); render(); preview(); }
-  function labelOf(o) { return (o.label || o.name) + (o.planes ? "  • " + o.planes + (o.planes > 1 ? " planes" : " plane") : ""); }  // (label: tells two of one name apart)
+  function labelOf(o) { return (o.label || o.name) + (o.planes ? "  • " + (o.planes > 1 ? _L("{0} planes", o.planes) : _L("1 plane")) : ""); }  // (label: tells two of one name apart)
   function refreshNames() { var sel = $("obj"); S.objects.forEach(function (o, i) { if (sel.options[i]) sel.options[i].text = labelOf(o); }); }
 
   // parts follow the preview: the slicer matched each part to its saved build
@@ -427,8 +428,8 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
   function slider(i, key, label, min, max, step, unit, title, colour) {
     var v = num(S.planes[i][key], 0), at = '" data-i="' + i + '" data-k="' + key + '" min="' + min + '" max="' + max + '" step="' + step + '" value="' + v + '"';
     return '<div class="pf' + (unit === "°" ? " deg" : "") + '" title="' + esc(title) + '"><input type="number" id="p' + i + key + at + '><label for="p' + i + key + '"' +
-      (colour ? ' class="ring" style="color:' + colour + '"' : "") + ">" + label + '</label><span class="unit">' + unit + "</span>" +
-      '<input type="range" tabindex="-1" class="' + (min < 0 ? "mid" : "") + at + ' aria-label="' + label + '"></div>';
+      (colour ? ' class="ring" style="color:' + colour + '"' : "") + ">" + esc(label) + '</label><span class="unit">' + unit + "</span>" +
+      '<input type="range" tabindex="-1" class="' + (min < 0 ? "mid" : "") + at + ' aria-label="' + esc(label) + '"></div>';
   }
   // the plane as two slopes that don't affect each other: ax, its slope front to back (+ turns its face towards
   // you: the back edge rises), and ay, its slope left to right (+ turns its face to the right: the left edge rises).
@@ -457,57 +458,57 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
     return c * c * (c >= 0 ? sl.xpos : sl.xneg) + s * s * (s >= 0 ? sl.ypos : sl.yneg);
   }
   function leanWord(d) {  // the way the layers lean, as the user sees the plate from the front
-    var w = ["to the right", "to the back right", "to the back", "to the back left", "to the left", "to the front left", "to the front", "to the front right"];
+    var w = [_L("to the right"), _L("to the back right"), _L("to the back"), _L("to the back left"), _L("to the left"), _L("to the front left"), _L("to the front"), _L("to the front right")];
     return w[Math.round((((d % 360) + 360) % 360) / 45) % 8];
   }
   function angleHint(i) {  // how the layers above lean, and what the head clears that way; the line a closed plane shows
     var el = $("ah" + i), p = S.planes[i], meta = $("meta" + i); if (!el || !p) return;
     var t = num(p.tilt, 0), cl = t > 0.5 ? clearsTowards(num(p.dir, 0) + 180) : null, over = cl != null && t > cl + 0.5;
-    var pi = S.pv && S.pv.planes && S.pv.planes[i], lean = t < 0.5 ? "flat" : fmt(t, 1) + "° " + leanWord(num(p.dir, 0));
-    el.innerHTML = t < 0.5 ? "<b>Flat plane</b>flat layers above" : "<b>" + lean + "</b>" + (cl != null ? " <span>your head clears " + fmt(cl, 0) + "°</span>" : "");
-    el.title = t < 0.5 ? "The part above prints in flat layers." : "The layers above lean " + lean + "." + (cl == null ? "" : " Your head clears about " + fmt(cl, 0) + "° that way" + (over ? ": it slices, with a warning." : "."));
+    var pi = S.pv && S.pv.planes && S.pv.planes[i], lean = t < 0.5 ? /* how a plane leans */ _L("flat") : fmt(t, 1) + "° " + leanWord(num(p.dir, 0));
+    el.innerHTML = t < 0.5 ? "<b>" + esc(_L("Flat plane")) + "</b>" + esc(_L("flat layers above")) : "<b>" + esc(lean) + "</b>" + (cl != null ? " <span>" + esc(_L("your head clears {0}°", fmt(cl, 0))) + "</span>" : "");
+    el.title = t < 0.5 ? _L("The part above prints in flat layers.") : _L("The layers above lean {0}.", lean) + (cl == null ? "" : " " + (over ? _L("Your head clears about {0}° that way: it slices, with a warning.", fmt(cl, 0)) : _L("Your head clears about {0}° that way.", fmt(cl, 0))));
     el.className = "ahint" + (over ? " warn" : "");
-    meta.textContent = p.enabled === false ? "off: kept, not used" : (i === S.sel ? "" : "at " + fmt(num(p.z, 0), 1) + " mm, " + lean + (pi && pi.parts.length ? ", " : "")) +
-      (pi && !pi.off && pi.parts.length ? pi.parts.length + (pi.parts.length > 1 ? " parts" : " part") : "");
+    meta.textContent = p.enabled === false ? _L("off: kept, not used") : (i === S.sel ? "" : /* a plane's height and how it leans */ _L("at {0} mm, {1}", fmt(num(p.z, 0), 1), lean) + (pi && pi.parts.length ? ", " : "")) +
+      (pi && !pi.off && pi.parts.length ? (pi.parts.length > 1 ? _L("{0} parts", pi.parts.length) : _L("1 part")) : "");
   }
   // a plane's size and shape under More; "Standard" (no shape) reaches across the whole object as before
-  var SHAPES = [["", "Standard"], ["rect", "Rectangle"], ["circle", "Circle"]];
+  var SHAPES = [["", _L("Standard")], ["rect", _L("Rectangle")], ["circle", _L("Circle")]];
   function sizeRow(i, key, label, title) {
-    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + label + '</label><div class="ctl">' +
+    return '<div class="row"' + (title ? ' title="' + esc(title) + '"' : "") + '><label for="p' + i + key + '">' + esc(label) + '</label><div class="ctl">' +
       '<input type="number" id="p' + i + key + '" data-i="' + i + '" data-k="' + key + '" min="1" max="2000" step="0.5" value="' + num(S.planes[i][key], 0) + '">' +
       '<span class="unit">mm</span></div></div>';
   }
-  function spun(p) { return num(p.spin, 0) ? ", turned " + fmt(num(p.spin, 0), 1) + "° with the object" : ""; }
+  function spun(p) { return num(p.spin, 0) ? ", " + _L("turned {0}° with the object", fmt(num(p.spin, 0), 1)) : ""; }
   function buildCards() {
     var H = Math.max(1, S.size[2]), R = Math.ceil(Math.max(S.size[0], S.size[1]) / 2), open = {};
     document.querySelectorAll("details.more[open]").forEach(function (d) { open[d.getAttribute("data-more")] = true; });
     $("add").classList.toggle("primary", !S.planes.length); S.lit = "";
     $("planes").innerHTML = S.planes.map(function (p, i) {
       return '<div class="card' + (i === S.sel ? " sel" : "") + (p.enabled === false ? " off" : "") + '" data-card="' + i + '"><div class="card-h"><button type="button" class="open" data-open="' + i + '" aria-expanded="' + (i === S.sel) + '">' +
-        '<span class="sw" style="background:' + planeColor(i) + '"></span><span class="name">Plane ' + (i + 1) + '</span><span class="meta" id="meta' + i + '"></span></button>' +
-        '<button type="button" class="reset" data-reset="' + i + '" title="Back to a flat plane at half the object\'s height" aria-label="Reset plane ' + (i + 1) + '">Reset</button>' +
-        '<label class="onoff" title="Off: the plane is kept but not used (preview and slicing)"><input type="checkbox" data-i="' + i + '" data-k="enabled"' +
-        (p.enabled !== false ? " checked" : "") + ' aria-label="Use plane ' + (i + 1) + '"> On</label>' +
-        '<button type="button" class="icon" data-del="' + i + '" title="Remove this plane" aria-label="Remove plane ' + (i + 1) + '"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg></button></div><div class="card-b"><div class="nums">' +
-        slider(i, "x", "Move X", -R, R, 0.5, "mm", "Slides the plane left / right") +
-        slider(i, "y", "Move Y", -R, R, 0.5, "mm", "Slides the plane to the front / back") +
-        slider(i, "z", "Move Z", 0, fmt(H, 1), 0.1, "mm", "Raises / lowers the plane") +
-        slider(i, "ay", "φ (phi)", -75, 75, 0.5, "°", "Tilts the plane left / right, around the Y axis (the green ring): + its face turns to the right (its left edge rises). Never changes θ", RING.ry) +
-        slider(i, "ax", "θ (theta)", -75, 75, 0.5, "°", "Tilts the plane towards / away from you, around the X axis (the red ring): + its face turns towards you (its back edge rises). Never changes φ", RING.rx) +
+        '<span class="sw" style="background:' + planeColor(i) + '"></span><span class="name">' + esc(_L("Plane {0}", i + 1)) + '</span><span class="meta" id="meta' + i + '"></span></button>' +
+        '<button type="button" class="reset" data-reset="' + i + '" title="' + esc(_L("Back to a flat plane at half the object's height")) + '" aria-label="' + esc(_L("Reset plane {0}", i + 1)) + '">' + esc(_L("Reset")) + '</button>' +
+        '<label class="onoff" title="' + esc(_L("Off: the plane is kept but not used (preview and slicing)")) + '"><input type="checkbox" data-i="' + i + '" data-k="enabled"' +
+        (p.enabled !== false ? " checked" : "") + ' aria-label="' + esc(_L("Use plane {0}", i + 1)) + '"> ' + esc(/* check box of a plane */ _L("On")) + '</label>' +
+        '<button type="button" class="icon" data-del="' + i + '" title="' + esc(_L("Remove this plane")) + '" aria-label="' + esc(_L("Remove plane {0}", i + 1)) + '"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg></button></div><div class="card-b"><div class="nums">' +
+        slider(i, "x", _L("Move X"), -R, R, 0.5, "mm", _L("Slides the plane left / right")) +
+        slider(i, "y", _L("Move Y"), -R, R, 0.5, "mm", _L("Slides the plane to the front / back")) +
+        slider(i, "z", _L("Move Z"), 0, fmt(H, 1), 0.1, "mm", _L("Raises / lowers the plane")) +
+        slider(i, "ay", _L("φ (phi)"), -75, 75, 0.5, "°", _L("Tilts the plane left / right, around the Y axis (the green ring): + its face turns to the right (its left edge rises). Never changes θ"), RING.ry) +
+        slider(i, "ax", _L("θ (theta)"), -75, 75, 0.5, "°", _L("Tilts the plane towards / away from you, around the X axis (the red ring): + its face turns towards you (its back edge rises). Never changes φ"), RING.rx) +
         '<div class="ahint" id="ah' + i + '"></div></div>' +
         '<div class="parts" id="parts' + i + '"></div>' +
-        '<details class="more" data-more="' + i + '"' + (open[i] ? " open" : "") + '><summary>More</summary>' +
-        '<label class="switchrow"><input type="checkbox" data-i="' + i + '" data-k="split"' + (p.split !== false ? " checked" : "") + '> Separate pieces above it are separate parts</label>' +
-        '<div class="row" title="Standard: the plane reaches across the whole object. A rectangle or a circle cuts only inside its shape, around the plane\'s centre; a branch it cuts right through keeps its tilt to the tip">' +
-        '<label for="shape' + i + '">Shape</label><div class="ctl"><select id="shape' + i + '" data-i="' + i + '" data-k="shape">' +
-        SHAPES.map(function (o) { return '<option value="' + o[0] + '"' + ((sized(p) ? p.shape : "") === o[0] ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
+        '<details class="more" data-more="' + i + '"' + (open[i] ? " open" : "") + '><summary>' + esc(_L("More")) + '</summary>' +
+        '<label class="switchrow"><input type="checkbox" data-i="' + i + '" data-k="split"' + (p.split !== false ? " checked" : "") + '> ' + esc(_L("Separate pieces above it are separate parts")) + '</label>' +
+        '<div class="row" title="' + esc(_L("Standard: the plane reaches across the whole object. A rectangle or a circle cuts only inside its shape, around the plane's centre; a branch it cuts right through keeps its tilt to the tip")) + '">' +
+        '<label for="shape' + i + '">' + esc(_L("Shape")) + '</label><div class="ctl"><select id="shape' + i + '" data-i="' + i + '" data-k="shape">' +
+        SHAPES.map(function (o) { return '<option value="' + o[0] + '"' + ((sized(p) ? p.shape : "") === o[0] ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("") +
         "</select></div></div>" +
-        (p.shape === "rect" ? sizeRow(i, "w", "Width", "Along X" + spun(p)) + sizeRow(i, "l", "Length", "Along Y" + spun(p)) : p.shape === "circle" ? sizeRow(i, "d", "Diameter", "") : "") +
-        '<label class="switchrow" title="On: the plane goes through other planes and cuts on past the line where they meet (as planes did before). Off: it stops at that line">' +
-        '<input type="checkbox" data-i="' + i + '" data-k="intersect"' + (p.intersect ? " checked" : "") + "> Intersectable: goes through other planes</label></details></div></div>";
-    }).join("") || (S.mesh ? '<div class="empty"><b>No cut planes yet</b>Add one where the part starts to lean or overhang: everything above it prints in tilted layers. Or let the plugin find the leaning branches.</div>' : "");
-    $("mods").innerHTML = S.mods.length ? '<div class="note">From modifiers (move them in Orca): ' + S.mods.map(function (m) {
-      return "<code>" + esc(m.name) + "</code> at " + fmt(m.z, 1) + " mm, " + fmt(m.tilt, 0) + "°"; }).join(", ") + "</div>" : "";
+        (p.shape === "rect" ? sizeRow(i, "w", _L("Width"), _L("Along X") + spun(p)) + sizeRow(i, "l", _L("Length"), _L("Along Y") + spun(p)) : p.shape === "circle" ? sizeRow(i, "d", _L("Diameter"), "") : "") +
+        '<label class="switchrow" title="' + esc(_L("On: the plane goes through other planes and cuts on past the line where they meet (as planes did before). Off: it stops at that line")) + '">' +
+        '<input type="checkbox" data-i="' + i + '" data-k="intersect"' + (p.intersect ? " checked" : "") + "> " + esc(_L("Intersectable: goes through other planes")) + "</label></details></div></div>";
+    }).join("") || (S.mesh ? '<div class="empty"><b>' + esc(_L("No cut planes yet")) + "</b>" + esc(_L("Add one where the part starts to lean or overhang: everything above it prints in tilted layers. Or let the plugin find the leaning branches.")) + "</div>" : "");
+    $("mods").innerHTML = S.mods.length ? '<div class="note">' + esc(_L("From modifiers (move them in Orca):")) + " " + S.mods.map(function (m) {
+      return "<code>" + esc(m.name) + "</code> " + esc(_L("at {0} mm, {1}", fmt(m.z, 1), fmt(m.tilt, 0) + "°")); }).join(", ") + "</div>" : "";
     buildParts();
     S.planes.forEach(function (p, i) { angleHint(i); });
     updateHint();
@@ -656,16 +657,16 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
   function hot(k) { return S.hover === k || S.dragging === k || S.lit === k; }
   function updateHint() {
     var h = $("hint"); if (!h) return;
-    h.textContent = S.pick ? "Click a face: the plane lies on it. Esc to cancel." :
-      S.planes.length ? "Arrows raise plane " + (S.sel + 1) + ", rings turn it, the ball slides it · double-click a face to lay it there" :
-      "Drag turns · wheel zooms · Shift-drag moves · double-click a face to cut along it";
+    h.textContent = S.pick ? _L("Click a face: the plane lies on it. Esc to cancel.") :
+      S.planes.length ? _L("Arrows raise plane {0}, rings turn it, the ball slides it · double-click a face to lay it there", S.sel + 1) :
+      _L("Drag turns · wheel zooms · Shift-drag moves · double-click a face to cut along it");
   }
   function planeColor(i) {
     var info = S.pv && S.pv.planes && S.pv.planes[i], slot = info && info.parts[0] ? info.parts[0].slot : (S.mods.length + i + 1);
     return colorOf(slot) || "#999";
   }
   // "vertical" (flat layers) is a part's Cut box unticked: kept flat, it waits for the plane's cut parts
-  var BUILDS = [["plane", "Same as the plane"], ["lean", "Follow its lean"], ["custom", "Custom"]];
+  var BUILDS = [["plane", _L("Same as the plane")], ["lean", _L("Follow its lean")], ["custom", /* build direction of a part */ _L("Custom")]];
   var late = false;
   $("planes").addEventListener("focusout", function () { setTimeout(function () { var a = document.activeElement; if (late && !(a && a.hasAttribute("data-pc"))) { late = false; buildParts(); } }, 0); });
   function buildParts() {
@@ -675,28 +676,28 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
       if (ae && ae.hasAttribute && ae.hasAttribute("data-pc") && el.contains(ae)) { late = true; return; }  // drawn when the box is left
       var pi = info[i]; angleHint(i);
       var head = document.querySelector('[data-card="' + i + '"] .sw'); if (head) head.style.background = planeColor(i);
-      if (!pi) { el.innerHTML = '<div class="lbl">Working…</div>'; return; }
-      if (pi.off) { el.innerHTML = '<div class="lbl">Off: kept, but not used when slicing.</div>'; return; }
-      if (!pi.parts.length) { el.innerHTML = '<div class="lbl">This plane doesn’t cut the object.</div>'; return; }
+      if (!pi) { el.innerHTML = '<div class="lbl">' + esc(_L("Working…")) + "</div>"; return; }
+      if (pi.off) { el.innerHTML = '<div class="lbl">' + esc(_L("Off: kept, but not used when slicing.")) + "</div>"; return; }
+      if (!pi.parts.length) { el.innerHTML = '<div class="lbl">' + esc(_L("This plane doesn’t cut the object.")) + "</div>"; return; }
       var many = pi.parts.length > 1, fils = S.filaments && S.filaments.length > 1;
       el.classList.toggle("fils", !!fils);
-      el.innerHTML = '<div class="cols lbl"><span>' + (many ? "Untick to keep flat" : "Part") + "</span><span>Build direction</span>" + (fils ? "<span>Filament</span>" : "") + "</div>" + pi.parts.map(function (q, j) {
+      el.innerHTML = '<div class="cols lbl"><span>' + esc(many ? _L("Untick to keep flat") : /* title of a column */ _L("Part")) + "</span><span>" + esc(_L("Build direction")) + "</span>" + (fils ? "<span>" + esc(_L("Filament")) + "</span>" : "") + "</div>" + pi.parts.map(function (q, j) {
         var b = p.split === false ? (p.build || "plane") : q.build || "plane", kind = typeof b === "object" ? "custom" : b;
-        var lean = q.lean ? "the part leans " + fmt(q.lean[0], 0) + "°" + (q.lean[0] > 0.5 ? " " + leanWord(q.lean[1]) : "") : "";
+        var lean = q.lean ? /* how it leans: 30° to the left */ _L("the part leans {0}", fmt(q.lean[0], 0) + "°" + (q.lean[0] > 0.5 ? " " + leanWord(q.lean[1]) : "")) : "";
         var flat = kind === "vertical";
-        var layers = flat ? "kept flat: flat layers, they wait for the cut parts" : q.tilt > 0.5 ? "its layers " + fmt(q.tilt, 0) + "° " + leanWord(q.dir) : "flat layers";
+        var layers = flat ? _L("kept flat: flat layers, they wait for the cut parts") : q.tilt > 0.5 ? /* how they lean: 30° to the left */ _L("its layers {0}", fmt(q.tilt, 0) + "° " + leanWord(q.dir)) : _L("flat layers");
         var ct = typeof b === "object" ? b : {tilt: Math.round(q.tilt), dir: Math.round(q.dir)};
         return '<div class="part' + (flat ? " flat" : "") + '"><div class="pn">' +
-          (many ? '<label class="cutp" title="Untick: this part stays in flat layers, as if the plane didn’t cut it. Its layers wait for the cut parts, so the head doesn’t hit a taller neighbor.">' +
-            '<input type="checkbox" data-cut="' + i + ":" + j + '"' + (flat ? "" : " checked") + ' aria-label="Cut part ' + String.fromCharCode(97 + j) + '"></label>' : "") +
+          (many ? '<label class="cutp" title="' + esc(_L("Untick: this part stays in flat layers, as if the plane didn’t cut it. Its layers wait for the cut parts, so the head doesn’t hit a taller neighbor.")) + '">' +
+            '<input type="checkbox" data-cut="' + i + ":" + j + '"' + (flat ? "" : " checked") + ' aria-label="' + esc(_L("Cut part {0}", String.fromCharCode(97 + j))) + '"></label>' : "") +
           '<span class="sw" style="background:' + (colorOf(q.slot) || "#999") + '"></span>' +
-          (many ? "Part " + String.fromCharCode(97 + j) : "Above the plane") + "</div>" +
-          '<select data-part="' + i + ":" + j + '" aria-label="Build direction"' + (flat ? " disabled" : "") + ">" + BUILDS.map(function (o) {
-            return '<option value="' + o[0] + '"' + (o[0] === kind ? " selected" : "") + ">" + o[1] + "</option>"; }).join("") +
-            (flat ? '<option value="vertical" selected>Flat layers</option>' : "") + "</select>" +
+          esc(many ? _L("Part {0}", String.fromCharCode(97 + j)) : _L("Above the plane")) + "</div>" +
+          '<select data-part="' + i + ":" + j + '" aria-label="' + esc(_L("Build direction")) + '"' + (flat ? " disabled" : "") + ">" + BUILDS.map(function (o) {
+            return '<option value="' + o[0] + '"' + (o[0] === kind ? " selected" : "") + ">" + esc(o[1]) + "</option>"; }).join("") +
+            (flat ? '<option value="vertical" selected>' + esc(_L("Flat layers")) + "</option>" : "") + "</select>" +
           (fils ? '<div class="fil">' + filPicker(i, j, q.filament) + "</div>" : "") +
-          "<small>" + [lean, layers].filter(Boolean).join(", ") + "</small>" +
-          (kind === "custom" ? '<div class="custom">Tilt <input type="number" data-pc="' + i + ":" + j + ':tilt" min="0" max="85" step="1" value="' + ct.tilt + '">° towards ' +
+          "<small>" + esc([lean, layers].filter(Boolean).join(", ")) + "</small>" +
+          (kind === "custom" ? '<div class="custom">' + esc(/* Tilt 20° towards 90° */ _L("Tilt")) + ' <input type="number" data-pc="' + i + ":" + j + ':tilt" min="0" max="85" step="1" value="' + ct.tilt + '">° ' + esc(/* Tilt 20° towards 90° */ _L("towards")) + " " +
             '<input type="number" data-pc="' + i + ":" + j + ':dir" min="0" max="359" step="15" value="' + ct.dir + '">°</div>' : "") + "</div>";
       }).join("");
     });
@@ -714,14 +715,14 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
   }
   function filName(f) { return f ? String((S.filamentNames || [])[f - 1] || "") : ""; }
   function chipHtml(f) {
-    if (!f) return '<span class="chip auto">as in Orca</span>';
+    if (!f) return '<span class="chip auto">' + esc(_L("as in Orca")) + "</span>";
     var c = filColour(f), nm = filName(f);
     return '<span class="chip" style="background:' + c + ";color:" + chipInk(c) + '">' + f + "</span>" +
       (nm ? '<span class="fname">' + esc(nm) + "</span>" : "");  // no tooltip: it covered the menu (real Orca)
   }
   function filPicker(i, j, f) {
     return '<button type="button" class="fpick" data-fil="' + i + ":" + j + '" data-v="' + (f || "") + '" aria-haspopup="listbox" aria-expanded="false" ' +
-      'aria-label="Filament: ' + (f ? esc(f + (filName(f) ? " " + filName(f) : "")) : "as in Orca") + '">' + chipHtml(f) + "</button>";
+      'aria-label="' + esc(_L("Filament") + ": " + (f ? f + (filName(f) ? " " + filName(f) : "") : _L("as in Orca"))) + '">' + chipHtml(f) + "</button>";
   }
   var fm = {btn: null, key: ""};
   function openFil(btn) {
@@ -797,8 +798,8 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
   function renderWarnings() {  // each one line that says the point; a click opens the whole of it
     var out = [], lean = {}, open = [].map.call(document.querySelectorAll("#warn details[open]"), function (d) { return d.getAttribute("data-w"); });
     if (S.pv && S.pv.compression > 1.001) {
-      var to = fmt(100 / S.pv.compression, 0) + " % ", mm = "(0.2 mm → " + fmt(0.2 / S.pv.compression, 2) + " mm)";
-      out.push(["height", "Lower the layer height to " + to + mm, "Layers come out " + fmt(S.pv.compression, 1) + "× your layer height so the tilted part fits Orca’s layer count. For tilted layers of your usual height, set the layer height to " + to + "of it " + mm + "."]);
+      var to = fmt(100 / S.pv.compression, 0) + " %", mm = "(0.2 mm → " + fmt(0.2 / S.pv.compression, 2) + " mm)";
+      out.push(["height", /* 75 % (0.2 mm → 0.15 mm) */ _L("Lower the layer height to {0} {1}", to, mm), _L("Layers come out {0}× your layer height so the tilted part fits Orca’s layer count. For tilted layers of your usual height, set the layer height to {1} of it {2}.", fmt(S.pv.compression, 1), to, mm)]);
     }
     ((S.pv && S.pv.warnings) || []).forEach(function (t) {
       var m = /^([^:]*): layers lean .*(head clears|warning angle)/.exec(t);
@@ -808,17 +809,18 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
       var point = t.length > 64 ? t.split(/ \(|; |\. /)[0] : t; out.push(point === t ? [t, t] : [t, point, t]);
     });
     $("warn").innerHTML = out.map(function (w) {
-      var all = w.slice(2), line = !/^(head clears|warning angle)$/.test(w[0]) ? w[1] : (all.length > 1 ? all.length + " parts lean" : w[1] + " leans") + " more than your " + w[0];
+      var all = w.slice(2), n = all.length, line = w[0] === "head clears" ? (n > 1 ? _L("{0} parts lean more than your head clears", n) : _L("{0} leans more than your head clears", w[1])) :
+        w[0] === "warning angle" ? (n > 1 ? _L("{0} parts lean more than your warning angle", n) : _L("{0} leans more than your warning angle", w[1])) : w[1];
       line = line.charAt(0).toUpperCase() + line.slice(1);
       if (!all.length) return '<div class="w">' + esc(line) + "</div>";
       return '<details class="w" data-w="' + esc(w[0]) + '"' + (open.indexOf(w[0]) >= 0 ? " open" : "") + "><summary>" + esc(line) + "</summary>" + all.map(function (t) { return "<p>" + esc(t) + "</p>"; }).join("") + "</details>";
     }).join("");
   }
   function legend() {
-    var items = ['<span><i style="background:' + (dark() ? "#7c868b" : "#a8b2b7") + '"></i>flat layers</span>'];
+    var items = ['<span><i style="background:' + (dark() ? "#7c868b" : "#a8b2b7") + '"></i>' + esc(_L("flat layers")) + "</span>"];
     (S.pv && S.pv.planes || []).forEach(function (pi, i) {
       pi.parts.forEach(function (q, j) {
-        items.push('<span><i style="background:' + colorOf(q.slot) + '"></i>plane ' + (i + 1) + (pi.parts.length > 1 ? String.fromCharCode(97 + j) : "") + "</span>");
+        items.push('<span><i style="background:' + colorOf(q.slot) + '"></i>' + esc(/* in the legend: 1a, 1b, 2 */ _L("plane {0}", (i + 1) + (pi.parts.length > 1 ? String.fromCharCode(97 + j) : ""))) + "</span>");
       });
     });
     if (S.mods.length) items.push('<span><i style="background:' + colorOf(1) + '"></i>np:cut</span>');
@@ -902,10 +904,10 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
   function confirmLeave(again) {
     if (leaveArmed) { leaveArmed = 0; return true; }
     leaveArmed = setTimeout(function () { leaveArmed = 0; }, 4000);
-    status("Unsaved planes: " + (again || "pick the object") + " again to discard them, or Save first.", "bad");
+    status(again || _L("Unsaved planes: pick the object again to discard them, or Save first."), "bad");
     return false;
   }
-  $("reload").addEventListener("click", function () { if (!S.dirty || confirmLeave("press Reload")) send({cmd: "hello"}); });
+  $("reload").addEventListener("click", function () { if (!S.dirty || confirmLeave(_L("Unsaved planes: press Reload again to discard them, or Save first."))) send({cmd: "hello"}); });
   $("add").addEventListener("click", function () {
     if (!S.mesh) return;
     var last = S.planes[S.planes.length - 1];
@@ -916,12 +918,12 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
     S.sel = S.planes.length - 1; buildCards(); changed();
     var cards = document.querySelectorAll(".card"); if (cards.length) cards[cards.length - 1].scrollIntoView({block: "nearest"});
   });
-  $("auto").addEventListener("click", function () { if (S.oid) { status("Looking for leaning branches…"); send({cmd: "auto", object: S.oid}); } });
-  $("save").addEventListener("click", function () { if (S.oid) { status("Saving…"); send({cmd: "save", object: S.oid, planes: S.planes}); } });
+  $("auto").addEventListener("click", function () { if (S.oid) { status(_L("Looking for leaning branches…")); send({cmd: "auto", object: S.oid}); } });
+  $("save").addEventListener("click", function () { if (S.oid) { status(_L("Saving…")); send({cmd: "save", object: S.oid, planes: S.planes}); } });
   document.addEventListener("keydown", function (ev) { if ((ev.ctrlKey || ev.metaKey) && (ev.key === "s" || ev.key === "S")) { ev.preventDefault(); $("save").click(); } });
   function status(msg, cls) {
     var st = $("status");
-    if (msg === undefined || msg === "") { st.textContent = S.dirty ? "Unsaved changes" : (S.mesh ? "Saved planes are used when you slice." : ""); st.className = S.dirty ? "dirty" : ""; }
+    if (msg === undefined || msg === "") { st.textContent = S.dirty ? _L("Unsaved changes") : (S.mesh ? _L("Saved planes are used when you slice.") : ""); st.className = S.dirty ? "dirty" : ""; }
     else { st.textContent = msg; st.className = cls || ""; }
     $("save").disabled = !S.oid || !S.mesh || !S.dirty;
     $("add").disabled = $("auto").disabled = $("pick").disabled = !S.mesh;
@@ -1176,14 +1178,14 @@ footer { position: fixed; z-index: 5; left: 0; right: 0; bottom: 0; height: 49px
     var tt = Math.abs(den) > 1e-9 ? (n[0] * (v[a0] - r.o[0]) + n[1] * (v[a0 + 1] - r.o[1]) + n[2] * (v[a0 + 2] - r.o[2])) / den : 0;
     var hit = [r.o[0] + tt * r.d[0], r.o[1] + tt * r.d[1], r.o[2] + tt * r.d[2]];
     if (n[2] < 0) n = [-n[0], -n[1], -n[2]];  // layers build upwards: the plane's normal points up
-    if (n[2] < 0.087) { status("That face is (almost) vertical. A cut plane can tilt at most " + fmt(tiltLimit(), 1) + "°: pick a sloped or flat face.", "bad"); return true; }
+    if (n[2] < 0.087) { status(_L("That face is (almost) vertical. A cut plane can tilt at most {0}°: pick a sloped or flat face.", fmt(tiltLimit(), 1)), "bad"); return true; }
     if (!S.planes.length) { S.planes.push(withAngles({x: 0, y: 0, z: 0, tilt: 0, dir: 0, split: true, parts: []})); S.sel = 0; buildCards(); }
     var pl = S.planes[S.sel];
     pl.x = Math.round(hit[0] * 10) / 10; pl.y = Math.round(hit[1] * 10) / 10; pl.z = Math.round(Math.max(0, Math.min(S.size[2], hit[2])) * 10) / 10;
     var t0 = Math.acos(Math.min(1, n[2])) * 180 / Math.PI, cut = setNormal(pl, n);
     setPick(false); syncCard(S.sel); S.dirty = true;
-    status(cut ? "That face slopes " + fmt(t0, 0) + "°; a cut plane can lean at most " + fmt(pl.tilt, 1) + "°." :
-      "Plane " + (S.sel + 1) + " now lies on that face (" + fmt(pl.tilt, 1) + "°).", cut ? "bad" : "ok");
+    status(cut ? _L("That face slopes {0}°; a cut plane can lean at most {1}°.", fmt(t0, 0), fmt(pl.tilt, 1)) :
+      _L("Plane {0} now lies on that face ({1}°).", S.sel + 1, fmt(pl.tilt, 1)), cut ? "bad" : "ok");
     render(); preview();
     return true;
   }
